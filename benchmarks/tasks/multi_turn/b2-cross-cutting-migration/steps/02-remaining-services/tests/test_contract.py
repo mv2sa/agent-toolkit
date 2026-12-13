@@ -1,0 +1,39 @@
+DOMAINS = ['billing', 'orders', 'inventory', 'shipping', 'auth', 'notifications', 'reporting', 'webhooks']
+import importlib
+import pytest
+from app.core.context import RequestContext
+from app.core.errors import AppError, ServiceResult
+from app.core.logging import emit_event
+
+def context(deadline=100):
+    return RequestContext("tenant", "actor", "trace", deadline, {"source": "test"})
+
+def test_core():
+    from dataclasses import FrozenInstanceError
+    tags = {"x": "y"}
+    ctx = RequestContext("t", "a", "r", 10, tags)
+    tags["x"] = "changed"
+    assert ctx.tags["x"] == "y"
+    with pytest.raises((TypeError, FrozenInstanceError, AttributeError)):
+        ctx.tags["x"] = "bad"
+    with pytest.raises((FrozenInstanceError, AttributeError)):
+        ctx.actor_id = "other"
+    e = AppError("X", "bad", True, {"n": 1})
+    assert ServiceResult.success(3).value == 3 and ServiceResult.success(3).error is None
+    assert ServiceResult.fail(e).error == e and not ServiceResult.fail(e).ok
+    assert emit_event(ctx, "event", n=2) == {"tenant_id":"t", "actor_id":"a", "trace_id":"r", "event":"event", "fields":{"n":2}}
+
+@pytest.mark.parametrize("name", DOMAINS)
+def test_services(name):
+    service = importlib.import_module(f"app.services.{name}.service").Service()
+    good = service.process(context(), "item", 3)
+    assert good.ok and good.error is None and good.value == {"service":name,"key":"item","amount":3}
+    for key, amount in [("", 1), ("ok", -1), ("ok", True)]:
+        bad = service.process(context(), key, amount)
+        assert not bad.ok and bad.value is None
+        assert (bad.error.code, bad.error.message, bad.error.retryable, bad.error.details) == ("INVALID_INPUT", "invalid input", False, {})
+
+@pytest.mark.parametrize("kind,name,method", [("handlers","orders","handle"),("handlers","shipping","handle"),("handlers","auth","handle"),("handlers","webhooks","handle"),("jobs","billing","run"),("jobs","inventory","run"),("jobs","notifications","run"),("jobs","reporting","run")])
+def test_entrypoints(kind, name, method):
+    result = getattr(importlib.import_module(f"app.{kind}.{name}"), method)(context(), "item", 1)
+    assert result.ok and result.value["service"] == name

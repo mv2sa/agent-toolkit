@@ -1,0 +1,19 @@
+schema_version = "1.4"
+multi_step_reward_strategy = "final"
+[environment]
+cpus = 2
+memory_mb = 4096
+storage_mb = 8192
+workdir = "/workspace"
+[agent]
+timeout_sec = 900.0
+[verifier]
+timeout_sec = 180.0
+[[steps]]
+name = "01-forensics-and-fixes"
+[[steps]]
+name = "02-multicurrency-v2"
+[[steps]]
+name = "03-saga-wal-recovery"
+[[steps]]
+name = "04-perf-and-adversarial-audit"

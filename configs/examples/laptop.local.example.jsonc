@@ -1,0 +1,12 @@
+// Sanitized example machine-local overlay.
+// Copy to ~/.config/agent-toolkit/machine.local.jsonc (chmod 600, NEVER commit).
+{
+  "mcp": {
+    "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp"
+      }
+    }
+  }
+}

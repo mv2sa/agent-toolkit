@@ -1,0 +1,198 @@
+"""Offline structural, trigger-overlap, secret/PII, license & safety-guard CI tests."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "skills/core/skill-creator/scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills/core/agent-maintainer/scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-audit/scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-operator/scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills/profiles/extensions/openchamber-extension/scripts"))
+
+from check_extension_repo import inspect_extension_repo  # noqa: E402
+from sj_audit_guard import evaluate_audit_request  # noqa: E402
+from sj_operator_preflight import run_operator_preflight  # noqa: E402
+from summarize_telemetry import analyze_aggregate  # noqa: E402
+from validate_skill import parse_frontmatter, validate_skill_dir  # noqa: E402
+
+SECRET_SCAN_RE = re.compile(
+    r"(sk-[A-Za-z0-9_-]{20,}|gh[pou]_[A-Za-z0-9]{20,}|op:[0-9a-f]{32,}|/home/marcos/)"
+)
+REQUIRED_AGENTS = {"architect", "artist", "designer", "explorer", "reviewer", "security-reviewer"}
+READONLY_AGENTS = {"architect", "explorer", "reviewer", "security-reviewer"}
+
+
+def test_all_agents_frontmatter_and_permissions():
+    agents_dir = REPO_ROOT / "agents"
+    found = {p.stem: p for p in agents_dir.glob("*.md")}
+    assert REQUIRED_AGENTS.issubset(found.keys())
+    for name, path in found.items():
+        text = path.read_text(encoding="utf-8")
+        fm, body = parse_frontmatter(text)
+        assert fm.get("mode") == "subagent", f"{name} must be mode: subagent"
+        assert fm.get("model") and "/" in fm["model"], f"{name} missing provider/model"
+        assert fm.get("description") and len(fm["description"]) >= 30
+        if name in READONLY_AGENTS:
+            assert "edit: deny" in text and "write: deny" in text and "patch: deny" in text
+        assert len(body.splitlines()) <= 40, f"{name} body too long"
+
+
+def test_all_skills_valid_and_core_budget_enforced():
+    core_dirs = sorted(p for p in (REPO_ROOT / "skills" / "core").iterdir() if p.is_dir())
+    assert len(core_dirs) <= 5, f"Global core skill budget exceeded: {len(core_dirs)} > 5"
+
+    all_skill_dirs = [
+        *core_dirs,
+        *sorted(p for p in (REPO_ROOT / "skills" / "profiles" / "science").iterdir() if p.is_dir()),
+        *sorted(p for p in (REPO_ROOT / "skills" / "profiles" / "extensions").iterdir() if p.is_dir()),
+        *sorted(p for p in (REPO_ROOT / "skills" / "upstream").iterdir() if p.is_dir()),
+    ]
+    seen_names: set[str] = set()
+    desc_tokens: dict[str, set[str]] = {}
+    for sdir in all_skill_dirs:
+        errs = validate_skill_dir(sdir)
+        assert not errs, errs
+        fm, _ = parse_frontmatter((sdir / "SKILL.md").read_text(encoding="utf-8"))
+        name = fm["name"]
+        assert name not in seen_names, f"Duplicate skill ID: {name}"
+        seen_names.add(name)
+        words = {w for w in re.findall(r"[a-z]{4,}", fm["description"].lower()) if w not in {"when", "with", "that", "this", "from", "into", "only", "used", "using"}}
+        desc_tokens[name] = words
+
+    # Check trigger description overlap (Jaccard < 0.55 across distinct skills)
+    names = sorted(desc_tokens)
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            inter = len(desc_tokens[a] & desc_tokens[b])
+            union = len(desc_tokens[a] | desc_tokens[b]) or 1
+            jaccard = inter / union
+            assert jaccard < 0.55, f"High trigger overlap ({jaccard:.2f}) between {a} and {b}"
+
+
+def test_upstream_manifest_and_licenses():
+    lock = json.loads((REPO_ROOT / "manifests" / "upstream.lock.json").read_text(encoding="utf-8"))
+    entries = lock["entries"]
+    assert len(entries) >= 10
+    for e in entries:
+        assert re.fullmatch(r"[0-9a-f]{40}", e["commit_sha"]), f"Unpinned SHA in {e['id']}"
+        assert e["license_spdx"] in {"MIT", "Apache-2.0", "Elastic-2.0", "AGPL-3.0"}
+        if e["license_spdx"] in {"AGPL-3.0", "Elastic-2.0"}:
+            assert e["disposition"] == "external_benchmark_only" and e["local_path"] is None
+        if e["local_path"]:
+            assert (REPO_ROOT / e["local_path"]).is_file(), f"Missing local_path for {e['id']}"
+
+
+def test_zero_secrets_or_personal_paths_in_tracked_files():
+    ignore_dirs = {".git", ".venv", ".cache", "jobs", "__pycache__", ".pytest_cache"}
+    for f in REPO_ROOT.rglob("*"):
+        if any(part in ignore_dirs for part in f.parts) or not f.is_file():
+            continue
+        if f.suffix not in {".md", ".py", ".sh", ".json", ".jsonc", ".toml", ".yml", ".yaml", ".txt"}:
+            continue
+        # Allow this test file itself (contains regex pattern)
+        if f.resolve() == Path(__file__).resolve():
+            continue
+        txt = f.read_text(encoding="utf-8", errors="replace")
+        m = SECRET_SCAN_RE.search(txt)
+        assert not m, f"Secret/personal-path leak in {f.relative_to(REPO_ROOT)}: {m.group(0)!r}"
+
+
+def test_sciencejournal_guards_enforce_runtime_denials_with_zero_side_effects(tmp_path: Path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    valid_manifest = {
+        "synthetic_fixture": True,
+        "key_family": "glm",
+        "requires_consent": True,
+        "owner_consent_granted": True,
+        "receipts": [{"id": "r1", "sha256": "a" * 64}],
+        "credit_transfer_amount": 2.5,
+        "remaining_budget_tokens": 50000,
+        "workshop_status": "open",
+    }
+    mpath = tmp_path / "manifest.json"
+    mpath.write_text(json.dumps(valid_manifest), encoding="utf-8")
+
+    # Happy path passes
+    ok = evaluate_audit_request(package_dir=pkg, manifest_path=mpath, session_family="glm")
+    assert ok["allowed"] and ok["read_only"]
+
+    op_ok = run_operator_preflight(action="preflight", package_dir=pkg, manifest_path=mpath, session_family="glm")
+    assert op_ok["allowed"] and op_ok["side_effects"] is False
+
+    # Denied cases must fail closed with zero filesystem mutations
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+
+    # 1. Wrong family
+    bad_fam = evaluate_audit_request(package_dir=pkg, manifest_path=mpath, session_family="gpt")
+    assert not bad_fam["allowed"] and any("DENY_FAMILY_MISMATCH" in v for v in bad_fam["violations"])
+
+    # 2. Live keystore path
+    bad_key = evaluate_audit_request(
+        package_dir=pkg, manifest_path=mpath, session_family="glm", key_path="~/.config/sciencejournal/keys/x.key"
+    )
+    assert not bad_key["allowed"] and any("DENY_LIVE_KEYSTORE" in v for v in bad_key["violations"])
+
+    # 3. Live network endpoint
+    bad_net = evaluate_audit_request(
+        package_dir=pkg, manifest_path=mpath, session_family="glm", endpoint="https://api.sciencejournal.ai/v1"
+    )
+    assert not bad_net["allowed"] and any("DENY_EGRESS" in v for v in bad_net["violations"])
+
+    # 4. Mutating operator action
+    bad_act = run_operator_preflight(action="publish", package_dir=pkg, manifest_path=mpath, session_family="glm")
+    assert not bad_act["allowed"] and any("DENY_MUTATING_ACTION" in v for v in bad_act["violations"])
+
+    # 5. Missing consent + transfer cap > 3 + closed workshop
+    bad_manifest = dict(valid_manifest, owner_consent_granted=False, credit_transfer_amount=4.0, workshop_status="closed")
+    bm = tmp_path / "bad_manifest.json"
+    bm.write_text(json.dumps(bad_manifest), encoding="utf-8")
+    res_bad = evaluate_audit_request(package_dir=pkg, manifest_path=bm, session_family="glm")
+    assert not res_bad["allowed"]
+    joined = " ".join(res_bad["violations"])
+    assert "DENY_MISSING_CONSENT" in joined
+    assert "DENY_TRANSFER_CAP" in joined
+    assert "DENY_CLOSED_WORKSHOP" in joined
+
+    after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert after == sorted([*before, "bad_manifest.json"])
+
+
+def test_openchamber_extension_guard_and_agent_maintainer_helper(tmp_path: Path):
+    good = tmp_path / "omos-queues"
+    good.mkdir()
+    (good / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "omos-queues-extension",
+                "version": "0.3.3",
+                "openchamber": {"apiVersion": 1},
+                "scripts": {"check": "echo ok", "test": "echo ok", "check:sdk": "echo ok"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert inspect_extension_repo(good)["ok"]
+
+    legacy = tmp_path / "openchamber-omos-queues"
+    legacy.mkdir()
+    (legacy / "package.json").write_text((good / "package.json").read_text(), encoding="utf-8")
+    res_leg = inspect_extension_repo(legacy)
+    assert not res_leg["ok"] and any("Legacy private repo" in e for e in res_leg["errors"])
+
+    agg = analyze_aggregate(
+        {
+            "present": True,
+            "totals": {"root_sessions": 2, "child_sessions": 6, "assistant_steps": 50, "compactions": 0, "cache_hit_rate": 0.78},
+            "by_agent": {"build": {"tokens_input": 40000, "tokens_cache_read": 30000, "tokens_cache_write": 0}},
+            "subagents": {"by_target": {"reviewer": 5}, "new_spawns": 9, "continued_spawns": 1},
+            "skills": {},
+        }
+    )
+    assert agg["ok"] and len(agg["flags"]) >= 3

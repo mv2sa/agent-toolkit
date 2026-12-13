@@ -1,0 +1,20 @@
+# Secrets, local overlays & runtime state — NEVER commit
+*.local.json
+*.local.jsonc
+*.env
+.env*
+*.key
+*.pem
+*auth*.json
+opencode.db*
+service-prod.json
+
+# Python / uv / Harbor caches & raw run outputs
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+benchmarks/.cache/
+benchmarks/jobs/
+benchmarks/raw-runs/
+.DS_Store

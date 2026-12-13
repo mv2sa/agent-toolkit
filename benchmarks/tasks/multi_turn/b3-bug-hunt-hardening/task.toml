@@ -1,0 +1,20 @@
+schema_version = "1.4"
+name = "b3-bug-hunt-hardening"
+multi_step_reward_strategy = "final"
+[environment]
+cpus = 2
+memory_mb = 4096
+storage_mb = 8192
+workdir = "/workspace"
+[agent]
+timeout_sec = 900.0
+[verifier]
+timeout_sec = 180.0
+[[steps]]
+name = "01-diagnose-fix"
+[[steps]]
+name = "02-audit-replay"
+[[steps]]
+name = "03-adversarial-hardening"
+[[steps]]
+name = "04-review-polish"

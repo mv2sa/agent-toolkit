@@ -1,0 +1,9 @@
+[project]
+name = "agent-toolkit-benchmarks"
+version = "0.1.0"
+description = "Self-contained Harbor 0.28.0 benchmark suite for mv2sa/agent-toolkit"
+requires-python = ">=3.12"
+dependencies = [
+    "harbor==0.28.0",
+    "pytest>=8.3.0",
+]

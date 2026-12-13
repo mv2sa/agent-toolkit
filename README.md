@@ -1,0 +1,50 @@
+# mv2sa/agent-toolkit
+
+Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 6 specialist subagents, budget-capped core skills, per-repo domain profiles, immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite.
+
+## Quick Start
+
+```bash
+# 1. Optional machine-local overlay (private providers, deny policies, local MCPs — 0600, outside Git)
+mkdir -p ~/.config/agent-toolkit && chmod 700 ~/.config/agent-toolkit
+cp configs/examples/laptop.local.example.jsonc ~/.config/agent-toolkit/machine.local.jsonc
+chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
+
+# 2. Install immutable release snapshot & atomic 0600 opencode.json
+./bin/toolkit install --dry-run
+./bin/toolkit install
+
+# 3. Verify release integrity, config permissions, and skill/agent discovery
+./bin/toolkit doctor
+
+# 4. Attach domain skill profiles strictly per repository (never globally)
+./bin/toolkit attach --profile science /path/to/science-repo
+./bin/toolkit attach --profile extensions /path/to/extension-repo
+./bin/toolkit doctor --repo /path/to/extension-repo
+
+# 5. Rollback or uninstall cleanly at any time
+./bin/toolkit rollback
+./bin/toolkit uninstall
+```
+
+## Architecture Highlights
+- **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly (zero `@fixer` middle-manager tax, validated across 133 baseline trials).
+- **Bounded autonomous specialists (`agents/*.md`):** `@architect` (2-fail escalation only), `@reviewer` & `@security-reviewer` (bounded 1-pass blocking-only gates), `@designer`, `@artist`, and `@explorer` (heavy recon only).
+- **Zero cross-domain skill tax:** Global `~/.config/opencode/skills/` links only `skills/core/` (`<=5` skills). Domain profiles (`science`, `extensions`) attach strictly per repo via journaled links.
+- **Immutable releases & safe rollback:** Releases stage read-only (`chmod a-w`) under `~/.local/share/agent-toolkit/releases/<id>/`; switching Git branches never mutates your live OpenCode setup.
+- **Hardened benchmarks (`benchmarks/`):** Container-local runtime isolation (`/tmp/opencode-runtime/`), unwritable aggregate-only metrics collector, hard refusal of personal OAuth creds on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`), fail-closed `all_attempts_cost_per_pass` scoring, and randomized interleaved paired runs.
+
+## Offline CI & Benchmarks
+
+```bash
+# Offline deterministic CI suite (no model calls)
+uv run --with pytest pytest -q tests/
+
+# Self-contained benchmark harness setup
+cd benchmarks
+uv sync --locked
+uv run python scripts/fetch_runtime_cache.py
+uv run python scripts/run_bench.py --suite mock-smoke --arms mock-path-a --max-retries 0 --strict
+```
+
+See `CHANGELOG.md`, `manifests/upstream.lock.json`, and `THIRD_PARTY_NOTICES.md` for release history and upstream attributions.

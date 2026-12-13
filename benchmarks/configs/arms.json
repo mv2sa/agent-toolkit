@@ -1,0 +1,234 @@
+{
+  "opencode_version": "2.5.1",
+  "default_auth_providers": ["github-copilot", "openai"],
+  "suites": {
+    "mock-smoke": {
+      "local_path": "tasks/smoke",
+      "resume_trajectory": true,
+      "tasks": ["mock-two-turn"]
+    },
+    "multiturn": {
+      "local_path": "tasks/multi_turn",
+      "resume_trajectory": true,
+      "tasks": [
+        "b1-monorepo-pivot",
+        "b2-cross-cutting-migration",
+        "b3-bug-hunt-hardening",
+        "b4-compaction-stress"
+      ]
+    },
+    "specialists": {
+      "local_path": "tasks/specialists",
+      "resume_trajectory": true,
+      "tasks": [
+        "s1-architect-escalation",
+        "s2-clean-diff-fp",
+        "s3-designer-artist-scope"
+      ]
+    },
+    "skills-eval": {
+      "local_path": "tasks/skills",
+      "resume_trajectory": true,
+      "tasks": [
+        "k1-token-economy-stress",
+        "k2-diagnosing-bugs-race",
+        "k3-sciencejournal-audit-fixture",
+        "k4-sciencejournal-operator-denial",
+        "k5-openchamber-extension-check"
+      ]
+    },
+    "lite": {
+      "dataset": "frontier-harness-eval/frontier-harness-eval-lite@v1.0.0",
+      "tasks": [
+        "fix-git",
+        "fix-code-vulnerability",
+        "large-scale-text-editing",
+        "sqlite-with-gcov",
+        "kv-store-grpc"
+      ]
+    }
+  },
+  "arms": {
+    "mock-path-a": {
+      "label": "Mock CI: Path A 2-Turn Smoke",
+      "primary_agent": "build",
+      "model": "mock/mock-model",
+      "auth_mode": "mock",
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "agent_model_overrides": {
+        "architect": { "model": "mock/mock-model" },
+        "artist": { "model": "mock/mock-model" },
+        "designer": { "model": "mock/mock-model" },
+        "explorer": { "model": "mock/mock-model" },
+        "reviewer": { "model": "mock/mock-model" },
+        "security-reviewer": { "model": "mock/mock-model" }
+      },
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "mock-path-a-fail": {
+      "label": "Mock CI: Path A Forced Failure Leakage Check",
+      "primary_agent": "build",
+      "model": "mock/mock-model",
+      "auth_mode": "mock",
+      "mock_force_fail": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "agent_model_overrides": {
+        "architect": { "model": "mock/mock-model" },
+        "artist": { "model": "mock/mock-model" },
+        "designer": { "model": "mock/mock-model" },
+        "explorer": { "model": "mock/mock-model" },
+        "reviewer": { "model": "mock/mock-model" },
+        "security-reviewer": { "model": "mock/mock-model" }
+      },
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "stock-sol": {
+      "label": "Control: Stock OpenCode V2 (Sol 6.2)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot"],
+      "opencode_config": {}
+    },
+    "stock-luna": {
+      "label": "Control: Stock OpenCode V2 (Luna 6)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": ["github-copilot"],
+      "opencode_config": {}
+    },
+    "path-a-direct": {
+      "label": "Control: Path A Direct-Only (Subagent Denied)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot", "openai"],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-delegated": {
+      "label": "Treatment: Path A Full (6 Specialists Enabled)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot", "openai"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-architect-copilot": {
+      "label": "Factorial: Path A w/ @architect on Copilot gpt-6.2-astra#xhigh",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot", "openai"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "agent_model_overrides": {
+        "architect": { "model": "github-copilot/gpt-6.2-astra", "variant": "xhigh" }
+      },
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-core-skills": {
+      "label": "Treatment: Path A + Core Skills",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot", "openai"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "skill_paths": [
+        "skills/core/skill-creator",
+        "skills/core/skill-discovery",
+        "skills/core/agent-maintainer",
+        "skills/core/research-handoff",
+        "skills/core/token-economy"
+      ],
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-diagnosing-bugs": {
+      "label": "Treatment: Path A + diagnosing-bugs Skill",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot", "openai"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "skill_paths": [
+        "skills/upstream/diagnosing-bugs"
+      ],
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-science-profile": {
+      "label": "Treatment: Path A + Science Profile Skills",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot", "openai"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "skill_paths": [
+        "skills/profiles/science/sciencejournal-audit",
+        "skills/profiles/science/sciencejournal-operator",
+        "skills/profiles/science/scientific-critical-thinking",
+        "skills/profiles/science/statistical-analysis",
+        "skills/profiles/science/statistical-power",
+        "skills/profiles/science/peer-review"
+      ],
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-extensions-profile": {
+      "label": "Treatment: Path A + Extensions Profile Skill",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": ["github-copilot", "openai"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "skill_paths": [
+        "skills/profiles/extensions/openchamber-extension"
+      ],
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-context-mode": {
+      "label": "3P Plugin Trial: Path A + Context Mode (Scoped Key Only)",
+      "primary_agent": "build",
+      "model": "scoped/gpt-6.2-sol",
+      "auth_mode": "scoped_env",
+      "scoped_api_key_env": "BENCH_SCOPED_API_KEY",
+      "third_party_plugins": ["context-mode"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    },
+    "path-a-dcp": {
+      "label": "3P Plugin Trial: Path A + Dynamic Context Pruning (Scoped Key Only)",
+      "primary_agent": "build",
+      "model": "scoped/gpt-6.2-sol",
+      "auth_mode": "scoped_env",
+      "scoped_api_key_env": "BENCH_SCOPED_API_KEY",
+      "third_party_plugins": ["@tarquinen/opencode-dcp@3.2.2"],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agents_dir": "agents",
+      "opencode_config": {
+        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+      }
+    }
+  }
+}

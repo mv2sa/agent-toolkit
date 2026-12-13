@@ -1,0 +1,636 @@
+"""Immutable release staging, symlink management, config rendering, repo attachment & rollback."""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .config_merge import (
+    atomic_write_private,
+    deep_merge,
+    load_jsonc,
+    redact_value,
+    sha256_file,
+)
+
+EXCLUDE_BEGIN = "# BEGIN agent-toolkit managed"
+EXCLUDE_END = "# END agent-toolkit managed"
+MANAGED_TOP_ITEMS = ("global", "agents", "commands", "skills", "configs", "manifests", "prompts")
+
+
+@dataclass(frozen=True)
+class ToolkitPaths:
+    home: Path
+    opencode_config_dir: Path
+    toolkit_config_dir: Path
+    toolkit_data_dir: Path
+
+    @classmethod
+    def from_env(cls, home: Path | None = None) -> "ToolkitPaths":
+        h = (home or Path.home()).resolve()
+        xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (h / ".config"))
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (h / ".local" / "share"))
+        if home is not None:
+            xdg_cfg = h / ".config"
+            xdg_data = h / ".local" / "share"
+        return cls(
+            home=h,
+            opencode_config_dir=xdg_cfg / "opencode",
+            toolkit_config_dir=xdg_cfg / "agent-toolkit",
+            toolkit_data_dir=xdg_data / "agent-toolkit",
+        )
+
+    @property
+    def releases_dir(self) -> Path:
+        return self.toolkit_data_dir / "releases"
+
+    @property
+    def current_link(self) -> Path:
+        return self.toolkit_data_dir / "current"
+
+    @property
+    def backups_dir(self) -> Path:
+        return self.toolkit_data_dir / "backups"
+
+    @property
+    def state_file(self) -> Path:
+        return self.toolkit_data_dir / "state.json"
+
+    @property
+    def attachments_file(self) -> Path:
+        return self.toolkit_data_dir / "attachments.json"
+
+    @property
+    def machine_overlay_file(self) -> Path:
+        return self.toolkit_config_dir / "machine.local.jsonc"
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+def _make_readonly_tree(root: Path) -> None:
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+        dp = Path(dirpath)
+        for fn in filenames:
+            p = dp / fn
+            if not p.is_symlink():
+                mode = p.stat().st_mode
+                os.chmod(p, mode & ~0o222)
+        mode = dp.stat().st_mode
+        os.chmod(dp, mode & ~0o222)
+
+
+def _make_writable_tree(root: Path) -> None:
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True):
+        dp = Path(dirpath)
+        os.chmod(dp, dp.stat().st_mode | 0o700)
+        for fn in filenames:
+            p = dp / fn
+            if not p.is_symlink():
+                os.chmod(p, p.stat().st_mode | 0o600)
+
+
+def _load_json(path: Path, default: Any) -> Any:
+    if not path.is_file():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save_json_private(path: Path, data: Any) -> None:
+    _ensure_private_dir(path.parent)
+    atomic_write_private(path, json.dumps(data, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def _atomic_symlink(target: Path, link_path: Path) -> None:
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_link = link_path.parent / f".{link_path.name}.tmp.{os.getpid()}"
+    if tmp_link.exists() or tmp_link.is_symlink():
+        tmp_link.unlink()
+    os.symlink(str(target), str(tmp_link))
+    os.replace(tmp_link, link_path)
+
+
+def _release_manifest(release_dir: Path) -> dict[str, str]:
+    manifest: dict[str, str] = {}
+    for p in sorted(release_dir.rglob("*")):
+        if p.is_file() and not p.is_symlink() and p.name != "release-manifest.json":
+            manifest[p.relative_to(release_dir).as_posix()] = sha256_file(p)
+    return manifest
+
+
+def stage_immutable_release(
+    source_repo: Path,
+    paths: ToolkitPaths,
+    *,
+    ref: str = "HEAD",
+    allow_working_tree: bool = False,
+) -> tuple[str, Path]:
+    """Materialize an immutable release snapshot outside the mutable repo checkout."""
+    source_repo = source_repo.resolve()
+    _ensure_private_dir(paths.releases_dir)
+
+    git_dir = source_repo / ".git"
+    if not allow_working_tree and git_dir.exists():
+        sha = subprocess.check_output(
+            ["git", "-C", str(source_repo), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+            text=True,
+        ).strip()
+        short = sha[:12]
+        tag_proc = subprocess.run(
+            ["git", "-C", str(source_repo), "describe", "--tags", "--exact-match", sha],
+            capture_output=True,
+            text=True,
+        )
+        label = tag_proc.stdout.strip() if tag_proc.returncode == 0 else short
+        release_id = f"{label}-{short}" if label != short else short
+        dest = paths.releases_dir / release_id
+        if dest.exists():
+            return release_id, dest
+
+        with tempfile.TemporaryDirectory(prefix=".stage-", dir=str(paths.releases_dir)) as td:
+            stage = Path(td) / "tree"
+            stage.mkdir()
+            present_items = [
+                item
+                for item in MANAGED_TOP_ITEMS
+                if item
+                in set(
+                    subprocess.check_output(
+                        ["git", "-C", str(source_repo), "ls-tree", "--name-only", sha],
+                        text=True,
+                    ).splitlines()
+                )
+            ]
+            if not present_items:
+                raise RuntimeError(f"No managed toolkit directories found at commit {sha}")
+            tar_bytes = subprocess.check_output(
+                ["git", "-C", str(source_repo), "archive", "--format=tar", sha, *present_items]
+            )
+            with tempfile.NamedTemporaryFile(suffix=".tar") as tf:
+                tf.write(tar_bytes)
+                tf.flush()
+                with tarfile.open(tf.name, "r") as archive:
+                    archive.extractall(stage, filter="data")
+            manifest = {
+                "release_id": release_id,
+                "commit_sha": sha,
+                "ref": ref,
+                "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "files": _release_manifest(stage),
+            }
+            (stage / "release-manifest.json").write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            os.replace(stage, dest)
+            _make_readonly_tree(dest)
+        return release_id, dest
+
+    # Fallback for non-git or explicit working-tree staging (used in tests)
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
+    release_id = f"worktree-{ts}"
+    dest = paths.releases_dir / release_id
+    with tempfile.TemporaryDirectory(prefix=".stage-", dir=str(paths.releases_dir)) as td:
+        stage = Path(td) / "tree"
+        stage.mkdir()
+        for item in MANAGED_TOP_ITEMS:
+            src = source_repo / item
+            if src.exists():
+                shutil.copytree(src, stage / item, symlinks=False)
+        manifest = {
+            "release_id": release_id,
+            "commit_sha": None,
+            "ref": "working-tree",
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "files": _release_manifest(stage),
+        }
+        (stage / "release-manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        os.replace(stage, dest)
+        _make_readonly_tree(dest)
+    return release_id, dest
+
+
+def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str, Any]:
+    """Snapshot a single path safely: record symlink targets without traversing them."""
+    if target.is_symlink():
+        return {
+            "path": str(target),
+            "rel_key": rel_key,
+            "kind": "symlink",
+            "link_target": os.readlink(target),
+        }
+    if target.is_file():
+        dst = backup_root / "files" / rel_key
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, dst)
+        return {
+            "path": str(target),
+            "rel_key": rel_key,
+            "kind": "file",
+            "mode": stat.S_IMODE(target.stat().st_mode),
+            "sha256": sha256_file(target),
+        }
+    if target.is_dir():
+        dst = backup_root / "files" / rel_key
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        # Preserve nested symlinks rather than traversing arbitrary link targets
+        shutil.copytree(target, dst, symlinks=True)
+        return {
+            "path": str(target),
+            "rel_key": rel_key,
+            "kind": "dir",
+        }
+    return {"path": str(target), "rel_key": rel_key, "kind": "absent"}
+
+
+def _planned_managed_links(release_dir: Path, paths: ToolkitPaths) -> dict[str, Path]:
+    """Map relative target paths under ~/.config/opencode/ to paths under current/."""
+    cur = paths.current_link
+    links: dict[str, Path] = {}
+    if (release_dir / "global" / "AGENTS.md").is_file():
+        links["AGENTS.md"] = cur / "global" / "AGENTS.md"
+    agents_src = release_dir / "agents"
+    if agents_src.is_dir():
+        for f in sorted(agents_src.glob("*.md")):
+            links[f"agents/{f.name}"] = cur / "agents" / f.name
+    cmds_src = release_dir / "commands"
+    if cmds_src.is_dir():
+        for f in sorted(cmds_src.glob("*.md")):
+            links[f"commands/{f.name}"] = cur / "commands" / f.name
+    core_skills = release_dir / "skills" / "core"
+    if core_skills.is_dir():
+        for sdir in sorted(p for p in core_skills.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
+            links[f"skills/{sdir.name}"] = cur / "skills" / "core" / sdir.name
+    return links
+
+
+def render_opencode_config(
+    paths: ToolkitPaths,
+    *,
+    release_dir: Path | None = None,
+    dry_run: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Deterministically merge base.jsonc + machine.local.jsonc -> atomic 0600 opencode.json."""
+    rel = release_dir or paths.current_link.resolve()
+    base_cfg = load_jsonc(rel / "configs" / "base.jsonc")
+    overlay_path = paths.machine_overlay_file
+    overlay_cfg: dict[str, Any] = {}
+    if overlay_path.is_file():
+        overlay_cfg = load_jsonc(overlay_path)
+    merged = deep_merge(base_cfg, overlay_cfg)
+    rendered_text = json.dumps(merged, indent=2) + "\n"
+    dest = paths.opencode_config_dir / "opencode.json"
+
+    state = _load_json(paths.state_file, {})
+    prev_hash = (state.get("rendered_config") or {}).get("sha256")
+    if (
+        not force
+        and prev_hash
+        and dest.is_file()
+        and not dest.is_symlink()
+        and sha256_file(dest) != prev_hash
+    ):
+        raise RuntimeError(
+            f"{dest} has local drift since last toolkit render; run `toolkit doctor` or pass --force."
+        )
+
+    if dry_run:
+        return {
+            "dest": str(dest),
+            "overlay_used": str(overlay_path) if overlay_path.is_file() else None,
+            "redacted_preview": redact_value(merged),
+            "dry_run": True,
+        }
+
+    new_hash = atomic_write_private(dest, rendered_text, mode=0o600)
+    state["rendered_config"] = {
+        "path": str(dest),
+        "sha256": new_hash,
+        "overlay": str(overlay_path) if overlay_path.is_file() else None,
+    }
+    _save_json_private(paths.state_file, state)
+    return {
+        "dest": str(dest),
+        "sha256": new_hash,
+        "mode": "0600",
+        "overlay_used": str(overlay_path) if overlay_path.is_file() else None,
+    }
+
+
+def install_toolkit(
+    source_repo: Path,
+    paths: ToolkitPaths,
+    *,
+    ref: str = "HEAD",
+    dry_run: bool = False,
+    force: bool = False,
+    allow_working_tree: bool = False,
+    extra_backup_paths: list[Path] | None = None,
+) -> dict[str, Any]:
+    """Install immutable release snapshot + journaled managed links + atomic 0600 opencode.json."""
+    if dry_run:
+        # Compute plan without mutating host state
+        base_links = _planned_managed_links(source_repo, paths)
+        return {
+            "dry_run": True,
+            "source": str(source_repo.resolve()),
+            "ref": ref,
+            "managed_links": sorted(base_links.keys()),
+            "rendered_config": str(paths.opencode_config_dir / "opencode.json"),
+        }
+
+    release_id, release_dir = stage_immutable_release(
+        source_repo, paths, ref=ref, allow_working_tree=allow_working_tree
+    )
+    planned = _planned_managed_links(release_dir, paths)
+    prev_state = _load_json(paths.state_file, {})
+    prev_links: dict[str, str] = prev_state.get("managed_links") or {}
+
+    # Create private external backup BEFORE mutating anything
+    _ensure_private_dir(paths.backups_dir)
+    backup_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_root = paths.backups_dir / backup_id
+    while backup_root.exists():
+        backup_id += "x"
+        backup_root = paths.backups_dir / backup_id
+    _ensure_private_dir(backup_root)
+
+    entries: list[dict[str, Any]] = []
+    # Snapshot previous current pointer + opencode.json + all planned/previous managed paths
+    entries.append(_snapshot_target(paths.current_link, backup_root, "__toolkit__/current"))
+    entries.append(
+        _snapshot_target(paths.opencode_config_dir / "opencode.json", backup_root, "opencode.json")
+    )
+    all_rel_keys = sorted(set(planned.keys()) | set(prev_links.keys()))
+    for rel_key in all_rel_keys:
+        entries.append(
+            _snapshot_target(paths.opencode_config_dir / rel_key, backup_root, rel_key)
+        )
+    for idx, extra in enumerate(extra_backup_paths or []):
+        entries.append(_snapshot_target(extra, backup_root, f"__extra__/{idx}/{extra.name}"))
+
+    backup_manifest = {
+        "backup_id": backup_id,
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "previous_release_id": prev_state.get("release_id"),
+        "previous_state": prev_state,
+        "entries": entries,
+    }
+    atomic_write_private(
+        backup_root / "backup-manifest.json",
+        json.dumps(backup_manifest, indent=2, sort_keys=True) + "\n",
+        mode=0o600,
+    )
+
+    # Switch current pointer atomically
+    _atomic_symlink(release_dir, paths.current_link)
+
+    # Remove previously managed links no longer in the new release
+    for old_rel in sorted(set(prev_links.keys()) - set(planned.keys())):
+        old_target = paths.opencode_config_dir / old_rel
+        if old_target.is_symlink():
+            old_target.unlink()
+
+    # Apply new managed symlinks
+    paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
+    for rel_key, link_target in planned.items():
+        dest = paths.opencode_config_dir / rel_key
+        if dest.is_dir() and not dest.is_symlink():
+            shutil.rmtree(dest)
+        elif dest.exists() or dest.is_symlink():
+            dest.unlink()
+        _atomic_symlink(link_target, dest)
+
+    # Render opencode.json atomically with 0600
+    render_info = render_opencode_config(paths, release_dir=release_dir, force=force)
+
+    new_state = {
+        "schema_version": 1,
+        "release_id": release_id,
+        "release_dir": str(release_dir),
+        "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "last_backup_id": backup_id,
+        "managed_links": {k: str(v) for k, v in planned.items()},
+        "rendered_config": {
+            "path": render_info["dest"],
+            "sha256": render_info["sha256"],
+            "overlay": render_info["overlay_used"],
+        },
+    }
+    _save_json_private(paths.state_file, new_state)
+    return {
+        "release_id": release_id,
+        "release_dir": str(release_dir),
+        "backup_id": backup_id,
+        "managed_links": sorted(planned.keys()),
+        "rendered_config": render_info,
+    }
+
+
+def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
+    target = Path(entry["path"])
+    kind = entry["kind"]
+    if target.is_symlink() or target.is_file():
+        target.unlink()
+    elif target.is_dir():
+        shutil.rmtree(target)
+
+    if kind == "absent":
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "symlink":
+        os.symlink(entry["link_target"], str(target))
+    elif kind == "file":
+        src = backup_root / "files" / entry["rel_key"]
+        shutil.copy2(src, target)
+        if "mode" in entry:
+            os.chmod(target, int(entry["mode"]))
+    elif kind == "dir":
+        src = backup_root / "files" / entry["rel_key"]
+        shutil.copytree(src, target, symlinks=True)
+
+
+def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
+    """Restore managed paths and symlinks faithfully from a private backup."""
+    state = _load_json(paths.state_file, {})
+    bid = backup_id or state.get("last_backup_id")
+    if not bid:
+        backups = sorted(p.name for p in paths.backups_dir.iterdir() if p.is_dir()) if paths.backups_dir.is_dir() else []
+        if not backups:
+            raise FileNotFoundError("No toolkit backups available for rollback.")
+        bid = backups[-1]
+
+    backup_root = paths.backups_dir / bid
+    manifest_path = backup_root / "backup-manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Backup manifest missing: {manifest_path}")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # Remove any currently managed links that were not in the snapshot
+    snap_paths = {e["path"] for e in manifest["entries"]}
+    for rel_key in (state.get("managed_links") or {}):
+        p = paths.opencode_config_dir / rel_key
+        if str(p) not in snap_paths and p.is_symlink():
+            p.unlink()
+
+    for entry in manifest["entries"]:
+        _restore_entry(entry, backup_root)
+
+    prev_state = manifest.get("previous_state") or {}
+    if prev_state:
+        _save_json_private(paths.state_file, prev_state)
+    elif paths.state_file.is_file():
+        paths.state_file.unlink()
+
+    return {"rolled_back_to": bid, "restored_entries": len(manifest["entries"])}
+
+
+def uninstall_toolkit(paths: ToolkitPaths) -> dict[str, Any]:
+    """Remove ONLY toolkit-managed symlinks and state; preserve unrelated user files."""
+    state = _load_json(paths.state_file, {})
+    removed: list[str] = []
+    for rel_key in sorted((state.get("managed_links") or {}).keys()):
+        target = paths.opencode_config_dir / rel_key
+        if target.is_symlink():
+            target.unlink()
+            removed.append(rel_key)
+    if paths.current_link.is_symlink():
+        paths.current_link.unlink()
+    if paths.state_file.is_file():
+        paths.state_file.unlink()
+    return {"removed_links": removed}
+
+
+def _git_is_tracked(repo: Path, rel_posix: str) -> bool:
+    if not (repo / ".git").exists():
+        return False
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--error-unmatch", rel_posix],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def _update_git_exclude(repo: Path, managed_rel_paths: list[str]) -> None:
+    exclude_file = repo / ".git" / "info" / "exclude"
+    if not exclude_file.parent.is_dir():
+        return
+    existing = exclude_file.read_text(encoding="utf-8") if exclude_file.is_file() else ""
+    lines = existing.splitlines()
+    kept: list[str] = []
+    skip = False
+    for line in lines:
+        if line.strip() == EXCLUDE_BEGIN:
+            skip = True
+            continue
+        if line.strip() == EXCLUDE_END:
+            skip = False
+            continue
+        if not skip:
+            kept.append(line)
+    if managed_rel_paths:
+        if kept and kept[-1].strip():
+            kept.append("")
+        kept.append(EXCLUDE_BEGIN)
+        kept.extend(sorted(set(managed_rel_paths)))
+        kept.append(EXCLUDE_END)
+    exclude_file.write_text("\n".join(kept).rstrip("\n") + ("\n" if kept else ""), encoding="utf-8")
+
+
+def attach_profile(
+    paths: ToolkitPaths, repo: Path, profile: str, *, dry_run: bool = False
+) -> dict[str, Any]:
+    """Journaled, collision-safe per-repo skill profile attachment."""
+    repo = repo.resolve()
+    if not repo.is_dir():
+        raise FileNotFoundError(f"Repository directory does not exist: {repo}")
+    if not paths.current_link.exists():
+        raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
+
+    release_dir = paths.current_link.resolve()
+    profile_dir = release_dir / "skills" / "profiles" / profile
+    if not profile_dir.is_dir():
+        raise ValueError(f"Unknown skill profile {profile!r} (expected {profile_dir})")
+
+    skill_dirs = sorted(
+        p for p in profile_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
+    )
+    attachments = _load_json(paths.attachments_file, {})
+    repo_key = str(repo)
+    repo_rec = attachments.get(repo_key) or {"profiles": [], "managed_paths": {}}
+    owned_paths = set((repo_rec.get("managed_paths") or {}).keys())
+
+    # Reject any collision with git-tracked or unowned destinations before writing anything
+    planned: dict[str, Path] = {}
+    for sdir in skill_dirs:
+        rel_posix = f".opencode/skills/{sdir.name}"
+        dest = repo / rel_posix
+        if _git_is_tracked(repo, rel_posix):
+            raise RuntimeError(f"Refusing to overwrite git-tracked path: {dest}")
+        if (dest.exists() or dest.is_symlink()) and rel_posix not in owned_paths:
+            raise RuntimeError(f"Refusing to overwrite unowned existing path: {dest}")
+        planned[rel_posix] = paths.current_link / "skills" / "profiles" / profile / sdir.name
+
+    if dry_run:
+        return {"dry_run": True, "repo": repo_key, "profile": profile, "planned": sorted(planned.keys())}
+
+    for rel_posix, target in planned.items():
+        _atomic_symlink(target, repo / rel_posix)
+
+    profiles = sorted(set(repo_rec.get("profiles") or []) | {profile})
+    managed = dict(repo_rec.get("managed_paths") or {})
+    for rel_posix, target in planned.items():
+        managed[rel_posix] = {"profile": profile, "target": str(target)}
+
+    attachments[repo_key] = {"profiles": profiles, "managed_paths": managed}
+    _save_json_private(paths.attachments_file, attachments)
+    _update_git_exclude(repo, list(managed.keys()))
+    return {"repo": repo_key, "profile": profile, "attached": sorted(planned.keys())}
+
+
+def detach_profile(
+    paths: ToolkitPaths, repo: Path, *, profile: str | None = None
+) -> dict[str, Any]:
+    """Reversibly detach journaled profile skills from a repository."""
+    repo = repo.resolve()
+    repo_key = str(repo)
+    attachments = _load_json(paths.attachments_file, {})
+    repo_rec = attachments.get(repo_key)
+    if not repo_rec:
+        return {"repo": repo_key, "removed": []}
+
+    managed: dict[str, dict[str, str]] = dict(repo_rec.get("managed_paths") or {})
+    removed: list[str] = []
+    remaining: dict[str, dict[str, str]] = {}
+    for rel_posix, meta in managed.items():
+        if profile is None or meta.get("profile") == profile:
+            dest = repo / rel_posix
+            if dest.is_symlink():
+                dest.unlink()
+            removed.append(rel_posix)
+        else:
+            remaining[rel_posix] = meta
+
+    if remaining:
+        rem_profiles = sorted({m["profile"] for m in remaining.values()})
+        attachments[repo_key] = {"profiles": rem_profiles, "managed_paths": remaining}
+    else:
+        attachments.pop(repo_key, None)
+
+    _save_json_private(paths.attachments_file, attachments)
+    _update_git_exclude(repo, list(remaining.keys()))
+    return {"repo": repo_key, "removed": sorted(removed)}

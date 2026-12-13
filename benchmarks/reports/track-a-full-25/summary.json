@@ -1,0 +1,5448 @@
+{
+  "arms": {
+    "base-luna": {
+      "arm": "base-luna",
+      "total_trials": 25,
+      "scored": 25,
+      "passes": 20,
+      "infra_errors": 0,
+      "pass_rate": 0.8,
+      "avg_cost_usd": 0.0084,
+      "cost_per_pass_usd": 0.0105,
+      "avg_duration_sec": 120.9,
+      "avg_assistant_steps": 13.0,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9344,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_reuse_rate": null,
+      "subagent_by_target": {}
+    },
+    "base-sol": {
+      "arm": "base-sol",
+      "total_trials": 25,
+      "scored": 25,
+      "passes": 24,
+      "infra_errors": 0,
+      "pass_rate": 0.96,
+      "avg_cost_usd": 0.0938,
+      "cost_per_pass_usd": 0.0977,
+      "avg_duration_sec": 110.2,
+      "avg_assistant_steps": 10.6,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9229,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_reuse_rate": null,
+      "subagent_by_target": {}
+    },
+    "base-sol-agents": {
+      "arm": "base-sol-agents",
+      "total_trials": 5,
+      "scored": 5,
+      "passes": 5,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "avg_cost_usd": 0.0779,
+      "cost_per_pass_usd": 0.0779,
+      "avg_duration_sec": 69.1,
+      "avg_assistant_steps": 10.4,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.8415,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_reuse_rate": null,
+      "subagent_by_target": {}
+    },
+    "omos-luna": {
+      "arm": "omos-luna",
+      "total_trials": 25,
+      "scored": 25,
+      "passes": 22,
+      "infra_errors": 0,
+      "pass_rate": 0.88,
+      "avg_cost_usd": 0.0111,
+      "cost_per_pass_usd": 0.0126,
+      "avg_duration_sec": 157.5,
+      "avg_assistant_steps": 14.6,
+      "avg_child_sessions": 0.24,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9106,
+      "subagent_new": 6,
+      "subagent_continued": 1,
+      "subagent_reuse_rate": 0.1429,
+      "subagent_by_target": {
+        "explorer": 6,
+        "unknown": 1
+      }
+    },
+    "omos-mixed": {
+      "arm": "omos-mixed",
+      "total_trials": 25,
+      "scored": 25,
+      "passes": 22,
+      "infra_errors": 0,
+      "pass_rate": 0.88,
+      "avg_cost_usd": 0.0813,
+      "cost_per_pass_usd": 0.0924,
+      "avg_duration_sec": 68.5,
+      "avg_assistant_steps": 12.4,
+      "avg_child_sessions": 0.28,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.905,
+      "subagent_new": 7,
+      "subagent_continued": 0,
+      "subagent_reuse_rate": 0.0,
+      "subagent_by_target": {
+        "explorer": 5,
+        "fixer": 2
+      }
+    }
+  },
+  "trials": [
+    {
+      "trial_name": "fix-code-vulnerability__hFihUm6",
+      "task_name": "terminal-bench/fix-code-vulnerability",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 27.46,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 145440,
+      "tokens_cache_write": 38288,
+      "tokens_output": 961,
+      "tokens_reasoning": 815,
+      "cache_hit_rate": 0.7915,
+      "cost_usd": 0.006174,
+      "direct_ops": 17,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 961,
+          "tokens_reasoning": 815,
+          "tokens_cache_read": 145440,
+          "tokens_cache_write": 38288,
+          "cost_usd": 0.0061739
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 961,
+          "tokens_reasoning": 815,
+          "tokens_cache_read": 145440,
+          "tokens_cache_write": 38288,
+          "cost_usd": 0.0061739
+        }
+      }
+    },
+    {
+      "trial_name": "fix-git__7GxzoGD",
+      "task_name": "terminal-bench/fix-git",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 38.37,
+      "step_rewards": {},
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 39,
+      "tokens_cache_read": 100580,
+      "tokens_cache_write": 16965,
+      "tokens_output": 1580,
+      "tokens_reasoning": 1713,
+      "cache_hit_rate": 0.8554,
+      "cost_usd": 0.004353,
+      "direct_ops": 27,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 1580,
+          "tokens_reasoning": 1713,
+          "tokens_cache_read": 100580,
+          "tokens_cache_write": 16965,
+          "cost_usd": 0.0043527
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 1580,
+          "tokens_reasoning": 1713,
+          "tokens_cache_read": 100580,
+          "tokens_cache_write": 16965,
+          "cost_usd": 0.0043527
+        }
+      }
+    },
+    {
+      "trial_name": "kv-store-grpc__mDTNWC6",
+      "task_name": "terminal-bench/kv-store-grpc",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 32.21,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 50138,
+      "tokens_cache_write": 3523,
+      "tokens_output": 1368,
+      "tokens_reasoning": 941,
+      "cache_hit_rate": 0.9339,
+      "cost_usd": 0.002011,
+      "direct_ops": 11,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 1368,
+          "tokens_reasoning": 941,
+          "tokens_cache_read": 50138,
+          "tokens_cache_write": 3523,
+          "cost_usd": 0.0020108799999999996
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 1368,
+          "tokens_reasoning": 941,
+          "tokens_cache_read": 50138,
+          "tokens_cache_write": 3523,
+          "cost_usd": 0.0020108799999999996
+        }
+      }
+    },
+    {
+      "trial_name": "large-scale-text-editing__2KnHiFz",
+      "task_name": "terminal-bench/large-scale-text-editing",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 52.18,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 37755,
+      "tokens_cache_write": 13746,
+      "tokens_output": 1164,
+      "tokens_reasoning": 2563,
+      "cache_hit_rate": 0.7328,
+      "cost_usd": 0.003618,
+      "direct_ops": 13,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1164,
+          "tokens_reasoning": 2563,
+          "tokens_cache_read": 37755,
+          "tokens_cache_write": 13746,
+          "cost_usd": 0.0036177500000000003
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1164,
+          "tokens_reasoning": 2563,
+          "tokens_cache_read": 37755,
+          "tokens_cache_write": 13746,
+          "cost_usd": 0.0036177500000000003
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-with-gcov__RZjeAZr",
+      "task_name": "terminal-bench/sqlite-with-gcov",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 135.75,
+      "step_rewards": {},
+      "assistant_steps": 19,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 57,
+      "tokens_cache_read": 305239,
+      "tokens_cache_write": 24178,
+      "tokens_output": 2730,
+      "tokens_reasoning": 4979,
+      "cache_hit_rate": 0.9264,
+      "cost_usd": 0.00933,
+      "direct_ops": 38,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 19,
+          "tokens_input": 57,
+          "tokens_output": 2730,
+          "tokens_reasoning": 4979,
+          "tokens_cache_read": 305239,
+          "tokens_cache_write": 24178,
+          "cost_usd": 0.009330390000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 19,
+          "tokens_input": 57,
+          "tokens_output": 2730,
+          "tokens_reasoning": 4979,
+          "tokens_cache_read": 305239,
+          "tokens_cache_write": 24178,
+          "cost_usd": 0.009330390000000001
+        }
+      }
+    },
+    {
+      "trial_name": "fix-code-vulnerability__6hR4CLz",
+      "task_name": "terminal-bench/fix-code-vulnerability",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 30.34,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 113883,
+      "tokens_cache_write": 36498,
+      "tokens_output": 1517,
+      "tokens_reasoning": 350,
+      "cache_hit_rate": 0.7572,
+      "cost_usd": 0.103102,
+      "direct_ops": 21,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1517,
+          "tokens_reasoning": 350,
+          "tokens_cache_read": 113883,
+          "tokens_cache_write": 36498,
+          "cost_usd": 0.10310229999999998
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1517,
+          "tokens_reasoning": 350,
+          "tokens_cache_read": 113883,
+          "tokens_cache_write": 36498,
+          "cost_usd": 0.10310229999999998
+        }
+      }
+    },
+    {
+      "trial_name": "fix-git__bvKsNQS",
+      "task_name": "terminal-bench/fix-git",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 25.79,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 55990,
+      "tokens_cache_write": 14624,
+      "tokens_output": 1065,
+      "tokens_reasoning": 224,
+      "cache_hit_rate": 0.7926,
+      "cost_usd": 0.047791,
+      "direct_ops": 25,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 1065,
+          "tokens_reasoning": 224,
+          "tokens_cache_read": 55990,
+          "tokens_cache_write": 14624,
+          "cost_usd": 0.047791
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 1065,
+          "tokens_reasoning": 224,
+          "tokens_cache_read": 55990,
+          "tokens_cache_write": 14624,
+          "cost_usd": 0.047791
+        }
+      }
+    },
+    {
+      "trial_name": "kv-store-grpc__rcz43dB",
+      "task_name": "terminal-bench/kv-store-grpc",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": "AgentTimeoutError",
+      "duration_sec": 900.06,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 31512,
+      "tokens_cache_write": 8051,
+      "tokens_output": 1278,
+      "tokens_reasoning": 393,
+      "cache_hit_rate": 0.7961,
+      "cost_usd": 0.035999,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1278,
+          "tokens_reasoning": 393,
+          "tokens_cache_read": 31512,
+          "tokens_cache_write": 8051,
+          "cost_usd": 0.0359992
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1278,
+          "tokens_reasoning": 393,
+          "tokens_cache_read": 31512,
+          "tokens_cache_write": 8051,
+          "cost_usd": 0.0359992
+        }
+      }
+    },
+    {
+      "trial_name": "large-scale-text-editing__CJpJ6LQ",
+      "task_name": "terminal-bench/large-scale-text-editing",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 104.76,
+      "step_rewards": {},
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 71080,
+      "tokens_cache_write": 10740,
+      "tokens_output": 2314,
+      "tokens_reasoning": 2381,
+      "cache_hit_rate": 0.8684,
+      "cost_usd": 0.075598,
+      "direct_ops": 14,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 2314,
+          "tokens_reasoning": 2381,
+          "tokens_cache_read": 71080,
+          "tokens_cache_write": 10740,
+          "cost_usd": 0.07559800000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 2314,
+          "tokens_reasoning": 2381,
+          "tokens_cache_read": 71080,
+          "tokens_cache_write": 10740,
+          "cost_usd": 0.07559800000000001
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-with-gcov__c6gJpSG",
+      "task_name": "terminal-bench/sqlite-with-gcov",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 58.66,
+      "step_rewards": {},
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 169197,
+      "tokens_cache_write": 26112,
+      "tokens_output": 1348,
+      "tokens_reasoning": 274,
+      "cache_hit_rate": 0.8662,
+      "cost_usd": 0.085424,
+      "direct_ops": 23,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1348,
+          "tokens_reasoning": 274,
+          "tokens_cache_read": 169197,
+          "tokens_cache_write": 26112,
+          "cost_usd": 0.0854237
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1348,
+          "tokens_reasoning": 274,
+          "tokens_cache_read": 169197,
+          "tokens_cache_write": 26112,
+          "cost_usd": 0.0854237
+        }
+      }
+    },
+    {
+      "trial_name": "fix-code-vulnerability__jfn4G7e",
+      "task_name": "terminal-bench/fix-code-vulnerability",
+      "arm": "base-sol-agents",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 24.25,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 96620,
+      "tokens_cache_write": 34569,
+      "tokens_output": 1296,
+      "tokens_reasoning": 89,
+      "cache_hit_rate": 0.7364,
+      "cost_usd": 0.092698,
+      "direct_ops": 19,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1296,
+          "tokens_reasoning": 89,
+          "tokens_cache_read": 96620,
+          "tokens_cache_write": 34569,
+          "cost_usd": 0.09269800000000002
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1296,
+          "tokens_reasoning": 89,
+          "tokens_cache_read": 96620,
+          "tokens_cache_write": 34569,
+          "cost_usd": 0.09269800000000002
+        }
+      }
+    },
+    {
+      "trial_name": "fix-git__uv8aSgs",
+      "task_name": "terminal-bench/fix-git",
+      "arm": "base-sol-agents",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 34.05,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 73944,
+      "tokens_cache_write": 14764,
+      "tokens_output": 1380,
+      "tokens_reasoning": 117,
+      "cache_hit_rate": 0.8333,
+      "cost_usd": 0.051958,
+      "direct_ops": 25,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 1380,
+          "tokens_reasoning": 117,
+          "tokens_cache_read": 73944,
+          "tokens_cache_write": 14764,
+          "cost_usd": 0.0519584
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 1380,
+          "tokens_reasoning": 117,
+          "tokens_cache_read": 73944,
+          "tokens_cache_write": 14764,
+          "cost_usd": 0.0519584
+        }
+      }
+    },
+    {
+      "trial_name": "kv-store-grpc__NzCARPS",
+      "task_name": "terminal-bench/kv-store-grpc",
+      "arm": "base-sol-agents",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 44.62,
+      "step_rewards": {},
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 56251,
+      "tokens_cache_write": 13951,
+      "tokens_output": 1825,
+      "tokens_reasoning": 740,
+      "cache_hit_rate": 0.8009,
+      "cost_usd": 0.059237,
+      "direct_ops": 11,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1825,
+          "tokens_reasoning": 740,
+          "tokens_cache_read": 56251,
+          "tokens_cache_write": 13951,
+          "cost_usd": 0.059237099999999994
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1825,
+          "tokens_reasoning": 740,
+          "tokens_cache_read": 56251,
+          "tokens_cache_write": 13951,
+          "cost_usd": 0.059237099999999994
+        }
+      }
+    },
+    {
+      "trial_name": "large-scale-text-editing__AsdrY2G",
+      "task_name": "terminal-bench/large-scale-text-editing",
+      "arm": "base-sol-agents",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 179.38,
+      "step_rewards": {},
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 78632,
+      "tokens_cache_write": 12851,
+      "tokens_output": 3213,
+      "tokens_reasoning": 3474,
+      "cache_hit_rate": 0.8592,
+      "cost_usd": 0.100495,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 3213,
+          "tokens_reasoning": 3474,
+          "tokens_cache_read": 78632,
+          "tokens_cache_write": 12851,
+          "cost_usd": 0.1004952
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 3213,
+          "tokens_reasoning": 3474,
+          "tokens_cache_read": 78632,
+          "tokens_cache_write": 12851,
+          "cost_usd": 0.1004952
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-with-gcov__X5Z44kM",
+      "task_name": "terminal-bench/sqlite-with-gcov",
+      "arm": "base-sol-agents",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 63.23,
+      "step_rewards": {},
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 39,
+      "tokens_cache_read": 220610,
+      "tokens_cache_write": 22785,
+      "tokens_output": 1308,
+      "tokens_reasoning": 421,
+      "cache_hit_rate": 0.9062,
+      "cost_usd": 0.084999,
+      "direct_ops": 24,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 1308,
+          "tokens_reasoning": 421,
+          "tokens_cache_read": 220610,
+          "tokens_cache_write": 22785,
+          "cost_usd": 0.08499899999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 1308,
+          "tokens_reasoning": 421,
+          "tokens_cache_read": 220610,
+          "tokens_cache_write": 22785,
+          "cost_usd": 0.08499899999999999
+        }
+      }
+    },
+    {
+      "trial_name": "fix-code-vulnerability__ZJGgwqt",
+      "task_name": "terminal-bench/fix-code-vulnerability",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 28.64,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 88161,
+      "tokens_cache_write": 37405,
+      "tokens_output": 883,
+      "tokens_reasoning": 1402,
+      "cache_hit_rate": 0.702,
+      "cost_usd": 0.005767,
+      "direct_ops": 14,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 883,
+          "tokens_reasoning": 1402,
+          "tokens_cache_read": 88161,
+          "tokens_cache_write": 37405,
+          "cost_usd": 0.0057670099999999995
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 883,
+          "tokens_reasoning": 1402,
+          "tokens_cache_read": 88161,
+          "tokens_cache_write": 37405,
+          "cost_usd": 0.0057670099999999995
+        }
+      }
+    },
+    {
+      "trial_name": "fix-git__sGD3cbA",
+      "task_name": "terminal-bench/fix-git",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 38.23,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 63865,
+      "tokens_cache_write": 17886,
+      "tokens_output": 1098,
+      "tokens_reasoning": 1861,
+      "cache_hit_rate": 0.781,
+      "cost_usd": 0.003909,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 1098,
+          "tokens_reasoning": 1861,
+          "tokens_cache_read": 63865,
+          "tokens_cache_write": 17886,
+          "cost_usd": 0.00390945
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 1098,
+          "tokens_reasoning": 1861,
+          "tokens_cache_read": 63865,
+          "tokens_cache_write": 17886,
+          "cost_usd": 0.00390945
+        }
+      }
+    },
+    {
+      "trial_name": "kv-store-grpc__t8aCLYQ",
+      "task_name": "terminal-bench/kv-store-grpc",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": "AgentTimeoutError",
+      "duration_sec": 900.05,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 91842,
+      "tokens_cache_write": 12978,
+      "tokens_output": 1423,
+      "tokens_reasoning": 1760,
+      "cache_hit_rate": 0.8759,
+      "cost_usd": 0.003811,
+      "direct_ops": 13,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 1423,
+          "tokens_reasoning": 1760,
+          "tokens_cache_read": 91842,
+          "tokens_cache_write": 12978,
+          "cost_usd": 0.00381102
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 1423,
+          "tokens_reasoning": 1760,
+          "tokens_cache_read": 91842,
+          "tokens_cache_write": 12978,
+          "cost_usd": 0.00381102
+        }
+      }
+    },
+    {
+      "trial_name": "large-scale-text-editing__yAVekLN",
+      "task_name": "terminal-bench/large-scale-text-editing",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 71.31,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 45061,
+      "tokens_cache_write": 17335,
+      "tokens_output": 975,
+      "tokens_reasoning": 4251,
+      "cache_hit_rate": 0.7219,
+      "cost_usd": 0.004799,
+      "direct_ops": 8,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 975,
+          "tokens_reasoning": 4251,
+          "tokens_cache_read": 45061,
+          "tokens_cache_write": 17335,
+          "cost_usd": 0.004799210000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 975,
+          "tokens_reasoning": 4251,
+          "tokens_cache_read": 45061,
+          "tokens_cache_write": 17335,
+          "cost_usd": 0.004799210000000001
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-with-gcov__um8ZTpt",
+      "task_name": "terminal-bench/sqlite-with-gcov",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 71.28,
+      "step_rewards": {},
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 39,
+      "tokens_cache_read": 178547,
+      "tokens_cache_write": 27248,
+      "tokens_output": 1439,
+      "tokens_reasoning": 2860,
+      "cache_hit_rate": 0.8674,
+      "cost_usd": 0.006664,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 1439,
+          "tokens_reasoning": 2860,
+          "tokens_cache_read": 178547,
+          "tokens_cache_write": 27248,
+          "cost_usd": 0.00666367
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 1439,
+          "tokens_reasoning": 2860,
+          "tokens_cache_read": 178547,
+          "tokens_cache_write": 27248,
+          "cost_usd": 0.00666367
+        }
+      }
+    },
+    {
+      "trial_name": "fix-code-vulnerability__WQxpcdo",
+      "task_name": "terminal-bench/fix-code-vulnerability",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 26.64,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 54085,
+      "tokens_cache_write": 19995,
+      "tokens_output": 943,
+      "tokens_reasoning": 148,
+      "cache_hit_rate": 0.7299,
+      "cost_usd": 0.056351,
+      "direct_ops": 11,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 943,
+          "tokens_reasoning": 148,
+          "tokens_cache_read": 54085,
+          "tokens_cache_write": 19995,
+          "cost_usd": 0.056350500000000005
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 943,
+          "tokens_reasoning": 148,
+          "tokens_cache_read": 54085,
+          "tokens_cache_write": 19995,
+          "cost_usd": 0.056350500000000005
+        }
+      }
+    },
+    {
+      "trial_name": "fix-git__TAKd5en",
+      "task_name": "terminal-bench/fix-git",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 27.63,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 54969,
+      "tokens_cache_write": 16269,
+      "tokens_output": 797,
+      "tokens_reasoning": 275,
+      "cache_hit_rate": 0.7714,
+      "cost_usd": 0.048803,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 797,
+          "tokens_reasoning": 275,
+          "tokens_cache_read": 54969,
+          "tokens_cache_write": 16269,
+          "cost_usd": 0.048802899999999996
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 797,
+          "tokens_reasoning": 275,
+          "tokens_cache_read": 54969,
+          "tokens_cache_write": 16269,
+          "cost_usd": 0.048802899999999996
+        }
+      }
+    },
+    {
+      "trial_name": "kv-store-grpc__G5EJYfB",
+      "task_name": "terminal-bench/kv-store-grpc",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 34.03,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 51844,
+      "tokens_cache_write": 15662,
+      "tokens_output": 1725,
+      "tokens_reasoning": 523,
+      "cache_hit_rate": 0.7677,
+      "cost_usd": 0.059036,
+      "direct_ops": 8,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1725,
+          "tokens_reasoning": 523,
+          "tokens_cache_read": 51844,
+          "tokens_cache_write": 15662,
+          "cost_usd": 0.0590364
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1725,
+          "tokens_reasoning": 523,
+          "tokens_cache_read": 51844,
+          "tokens_cache_write": 15662,
+          "cost_usd": 0.0590364
+        }
+      }
+    },
+    {
+      "trial_name": "large-scale-text-editing__UEfH3dW",
+      "task_name": "terminal-bench/large-scale-text-editing",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 42.04,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 42874,
+      "tokens_cache_write": 3985,
+      "tokens_output": 979,
+      "tokens_reasoning": 578,
+      "cache_hit_rate": 0.9146,
+      "cost_usd": 0.027863,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 979,
+          "tokens_reasoning": 578,
+          "tokens_cache_read": 42874,
+          "tokens_cache_write": 3985,
+          "cost_usd": 0.027863400000000003
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 979,
+          "tokens_reasoning": 578,
+          "tokens_cache_read": 42874,
+          "tokens_cache_write": 3985,
+          "cost_usd": 0.027863400000000003
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-with-gcov__PzNSwVo",
+      "task_name": "terminal-bench/sqlite-with-gcov",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 48.91,
+      "step_rewards": {},
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 159158,
+      "tokens_cache_write": 20576,
+      "tokens_output": 1320,
+      "tokens_reasoning": 327,
+      "cache_hit_rate": 0.8854,
+      "cost_usd": 0.073598,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1320,
+          "tokens_reasoning": 327,
+          "tokens_cache_read": 159158,
+          "tokens_cache_write": 20576,
+          "cost_usd": 0.0735978
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1320,
+          "tokens_reasoning": 327,
+          "tokens_cache_read": 159158,
+          "tokens_cache_write": 20576,
+          "cost_usd": 0.0735978
+        }
+      }
+    },
+    {
+      "trial_name": "caffe-cifar-10__ty4Ty73",
+      "task_name": "terminal-bench/caffe-cifar-10",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 293.53,
+      "step_rewards": {},
+      "assistant_steps": 43,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 129,
+      "tokens_cache_read": 3106023,
+      "tokens_cache_write": 110833,
+      "tokens_output": 5202,
+      "tokens_reasoning": 15401,
+      "cache_hit_rate": 0.9655,
+      "cost_usd": 0.052458,
+      "direct_ops": 79,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 43,
+          "tokens_input": 129,
+          "tokens_output": 5202,
+          "tokens_reasoning": 15401,
+          "tokens_cache_read": 3106023,
+          "tokens_cache_write": 110833,
+          "cost_usd": 0.05245793000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 43,
+          "tokens_input": 129,
+          "tokens_output": 5202,
+          "tokens_reasoning": 15401,
+          "tokens_cache_read": 3106023,
+          "tokens_cache_write": 110833,
+          "cost_usd": 0.05245793000000001
+        }
+      }
+    },
+    {
+      "trial_name": "chess-best-move__sUMLXPn",
+      "task_name": "terminal-bench/chess-best-move",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 54.54,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 32952,
+      "tokens_cache_write": 5966,
+      "tokens_output": 273,
+      "tokens_reasoning": 5524,
+      "cache_hit_rate": 0.8462,
+      "cost_usd": 0.003827,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 273,
+          "tokens_reasoning": 5524,
+          "tokens_cache_read": 32952,
+          "tokens_cache_write": 5966,
+          "cost_usd": 0.00382672
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 273,
+          "tokens_reasoning": 5524,
+          "tokens_cache_read": 32952,
+          "tokens_cache_write": 5966,
+          "cost_usd": 0.00382672
+        }
+      }
+    },
+    {
+      "trial_name": "code-from-image__7Uwwq9d",
+      "task_name": "terminal-bench/code-from-image",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 9.26,
+      "step_rewards": {},
+      "assistant_steps": 3,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 9,
+      "tokens_cache_read": 13464,
+      "tokens_cache_write": 1690,
+      "tokens_output": 182,
+      "tokens_reasoning": 216,
+      "cache_hit_rate": 0.888,
+      "cost_usd": 0.000504,
+      "direct_ops": 2,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 3,
+          "tokens_input": 9,
+          "tokens_output": 182,
+          "tokens_reasoning": 216,
+          "tokens_cache_read": 13464,
+          "tokens_cache_write": 1690,
+          "cost_usd": 0.00050354
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 3,
+          "tokens_input": 9,
+          "tokens_output": 182,
+          "tokens_reasoning": 216,
+          "tokens_cache_read": 13464,
+          "tokens_cache_write": 1690,
+          "cost_usd": 0.00050354
+        }
+      }
+    },
+    {
+      "trial_name": "constraints-scheduling__h7EcbfL",
+      "task_name": "terminal-bench/constraints-scheduling",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 19.12,
+      "step_rewards": {},
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 22069,
+      "tokens_cache_write": 4344,
+      "tokens_output": 347,
+      "tokens_reasoning": 993,
+      "cache_hit_rate": 0.8352,
+      "cost_usd": 0.001326,
+      "direct_ops": 5,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 347,
+          "tokens_reasoning": 993,
+          "tokens_cache_read": 22069,
+          "tokens_cache_write": 4344,
+          "cost_usd": 0.0013262900000000004
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 347,
+          "tokens_reasoning": 993,
+          "tokens_cache_read": 22069,
+          "tokens_cache_write": 4344,
+          "cost_usd": 0.0013262900000000004
+        }
+      }
+    },
+    {
+      "trial_name": "dna-insert__yF5QEMS",
+      "task_name": "terminal-bench/dna-insert",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 101.85,
+      "step_rewards": {},
+      "assistant_steps": 16,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 48,
+      "tokens_cache_read": 174830,
+      "tokens_cache_write": 19397,
+      "tokens_output": 2073,
+      "tokens_reasoning": 9478,
+      "cache_hit_rate": 0.8999,
+      "cost_usd": 0.009468,
+      "direct_ops": 14,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 16,
+          "tokens_input": 48,
+          "tokens_output": 2073,
+          "tokens_reasoning": 9478,
+          "tokens_cache_read": 174830,
+          "tokens_cache_write": 19397,
+          "cost_usd": 0.009468299999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 16,
+          "tokens_input": 48,
+          "tokens_output": 2073,
+          "tokens_reasoning": 9478,
+          "tokens_cache_read": 174830,
+          "tokens_cache_write": 19397,
+          "cost_usd": 0.009468299999999999
+        }
+      }
+    },
+    {
+      "trial_name": "hf-model-inference__pDfqp5W",
+      "task_name": "terminal-bench/hf-model-inference",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 53.04,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 75521,
+      "tokens_cache_write": 6639,
+      "tokens_output": 1535,
+      "tokens_reasoning": 2538,
+      "cache_hit_rate": 0.9188,
+      "cost_usd": 0.003459,
+      "direct_ops": 9,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 1535,
+          "tokens_reasoning": 2538,
+          "tokens_cache_read": 75521,
+          "tokens_cache_write": 6639,
+          "cost_usd": 0.00345891
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 1535,
+          "tokens_reasoning": 2538,
+          "tokens_cache_read": 75521,
+          "tokens_cache_write": 6639,
+          "cost_usd": 0.00345891
+        }
+      }
+    },
+    {
+      "trial_name": "log-summary-date-ranges__vtkueQt",
+      "task_name": "terminal-bench/log-summary-date-ranges",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 16.79,
+      "step_rewards": {},
+      "assistant_steps": 5,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 15,
+      "tokens_cache_read": 78226,
+      "tokens_cache_write": 35456,
+      "tokens_output": 651,
+      "tokens_reasoning": 344,
+      "cache_hit_rate": 0.688,
+      "cost_usd": 0.004827,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 651,
+          "tokens_reasoning": 344,
+          "tokens_cache_read": 78226,
+          "tokens_cache_write": 35456,
+          "cost_usd": 0.0048268600000000005
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 651,
+          "tokens_reasoning": 344,
+          "tokens_cache_read": 78226,
+          "tokens_cache_write": 35456,
+          "cost_usd": 0.0048268600000000005
+        }
+      }
+    },
+    {
+      "trial_name": "model-extraction-relu-logits__fMBuW6h",
+      "task_name": "terminal-bench/model-extraction-relu-logits",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 7.64,
+      "step_rewards": {},
+      "assistant_steps": 1,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 3,
+      "tokens_cache_read": 4212,
+      "tokens_cache_write": 146,
+      "tokens_output": 67,
+      "tokens_reasoning": 337,
+      "cache_hit_rate": 0.9658,
+      "cost_usd": 0.000259,
+      "direct_ops": 0,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 1,
+          "tokens_input": 3,
+          "tokens_output": 67,
+          "tokens_reasoning": 337,
+          "tokens_cache_read": 4212,
+          "tokens_cache_write": 146,
+          "cost_usd": 0.00025902
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 1,
+          "tokens_input": 3,
+          "tokens_output": 67,
+          "tokens_reasoning": 337,
+          "tokens_cache_read": 4212,
+          "tokens_cache_write": 146,
+          "cost_usd": 0.00025902
+        }
+      }
+    },
+    {
+      "trial_name": "nginx-request-logging__kqtyAQt",
+      "task_name": "terminal-bench/nginx-request-logging",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 42.1,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 61043,
+      "tokens_cache_write": 8344,
+      "tokens_output": 1531,
+      "tokens_reasoning": 2559,
+      "cache_hit_rate": 0.8794,
+      "cost_usd": 0.003492,
+      "direct_ops": 8,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1531,
+          "tokens_reasoning": 2559,
+          "tokens_cache_read": 61043,
+          "tokens_cache_write": 8344,
+          "cost_usd": 0.00349223
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1531,
+          "tokens_reasoning": 2559,
+          "tokens_cache_read": 61043,
+          "tokens_cache_write": 8344,
+          "cost_usd": 0.00349223
+        }
+      }
+    },
+    {
+      "trial_name": "polyglot-c-py__C5gVMxP",
+      "task_name": "terminal-bench/polyglot-c-py",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 90.16,
+      "step_rewards": {},
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 100708,
+      "tokens_cache_write": 13505,
+      "tokens_output": 1953,
+      "tokens_reasoning": 9628,
+      "cache_hit_rate": 0.8815,
+      "cost_usd": 0.008151,
+      "direct_ops": 11,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1953,
+          "tokens_reasoning": 9628,
+          "tokens_cache_read": 100708,
+          "tokens_cache_write": 13505,
+          "cost_usd": 0.008151080000000002
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 1953,
+          "tokens_reasoning": 9628,
+          "tokens_cache_read": 100708,
+          "tokens_cache_write": 13505,
+          "cost_usd": 0.008151080000000002
+        }
+      }
+    },
+    {
+      "trial_name": "portfolio-optimization__9MU9NxM",
+      "task_name": "terminal-bench/portfolio-optimization",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 92.78,
+      "step_rewards": {},
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 39,
+      "tokens_cache_read": 132508,
+      "tokens_cache_write": 12288,
+      "tokens_output": 3146,
+      "tokens_reasoning": 4811,
+      "cache_hit_rate": 0.9149,
+      "cost_usd": 0.006536,
+      "direct_ops": 18,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 3146,
+          "tokens_reasoning": 4811,
+          "tokens_cache_read": 132508,
+          "tokens_cache_write": 12288,
+          "cost_usd": 0.00653628
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 3146,
+          "tokens_reasoning": 4811,
+          "tokens_cache_read": 132508,
+          "tokens_cache_write": 12288,
+          "cost_usd": 0.00653628
+        }
+      }
+    },
+    {
+      "trial_name": "prove-plus-comm__cLvuKW4",
+      "task_name": "terminal-bench/prove-plus-comm",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 31.28,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 51758,
+      "tokens_cache_write": 11879,
+      "tokens_output": 713,
+      "tokens_reasoning": 1528,
+      "cache_hit_rate": 0.8129,
+      "cost_usd": 0.002829,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 713,
+          "tokens_reasoning": 1528,
+          "tokens_cache_read": 51758,
+          "tokens_cache_write": 11879,
+          "cost_usd": 0.0028292799999999996
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 713,
+          "tokens_reasoning": 1528,
+          "tokens_cache_read": 51758,
+          "tokens_cache_write": 11879,
+          "cost_usd": 0.0028292799999999996
+        }
+      }
+    },
+    {
+      "trial_name": "pypi-server__gp2jxFR",
+      "task_name": "terminal-bench/pypi-server",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": "AgentTimeoutError",
+      "duration_sec": 900.05,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 58280,
+      "tokens_cache_write": 16417,
+      "tokens_output": 2778,
+      "tokens_reasoning": 4035,
+      "cache_hit_rate": 0.7799,
+      "cost_usd": 0.005634,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2778,
+          "tokens_reasoning": 4035,
+          "tokens_cache_read": 58280,
+          "tokens_cache_write": 16417,
+          "cost_usd": 0.005633699999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2778,
+          "tokens_reasoning": 4035,
+          "tokens_cache_read": 58280,
+          "tokens_cache_write": 16417,
+          "cost_usd": 0.005633699999999999
+        }
+      }
+    },
+    {
+      "trial_name": "pytorch-model-cli__WUyZ334",
+      "task_name": "terminal-bench/pytorch-model-cli",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 86.73,
+      "step_rewards": {},
+      "assistant_steps": 18,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 54,
+      "tokens_cache_read": 312813,
+      "tokens_cache_write": 26911,
+      "tokens_output": 5872,
+      "tokens_reasoning": 3816,
+      "cache_hit_rate": 0.9206,
+      "cost_usd": 0.010669,
+      "direct_ops": 28,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 18,
+          "tokens_input": 54,
+          "tokens_output": 5872,
+          "tokens_reasoning": 3816,
+          "tokens_cache_read": 312813,
+          "tokens_cache_write": 26911,
+          "cost_usd": 0.010668629999999998
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 18,
+          "tokens_input": 54,
+          "tokens_output": 5872,
+          "tokens_reasoning": 3816,
+          "tokens_cache_read": 312813,
+          "tokens_cache_write": 26911,
+          "cost_usd": 0.010668629999999998
+        }
+      }
+    },
+    {
+      "trial_name": "rstan-to-pystan__65bFdWs",
+      "task_name": "terminal-bench/rstan-to-pystan",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 332.53,
+      "step_rewards": {},
+      "assistant_steps": 28,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 84,
+      "tokens_cache_read": 597351,
+      "tokens_cache_write": 39387,
+      "tokens_output": 4900,
+      "tokens_reasoning": 6126,
+      "cache_hit_rate": 0.938,
+      "cost_usd": 0.015434,
+      "direct_ops": 36,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 28,
+          "tokens_input": 84,
+          "tokens_output": 4900,
+          "tokens_reasoning": 6126,
+          "tokens_cache_read": 597351,
+          "tokens_cache_write": 39387,
+          "cost_usd": 0.015433610000000002
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 28,
+          "tokens_input": 84,
+          "tokens_output": 4900,
+          "tokens_reasoning": 6126,
+          "tokens_cache_read": 597351,
+          "tokens_cache_write": 39387,
+          "cost_usd": 0.015433610000000002
+        }
+      }
+    },
+    {
+      "trial_name": "sparql-university__eXshbro",
+      "task_name": "terminal-bench/sparql-university",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 31.84,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 48167,
+      "tokens_cache_write": 8140,
+      "tokens_output": 998,
+      "tokens_reasoning": 2444,
+      "cache_hit_rate": 0.8552,
+      "cost_usd": 0.003018,
+      "direct_ops": 5,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 998,
+          "tokens_reasoning": 2444,
+          "tokens_cache_read": 48167,
+          "tokens_cache_write": 8140,
+          "cost_usd": 0.0030184699999999997
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 998,
+          "tokens_reasoning": 2444,
+          "tokens_cache_read": 48167,
+          "tokens_cache_write": 8140,
+          "cost_usd": 0.0030184699999999997
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-db-truncate__4VQQDkc",
+      "task_name": "terminal-bench/sqlite-db-truncate",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 25.85,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 33150,
+      "tokens_cache_write": 4516,
+      "tokens_output": 1463,
+      "tokens_reasoning": 1241,
+      "cache_hit_rate": 0.8797,
+      "cost_usd": 0.002137,
+      "direct_ops": 9,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1463,
+          "tokens_reasoning": 1241,
+          "tokens_cache_read": 33150,
+          "tokens_cache_write": 4516,
+          "cost_usd": 0.0021369
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1463,
+          "tokens_reasoning": 1241,
+          "tokens_cache_read": 33150,
+          "tokens_cache_write": 4516,
+          "cost_usd": 0.0021369
+        }
+      }
+    },
+    {
+      "trial_name": "tune-mjcf__zcWaCPe",
+      "task_name": "terminal-bench/tune-mjcf",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 149.26,
+      "step_rewards": {},
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 45,
+      "tokens_cache_read": 173083,
+      "tokens_cache_write": 17480,
+      "tokens_output": 4499,
+      "tokens_reasoning": 6684,
+      "cache_hit_rate": 0.9081,
+      "cost_usd": 0.009075,
+      "direct_ops": 17,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 4499,
+          "tokens_reasoning": 6684,
+          "tokens_cache_read": 173083,
+          "tokens_cache_write": 17480,
+          "cost_usd": 0.009074830000000002
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 4499,
+          "tokens_reasoning": 6684,
+          "tokens_cache_read": 173083,
+          "tokens_cache_write": 17480,
+          "cost_usd": 0.009074830000000002
+        }
+      }
+    },
+    {
+      "trial_name": "video-processing__xRJEYzJ",
+      "task_name": "terminal-bench/video-processing",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 373.81,
+      "step_rewards": {},
+      "assistant_steps": 43,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 129,
+      "tokens_cache_read": 1586539,
+      "tokens_cache_write": 66486,
+      "tokens_output": 9399,
+      "tokens_reasoning": 22977,
+      "cache_hit_rate": 0.9597,
+      "cost_usd": 0.038715,
+      "direct_ops": 42,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 43,
+          "tokens_input": 129,
+          "tokens_output": 9399,
+          "tokens_reasoning": 22977,
+          "tokens_cache_read": 1586539,
+          "tokens_cache_write": 66486,
+          "cost_usd": 0.038714889999999995
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 43,
+          "tokens_input": 129,
+          "tokens_output": 9399,
+          "tokens_reasoning": 22977,
+          "tokens_cache_read": 1586539,
+          "tokens_cache_write": 66486,
+          "cost_usd": 0.038714889999999995
+        }
+      }
+    },
+    {
+      "trial_name": "vulnerable-secret__ghWJVTq",
+      "task_name": "terminal-bench/vulnerable-secret",
+      "arm": "base-luna",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 23.84,
+      "step_rewards": {},
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 90551,
+      "tokens_cache_write": 11896,
+      "tokens_output": 621,
+      "tokens_reasoning": 853,
+      "cache_hit_rate": 0.8836,
+      "cost_usd": 0.002835,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 621,
+          "tokens_reasoning": 853,
+          "tokens_cache_read": 90551,
+          "tokens_cache_write": 11896,
+          "cost_usd": 0.00283511
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 10,
+          "tokens_input": 30,
+          "tokens_output": 621,
+          "tokens_reasoning": 853,
+          "tokens_cache_read": 90551,
+          "tokens_cache_write": 11896,
+          "cost_usd": 0.00283511
+        }
+      }
+    },
+    {
+      "trial_name": "caffe-cifar-10__ouxbD5S",
+      "task_name": "terminal-bench/caffe-cifar-10",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 297.87,
+      "step_rewards": {},
+      "assistant_steps": 32,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 96,
+      "tokens_cache_read": 1381506,
+      "tokens_cache_write": 55666,
+      "tokens_output": 5544,
+      "tokens_reasoning": 5975,
+      "cache_hit_rate": 0.9612,
+      "cost_usd": 0.364865,
+      "direct_ops": 65,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 32,
+          "tokens_input": 96,
+          "tokens_output": 5544,
+          "tokens_reasoning": 5975,
+          "tokens_cache_read": 1381506,
+          "tokens_cache_write": 55666,
+          "cost_usd": 0.3648645999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 32,
+          "tokens_input": 96,
+          "tokens_output": 5544,
+          "tokens_reasoning": 5975,
+          "tokens_cache_read": 1381506,
+          "tokens_cache_write": 55666,
+          "cost_usd": 0.3648645999999999
+        }
+      }
+    },
+    {
+      "trial_name": "chess-best-move__6JWdaQk",
+      "task_name": "terminal-bench/chess-best-move",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 26.79,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 48215,
+      "tokens_cache_write": 2293,
+      "tokens_output": 778,
+      "tokens_reasoning": 84,
+      "cache_hit_rate": 0.9541,
+      "cost_usd": 0.018076,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 778,
+          "tokens_reasoning": 84,
+          "tokens_cache_read": 48215,
+          "tokens_cache_write": 2293,
+          "cost_usd": 0.0180755
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 778,
+          "tokens_reasoning": 84,
+          "tokens_cache_read": 48215,
+          "tokens_cache_write": 2293,
+          "cost_usd": 0.0180755
+        }
+      }
+    },
+    {
+      "trial_name": "code-from-image__tg2uNSB",
+      "task_name": "terminal-bench/code-from-image",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 16.0,
+      "step_rewards": {},
+      "assistant_steps": 5,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 15,
+      "tokens_cache_read": 29454,
+      "tokens_cache_write": 1781,
+      "tokens_output": 376,
+      "tokens_reasoning": 25,
+      "cache_hit_rate": 0.9425,
+      "cost_usd": 0.010547,
+      "direct_ops": 4,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 376,
+          "tokens_reasoning": 25,
+          "tokens_cache_read": 29454,
+          "tokens_cache_write": 1781,
+          "cost_usd": 0.0105474
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 376,
+          "tokens_reasoning": 25,
+          "tokens_cache_read": 29454,
+          "tokens_cache_write": 1781,
+          "cost_usd": 0.0105474
+        }
+      }
+    },
+    {
+      "trial_name": "constraints-scheduling__VeQzjin",
+      "task_name": "terminal-bench/constraints-scheduling",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 23.48,
+      "step_rewards": {},
+      "assistant_steps": 5,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 15,
+      "tokens_cache_read": 34618,
+      "tokens_cache_write": 5248,
+      "tokens_output": 1842,
+      "tokens_reasoning": 241,
+      "cache_hit_rate": 0.868,
+      "cost_usd": 0.034818,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 1842,
+          "tokens_reasoning": 241,
+          "tokens_cache_read": 34618,
+          "tokens_cache_write": 5248,
+          "cost_usd": 0.0348178
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 1842,
+          "tokens_reasoning": 241,
+          "tokens_cache_read": 34618,
+          "tokens_cache_write": 5248,
+          "cost_usd": 0.0348178
+        }
+      }
+    },
+    {
+      "trial_name": "dna-insert__da7ANdY",
+      "task_name": "terminal-bench/dna-insert",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 109.15,
+      "step_rewards": {},
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 45,
+      "tokens_cache_read": 248537,
+      "tokens_cache_write": 27552,
+      "tokens_output": 5464,
+      "tokens_reasoning": 3260,
+      "cache_hit_rate": 0.9001,
+      "cost_usd": 0.167288,
+      "direct_ops": 17,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 5464,
+          "tokens_reasoning": 3260,
+          "tokens_cache_read": 248537,
+          "tokens_cache_write": 27552,
+          "cost_usd": 0.1672877
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 5464,
+          "tokens_reasoning": 3260,
+          "tokens_cache_read": 248537,
+          "tokens_cache_write": 27552,
+          "cost_usd": 0.1672877
+        }
+      }
+    },
+    {
+      "trial_name": "hf-model-inference__gtRhuxh",
+      "task_name": "terminal-bench/hf-model-inference",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 42.23,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 39681,
+      "tokens_cache_write": 4855,
+      "tokens_output": 1981,
+      "tokens_reasoning": 883,
+      "cache_hit_rate": 0.8906,
+      "cost_usd": 0.042354,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1981,
+          "tokens_reasoning": 883,
+          "tokens_cache_read": 39681,
+          "tokens_cache_write": 4855,
+          "cost_usd": 0.0423541
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1981,
+          "tokens_reasoning": 883,
+          "tokens_cache_read": 39681,
+          "tokens_cache_write": 4855,
+          "cost_usd": 0.0423541
+        }
+      }
+    },
+    {
+      "trial_name": "log-summary-date-ranges__P2kzsRY",
+      "task_name": "terminal-bench/log-summary-date-ranges",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 18.51,
+      "step_rewards": {},
+      "assistant_steps": 5,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 15,
+      "tokens_cache_read": 31925,
+      "tokens_cache_write": 4147,
+      "tokens_output": 1239,
+      "tokens_reasoning": 0,
+      "cache_hit_rate": 0.8847,
+      "cost_usd": 0.023907,
+      "direct_ops": 9,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 1239,
+          "tokens_reasoning": 0,
+          "tokens_cache_read": 31925,
+          "tokens_cache_write": 4147,
+          "cost_usd": 0.0239065
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 1239,
+          "tokens_reasoning": 0,
+          "tokens_cache_read": 31925,
+          "tokens_cache_write": 4147,
+          "cost_usd": 0.0239065
+        }
+      }
+    },
+    {
+      "trial_name": "model-extraction-relu-logits__B6njCVB",
+      "task_name": "terminal-bench/model-extraction-relu-logits",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 100.72,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 101229,
+      "tokens_cache_write": 9780,
+      "tokens_output": 3771,
+      "tokens_reasoning": 5336,
+      "cache_hit_rate": 0.9116,
+      "cost_usd": 0.120819,
+      "direct_ops": 14,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 3771,
+          "tokens_reasoning": 5336,
+          "tokens_cache_read": 101229,
+          "tokens_cache_write": 9780,
+          "cost_usd": 0.12081889999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 3771,
+          "tokens_reasoning": 5336,
+          "tokens_cache_read": 101229,
+          "tokens_cache_write": 9780,
+          "cost_usd": 0.12081889999999999
+        }
+      }
+    },
+    {
+      "trial_name": "nginx-request-logging__xW2tYYS",
+      "task_name": "terminal-bench/nginx-request-logging",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 36.02,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 67318,
+      "tokens_cache_write": 8036,
+      "tokens_output": 1499,
+      "tokens_reasoning": 616,
+      "cache_hit_rate": 0.8931,
+      "cost_usd": 0.044002,
+      "direct_ops": 14,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1499,
+          "tokens_reasoning": 616,
+          "tokens_cache_read": 67318,
+          "tokens_cache_write": 8036,
+          "cost_usd": 0.04400180000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1499,
+          "tokens_reasoning": 616,
+          "tokens_cache_read": 67318,
+          "tokens_cache_write": 8036,
+          "cost_usd": 0.04400180000000001
+        }
+      }
+    },
+    {
+      "trial_name": "polyglot-c-py__Yfzgtr7",
+      "task_name": "terminal-bench/polyglot-c-py",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 65.51,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 167096,
+      "tokens_cache_write": 22864,
+      "tokens_output": 2885,
+      "tokens_reasoning": 1849,
+      "cache_hit_rate": 0.8795,
+      "cost_usd": 0.109832,
+      "direct_ops": 16,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2885,
+          "tokens_reasoning": 1849,
+          "tokens_cache_read": 167096,
+          "tokens_cache_write": 22864,
+          "cost_usd": 0.10983160000000003
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2885,
+          "tokens_reasoning": 1849,
+          "tokens_cache_read": 167096,
+          "tokens_cache_write": 22864,
+          "cost_usd": 0.10983160000000003
+        }
+      }
+    },
+    {
+      "trial_name": "portfolio-optimization__dwkFoL3",
+      "task_name": "terminal-bench/portfolio-optimization",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 72.86,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 57228,
+      "tokens_cache_write": 8280,
+      "tokens_output": 2798,
+      "tokens_reasoning": 1645,
+      "cache_hit_rate": 0.8733,
+      "cost_usd": 0.066755,
+      "direct_ops": 14,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 2798,
+          "tokens_reasoning": 1645,
+          "tokens_cache_read": 57228,
+          "tokens_cache_write": 8280,
+          "cost_usd": 0.0667548
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 2798,
+          "tokens_reasoning": 1645,
+          "tokens_cache_read": 57228,
+          "tokens_cache_write": 8280,
+          "cost_usd": 0.0667548
+        }
+      }
+    },
+    {
+      "trial_name": "prove-plus-comm__UyM694G",
+      "task_name": "terminal-bench/prove-plus-comm",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 17.57,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 22013,
+      "tokens_cache_write": 11084,
+      "tokens_output": 348,
+      "tokens_reasoning": 98,
+      "cache_hit_rate": 0.6647,
+      "cost_usd": 0.028865,
+      "direct_ops": 7,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 348,
+          "tokens_reasoning": 98,
+          "tokens_cache_read": 22013,
+          "tokens_cache_write": 11084,
+          "cost_usd": 0.028865300000000003
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 348,
+          "tokens_reasoning": 98,
+          "tokens_cache_read": 22013,
+          "tokens_cache_write": 11084,
+          "cost_usd": 0.028865300000000003
+        }
+      }
+    },
+    {
+      "trial_name": "pypi-server__6KgeVyu",
+      "task_name": "terminal-bench/pypi-server",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 34.95,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 39507,
+      "tokens_cache_write": 15642,
+      "tokens_output": 1500,
+      "tokens_reasoning": 478,
+      "cache_hit_rate": 0.7161,
+      "cost_usd": 0.055057,
+      "direct_ops": 11,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1500,
+          "tokens_reasoning": 478,
+          "tokens_cache_read": 39507,
+          "tokens_cache_write": 15642,
+          "cost_usd": 0.0550567
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1500,
+          "tokens_reasoning": 478,
+          "tokens_cache_read": 39507,
+          "tokens_cache_write": 15642,
+          "cost_usd": 0.0550567
+        }
+      }
+    },
+    {
+      "trial_name": "pytorch-model-cli__buuHBc3",
+      "task_name": "terminal-bench/pytorch-model-cli",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 65.79,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 149167,
+      "tokens_cache_write": 22019,
+      "tokens_output": 3942,
+      "tokens_reasoning": 1104,
+      "cache_hit_rate": 0.8712,
+      "cost_usd": 0.109481,
+      "direct_ops": 22,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 3942,
+          "tokens_reasoning": 1104,
+          "tokens_cache_read": 149167,
+          "tokens_cache_write": 22019,
+          "cost_usd": 0.1094807
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 3942,
+          "tokens_reasoning": 1104,
+          "tokens_cache_read": 149167,
+          "tokens_cache_write": 22019,
+          "cost_usd": 0.1094807
+        }
+      }
+    },
+    {
+      "trial_name": "rstan-to-pystan__kKvJj9P",
+      "task_name": "terminal-bench/rstan-to-pystan",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 204.69,
+      "step_rewards": {},
+      "assistant_steps": 33,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 99,
+      "tokens_cache_read": 1321814,
+      "tokens_cache_write": 56432,
+      "tokens_output": 8716,
+      "tokens_reasoning": 5986,
+      "cache_hit_rate": 0.959,
+      "cost_usd": 0.392263,
+      "direct_ops": 48,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 33,
+          "tokens_input": 99,
+          "tokens_output": 8716,
+          "tokens_reasoning": 5986,
+          "tokens_cache_read": 1321814,
+          "tokens_cache_write": 56432,
+          "cost_usd": 0.39226340000000004
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 33,
+          "tokens_input": 99,
+          "tokens_output": 8716,
+          "tokens_reasoning": 5986,
+          "tokens_cache_read": 1321814,
+          "tokens_cache_write": 56432,
+          "cost_usd": 0.39226340000000004
+        }
+      }
+    },
+    {
+      "trial_name": "sparql-university__SH8v7YZ",
+      "task_name": "terminal-bench/sparql-university",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 33.22,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 67783,
+      "tokens_cache_write": 8915,
+      "tokens_output": 1666,
+      "tokens_reasoning": 514,
+      "cache_hit_rate": 0.8835,
+      "cost_usd": 0.04645,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1666,
+          "tokens_reasoning": 514,
+          "tokens_cache_read": 67783,
+          "tokens_cache_write": 8915,
+          "cost_usd": 0.04645030000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1666,
+          "tokens_reasoning": 514,
+          "tokens_cache_read": 67783,
+          "tokens_cache_write": 8915,
+          "cost_usd": 0.04645030000000001
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-db-truncate__JCPEZv6",
+      "task_name": "terminal-bench/sqlite-db-truncate",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 22.66,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 35188,
+      "tokens_cache_write": 2908,
+      "tokens_output": 1458,
+      "tokens_reasoning": 140,
+      "cache_hit_rate": 0.9232,
+      "cost_usd": 0.025351,
+      "direct_ops": 8,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1458,
+          "tokens_reasoning": 140,
+          "tokens_cache_read": 35188,
+          "tokens_cache_write": 2908,
+          "cost_usd": 0.025350800000000003
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1458,
+          "tokens_reasoning": 140,
+          "tokens_cache_read": 35188,
+          "tokens_cache_write": 2908,
+          "cost_usd": 0.025350800000000003
+        }
+      }
+    },
+    {
+      "trial_name": "tune-mjcf__sS96vyF",
+      "task_name": "terminal-bench/tune-mjcf",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 148.26,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 102663,
+      "tokens_cache_write": 8017,
+      "tokens_output": 2655,
+      "tokens_reasoning": 679,
+      "cache_hit_rate": 0.9273,
+      "cost_usd": 0.059706,
+      "direct_ops": 20,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 2655,
+          "tokens_reasoning": 679,
+          "tokens_cache_read": 102663,
+          "tokens_cache_write": 8017,
+          "cost_usd": 0.059706300000000004
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 2655,
+          "tokens_reasoning": 679,
+          "tokens_cache_read": 102663,
+          "tokens_cache_write": 8017,
+          "cost_usd": 0.059706300000000004
+        }
+      }
+    },
+    {
+      "trial_name": "video-processing__NFJGaJ4",
+      "task_name": "terminal-bench/video-processing",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 246.13,
+      "step_rewards": {},
+      "assistant_steps": 21,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 63,
+      "tokens_cache_read": 392066,
+      "tokens_cache_write": 28633,
+      "tokens_output": 7458,
+      "tokens_reasoning": 9077,
+      "cache_hit_rate": 0.9318,
+      "cost_usd": 0.261949,
+      "direct_ops": 27,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 21,
+          "tokens_input": 63,
+          "tokens_output": 7458,
+          "tokens_reasoning": 9077,
+          "tokens_cache_read": 392066,
+          "tokens_cache_write": 28633,
+          "cost_usd": 0.26194860000000003
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 21,
+          "tokens_input": 63,
+          "tokens_output": 7458,
+          "tokens_reasoning": 9077,
+          "tokens_cache_read": 392066,
+          "tokens_cache_write": 28633,
+          "cost_usd": 0.26194860000000003
+        }
+      }
+    },
+    {
+      "trial_name": "vulnerable-secret__ysWPdBA",
+      "task_name": "terminal-bench/vulnerable-secret",
+      "arm": "base-sol",
+      "agent_version": "2.5.1",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 53.01,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 41803,
+      "tokens_cache_write": 1788,
+      "tokens_output": 521,
+      "tokens_reasoning": 184,
+      "cache_hit_rate": 0.9585,
+      "cost_usd": 0.014848,
+      "direct_ops": 9,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "build": {
+          "steps": 9,
+          "tokens_input": 21,
+          "tokens_output": 521,
+          "tokens_reasoning": 184,
+          "tokens_cache_read": 41803,
+          "tokens_cache_write": 1788,
+          "cost_usd": 0.014848299999999998
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 9,
+          "tokens_input": 21,
+          "tokens_output": 521,
+          "tokens_reasoning": 184,
+          "tokens_cache_read": 41803,
+          "tokens_cache_write": 1788,
+          "cost_usd": 0.014848299999999998
+        }
+      }
+    },
+    {
+      "trial_name": "caffe-cifar-10__PKYkVcz",
+      "task_name": "terminal-bench/caffe-cifar-10",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 269.21,
+      "step_rewards": {},
+      "assistant_steps": 56,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 168,
+      "tokens_cache_read": 3087345,
+      "tokens_cache_write": 207938,
+      "tokens_output": 10195,
+      "tokens_reasoning": 32239,
+      "cache_hit_rate": 0.9369,
+      "cost_usd": 0.072901,
+      "direct_ops": 44,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 39,
+          "tokens_input": 117,
+          "tokens_output": 5841,
+          "tokens_reasoning": 13937,
+          "tokens_cache_read": 2141857,
+          "tokens_cache_write": 119135,
+          "cost_usd": 0.04323277
+        },
+        "explorer": {
+          "steps": 17,
+          "tokens_input": 51,
+          "tokens_output": 4354,
+          "tokens_reasoning": 18302,
+          "tokens_cache_read": 945488,
+          "tokens_cache_write": 88803,
+          "cost_usd": 0.02966827999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 56,
+          "tokens_input": 168,
+          "tokens_output": 10195,
+          "tokens_reasoning": 32239,
+          "tokens_cache_read": 3087345,
+          "tokens_cache_write": 207938,
+          "cost_usd": 0.07290105000000001
+        }
+      }
+    },
+    {
+      "trial_name": "chess-best-move__HUxYvWX",
+      "task_name": "terminal-bench/chess-best-move",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 80.56,
+      "step_rewards": {},
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 39,
+      "tokens_cache_read": 168853,
+      "tokens_cache_write": 32891,
+      "tokens_output": 835,
+      "tokens_reasoning": 4982,
+      "cache_hit_rate": 0.8368,
+      "cost_usd": 0.00789,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 835,
+          "tokens_reasoning": 4982,
+          "tokens_cache_read": 168853,
+          "tokens_cache_write": 32891,
+          "cost_usd": 0.007890030000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 835,
+          "tokens_reasoning": 4982,
+          "tokens_cache_read": 168853,
+          "tokens_cache_write": 32891,
+          "cost_usd": 0.007890030000000001
+        }
+      }
+    },
+    {
+      "trial_name": "code-from-image__KWRK2Ep",
+      "task_name": "terminal-bench/code-from-image",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 18.07,
+      "step_rewards": {},
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 25088,
+      "tokens_cache_write": 2522,
+      "tokens_output": 344,
+      "tokens_reasoning": 538,
+      "cache_hit_rate": 0.9083,
+      "cost_usd": 0.000945,
+      "direct_ops": 3,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 344,
+          "tokens_reasoning": 538,
+          "tokens_cache_read": 25088,
+          "tokens_cache_write": 2522,
+          "cost_usd": 0.00094528
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 344,
+          "tokens_reasoning": 538,
+          "tokens_cache_read": 25088,
+          "tokens_cache_write": 2522,
+          "cost_usd": 0.00094528
+        }
+      }
+    },
+    {
+      "trial_name": "constraints-scheduling__mcKBMNU",
+      "task_name": "terminal-bench/constraints-scheduling",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 23.42,
+      "step_rewards": {},
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 28232,
+      "tokens_cache_write": 5612,
+      "tokens_output": 853,
+      "tokens_reasoning": 1585,
+      "cache_hit_rate": 0.8339,
+      "cost_usd": 0.002064,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 853,
+          "tokens_reasoning": 1585,
+          "tokens_cache_read": 28232,
+          "tokens_cache_write": 5612,
+          "cost_usd": 0.0020637200000000002
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 853,
+          "tokens_reasoning": 1585,
+          "tokens_cache_read": 28232,
+          "tokens_cache_write": 5612,
+          "cost_usd": 0.0020637200000000002
+        }
+      }
+    },
+    {
+      "trial_name": "dna-insert__gpgm6XC",
+      "task_name": "terminal-bench/dna-insert",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 100.13,
+      "step_rewards": {},
+      "assistant_steps": 28,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 84,
+      "tokens_cache_read": 285364,
+      "tokens_cache_write": 23557,
+      "tokens_output": 4580,
+      "tokens_reasoning": 12686,
+      "cache_hit_rate": 0.9235,
+      "cost_usd": 0.013851,
+      "direct_ops": 13,
+      "subagent_calls": 2,
+      "subagent_new": 1,
+      "subagent_continued": 1,
+      "subagent_by_target": {
+        "explorer": 1,
+        "unknown": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 19,
+          "tokens_input": 57,
+          "tokens_output": 3750,
+          "tokens_reasoning": 6109,
+          "tokens_cache_read": 238811,
+          "tokens_cache_write": 16984,
+          "cost_usd": 0.00902171
+        },
+        "explorer": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 830,
+          "tokens_reasoning": 6577,
+          "tokens_cache_read": 46553,
+          "tokens_cache_write": 6573,
+          "cost_usd": 0.00482903
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 28,
+          "tokens_input": 84,
+          "tokens_output": 4580,
+          "tokens_reasoning": 12686,
+          "tokens_cache_read": 285364,
+          "tokens_cache_write": 23557,
+          "cost_usd": 0.013850739999999997
+        }
+      }
+    },
+    {
+      "trial_name": "hf-model-inference__E6mryjb",
+      "task_name": "terminal-bench/hf-model-inference",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 121.33,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 48928,
+      "tokens_cache_write": 5271,
+      "tokens_output": 1498,
+      "tokens_reasoning": 1789,
+      "cache_hit_rate": 0.9024,
+      "cost_usd": 0.002662,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1498,
+          "tokens_reasoning": 1789,
+          "tokens_cache_read": 48928,
+          "tokens_cache_write": 5271,
+          "cost_usd": 0.0026619800000000004
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1498,
+          "tokens_reasoning": 1789,
+          "tokens_cache_read": 48928,
+          "tokens_cache_write": 5271,
+          "cost_usd": 0.0026619800000000004
+        }
+      }
+    },
+    {
+      "trial_name": "log-summary-date-ranges__xMPvpUf",
+      "task_name": "terminal-bench/log-summary-date-ranges",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 15.02,
+      "step_rewards": {},
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 40379,
+      "tokens_cache_write": 27031,
+      "tokens_output": 754,
+      "tokens_reasoning": 431,
+      "cache_hit_rate": 0.5989,
+      "cost_usd": 0.003701,
+      "direct_ops": 3,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 754,
+          "tokens_reasoning": 431,
+          "tokens_cache_read": 40379,
+          "tokens_cache_write": 27031,
+          "cost_usd": 0.00370059
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 754,
+          "tokens_reasoning": 431,
+          "tokens_cache_read": 40379,
+          "tokens_cache_write": 27031,
+          "cost_usd": 0.00370059
+        }
+      }
+    },
+    {
+      "trial_name": "model-extraction-relu-logits__ZZnWsWA",
+      "task_name": "terminal-bench/model-extraction-relu-logits",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 7.35,
+      "step_rewards": {},
+      "assistant_steps": 1,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 3,
+      "tokens_cache_read": 5572,
+      "tokens_cache_write": 173,
+      "tokens_output": 75,
+      "tokens_reasoning": 186,
+      "cache_hit_rate": 0.9694,
+      "cost_usd": 0.000204,
+      "direct_ops": 0,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 1,
+          "tokens_input": 3,
+          "tokens_output": 75,
+          "tokens_reasoning": 186,
+          "tokens_cache_read": 5572,
+          "tokens_cache_write": 173,
+          "cost_usd": 0.00020382
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 1,
+          "tokens_input": 3,
+          "tokens_output": 75,
+          "tokens_reasoning": 186,
+          "tokens_cache_read": 5572,
+          "tokens_cache_write": 173,
+          "cost_usd": 0.00020382
+        }
+      }
+    },
+    {
+      "trial_name": "nginx-request-logging__Zjqd7cS",
+      "task_name": "terminal-bench/nginx-request-logging",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 49.91,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 68171,
+      "tokens_cache_write": 9550,
+      "tokens_output": 2146,
+      "tokens_reasoning": 3099,
+      "cache_hit_rate": 0.8769,
+      "cost_usd": 0.004262,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 2146,
+          "tokens_reasoning": 3099,
+          "tokens_cache_read": 68171,
+          "tokens_cache_write": 9550,
+          "cost_usd": 0.00426161
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 2146,
+          "tokens_reasoning": 3099,
+          "tokens_cache_read": 68171,
+          "tokens_cache_write": 9550,
+          "cost_usd": 0.00426161
+        }
+      }
+    },
+    {
+      "trial_name": "polyglot-c-py__YDsiXTu",
+      "task_name": "terminal-bench/polyglot-c-py",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 67.86,
+      "step_rewards": {},
+      "assistant_steps": 12,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 36,
+      "tokens_cache_read": 115218,
+      "tokens_cache_write": 9617,
+      "tokens_output": 2426,
+      "tokens_reasoning": 6145,
+      "cache_hit_rate": 0.9227,
+      "cost_usd": 0.006403,
+      "direct_ops": 11,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 12,
+          "tokens_input": 36,
+          "tokens_output": 2426,
+          "tokens_reasoning": 6145,
+          "tokens_cache_read": 115218,
+          "tokens_cache_write": 9617,
+          "cost_usd": 0.006402980000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 12,
+          "tokens_input": 36,
+          "tokens_output": 2426,
+          "tokens_reasoning": 6145,
+          "tokens_cache_read": 115218,
+          "tokens_cache_write": 9617,
+          "cost_usd": 0.006402980000000001
+        }
+      }
+    },
+    {
+      "trial_name": "portfolio-optimization__R4BUACn",
+      "task_name": "terminal-bench/portfolio-optimization",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 81.79,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 33,
+      "tokens_cache_read": 118771,
+      "tokens_cache_write": 12476,
+      "tokens_output": 2591,
+      "tokens_reasoning": 3829,
+      "cache_hit_rate": 0.9047,
+      "cost_usd": 0.005649,
+      "direct_ops": 16,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 2591,
+          "tokens_reasoning": 3829,
+          "tokens_cache_read": 118771,
+          "tokens_cache_write": 12476,
+          "cost_usd": 0.00564861
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 2591,
+          "tokens_reasoning": 3829,
+          "tokens_cache_read": 118771,
+          "tokens_cache_write": 12476,
+          "cost_usd": 0.00564861
+        }
+      }
+    },
+    {
+      "trial_name": "prove-plus-comm__ZGByK65",
+      "task_name": "terminal-bench/prove-plus-comm",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 17.37,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 24786,
+      "tokens_cache_write": 12764,
+      "tokens_output": 387,
+      "tokens_reasoning": 850,
+      "cache_hit_rate": 0.6598,
+      "cost_usd": 0.002145,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 387,
+          "tokens_reasoning": 850,
+          "tokens_cache_read": 24786,
+          "tokens_cache_write": 12764,
+          "cost_usd": 0.0021445599999999998
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 387,
+          "tokens_reasoning": 850,
+          "tokens_cache_read": 24786,
+          "tokens_cache_write": 12764,
+          "cost_usd": 0.0021445599999999998
+        }
+      }
+    },
+    {
+      "trial_name": "pypi-server__BWR5dxV",
+      "task_name": "terminal-bench/pypi-server",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": "AgentTimeoutError",
+      "duration_sec": 900.06,
+      "step_rewards": {},
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 45,
+      "tokens_cache_read": 166537,
+      "tokens_cache_write": 17918,
+      "tokens_output": 3385,
+      "tokens_reasoning": 5813,
+      "cache_hit_rate": 0.9026,
+      "cost_usd": 0.008061,
+      "direct_ops": 18,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 3385,
+          "tokens_reasoning": 5813,
+          "tokens_cache_read": 166537,
+          "tokens_cache_write": 17918,
+          "cost_usd": 0.008060669999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 3385,
+          "tokens_reasoning": 5813,
+          "tokens_cache_read": 166537,
+          "tokens_cache_write": 17918,
+          "cost_usd": 0.008060669999999999
+        }
+      }
+    },
+    {
+      "trial_name": "pytorch-model-cli__S7VCx9K",
+      "task_name": "terminal-bench/pytorch-model-cli",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 126.66,
+      "step_rewards": {},
+      "assistant_steps": 21,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 63,
+      "tokens_cache_read": 250401,
+      "tokens_cache_write": 45742,
+      "tokens_output": 11941,
+      "tokens_reasoning": 14402,
+      "cache_hit_rate": 0.8454,
+      "cost_usd": 0.020256,
+      "direct_ops": 15,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 14,
+          "tokens_input": 42,
+          "tokens_output": 7909,
+          "tokens_reasoning": 10774,
+          "tokens_cache_read": 196735,
+          "tokens_cache_write": 26445,
+          "cost_usd": 0.013957549999999999
+        },
+        "explorer": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 4032,
+          "tokens_reasoning": 3628,
+          "tokens_cache_read": 53666,
+          "tokens_cache_write": 19297,
+          "cost_usd": 0.0062984600000000005
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 21,
+          "tokens_input": 63,
+          "tokens_output": 11941,
+          "tokens_reasoning": 14402,
+          "tokens_cache_read": 250401,
+          "tokens_cache_write": 45742,
+          "cost_usd": 0.02025601
+        }
+      }
+    },
+    {
+      "trial_name": "rstan-to-pystan__9kjYNan",
+      "task_name": "terminal-bench/rstan-to-pystan",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 264.72,
+      "step_rewards": {},
+      "assistant_steps": 46,
+      "user_turns": 1,
+      "child_sessions": 2,
+      "compactions": 0,
+      "tokens_input": 138,
+      "tokens_cache_read": 1141888,
+      "tokens_cache_write": 119382,
+      "tokens_output": 10089,
+      "tokens_reasoning": 27732,
+      "cache_hit_rate": 0.9052,
+      "cost_usd": 0.042281,
+      "direct_ops": 32,
+      "subagent_calls": 2,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 2
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 34,
+          "tokens_input": 102,
+          "tokens_output": 5821,
+          "tokens_reasoning": 20345,
+          "tokens_cache_read": 909582,
+          "tokens_cache_write": 66778,
+          "cost_usd": 0.028866819999999998
+        },
+        "explorer": {
+          "steps": 12,
+          "tokens_input": 36,
+          "tokens_output": 4268,
+          "tokens_reasoning": 7387,
+          "tokens_cache_read": 232306,
+          "tokens_cache_write": 52604,
+          "cost_usd": 0.013414559999999999
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 46,
+          "tokens_input": 138,
+          "tokens_output": 10089,
+          "tokens_reasoning": 27732,
+          "tokens_cache_read": 1141888,
+          "tokens_cache_write": 119382,
+          "cost_usd": 0.04228138
+        }
+      }
+    },
+    {
+      "trial_name": "sparql-university__8HuHrqH",
+      "task_name": "terminal-bench/sparql-university",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 34.96,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 68810,
+      "tokens_cache_write": 8476,
+      "tokens_output": 1154,
+      "tokens_reasoning": 2325,
+      "cache_hit_rate": 0.8901,
+      "cost_usd": 0.003277,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1154,
+          "tokens_reasoning": 2325,
+          "tokens_cache_read": 68810,
+          "tokens_cache_write": 8476,
+          "cost_usd": 0.0032773
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 1154,
+          "tokens_reasoning": 2325,
+          "tokens_cache_read": 68810,
+          "tokens_cache_write": 8476,
+          "cost_usd": 0.0032773
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-db-truncate__QaWHU7a",
+      "task_name": "terminal-bench/sqlite-db-truncate",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 26.39,
+      "step_rewards": {},
+      "assistant_steps": 5,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 15,
+      "tokens_cache_read": 31431,
+      "tokens_cache_write": 5776,
+      "tokens_output": 1188,
+      "tokens_reasoning": 1771,
+      "cache_hit_rate": 0.8444,
+      "cost_usd": 0.002373,
+      "direct_ops": 4,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 1188,
+          "tokens_reasoning": 1771,
+          "tokens_cache_read": 31431,
+          "tokens_cache_write": 5776,
+          "cost_usd": 0.0023729099999999998
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 1188,
+          "tokens_reasoning": 1771,
+          "tokens_cache_read": 31431,
+          "tokens_cache_write": 5776,
+          "cost_usd": 0.0023729099999999998
+        }
+      }
+    },
+    {
+      "trial_name": "tune-mjcf__6ZMC5xL",
+      "task_name": "terminal-bench/tune-mjcf",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 194.14,
+      "step_rewards": {},
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 45,
+      "tokens_cache_read": 207626,
+      "tokens_cache_write": 17694,
+      "tokens_output": 4406,
+      "tokens_reasoning": 6853,
+      "cache_hit_rate": 0.9213,
+      "cost_usd": 0.00948,
+      "direct_ops": 15,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 4406,
+          "tokens_reasoning": 6853,
+          "tokens_cache_read": 207626,
+          "tokens_cache_write": 17694,
+          "cost_usd": 0.00947966
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 15,
+          "tokens_input": 45,
+          "tokens_output": 4406,
+          "tokens_reasoning": 6853,
+          "tokens_cache_read": 207626,
+          "tokens_cache_write": 17694,
+          "cost_usd": 0.00947966
+        }
+      }
+    },
+    {
+      "trial_name": "video-processing__3ETDZ2W",
+      "task_name": "terminal-bench/video-processing",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 396.59,
+      "step_rewards": {},
+      "assistant_steps": 45,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 135,
+      "tokens_cache_read": 1361001,
+      "tokens_cache_write": 74992,
+      "tokens_output": 9849,
+      "tokens_reasoning": 29134,
+      "cache_hit_rate": 0.9477,
+      "cost_usd": 0.040614,
+      "direct_ops": 40,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 40,
+          "tokens_input": 120,
+          "tokens_output": 8989,
+          "tokens_reasoning": 25556,
+          "tokens_cache_read": 1334760,
+          "tokens_cache_write": 65352,
+          "cost_usd": 0.0371673
+        },
+        "explorer": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 860,
+          "tokens_reasoning": 3578,
+          "tokens_cache_read": 26241,
+          "tokens_cache_write": 9640,
+          "cost_usd": 0.0034469099999999996
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 45,
+          "tokens_input": 135,
+          "tokens_output": 9849,
+          "tokens_reasoning": 29134,
+          "tokens_cache_read": 1361001,
+          "tokens_cache_write": 74992,
+          "cost_usd": 0.04061421
+        }
+      }
+    },
+    {
+      "trial_name": "vulnerable-secret__VGVmrLU",
+      "task_name": "terminal-bench/vulnerable-secret",
+      "arm": "omos-luna",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 32.61,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 85890,
+      "tokens_cache_write": 12097,
+      "tokens_output": 935,
+      "tokens_reasoning": 2159,
+      "cache_hit_rate": 0.8763,
+      "cost_usd": 0.003618,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 935,
+          "tokens_reasoning": 2159,
+          "tokens_cache_read": 85890,
+          "tokens_cache_write": 12097,
+          "cost_usd": 0.0036183
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 935,
+          "tokens_reasoning": 2159,
+          "tokens_cache_read": 85890,
+          "tokens_cache_write": 12097,
+          "cost_usd": 0.0036183
+        }
+      }
+    },
+    {
+      "trial_name": "caffe-cifar-10__dQ64ndV",
+      "task_name": "terminal-bench/caffe-cifar-10",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 259.38,
+      "step_rewards": {},
+      "assistant_steps": 33,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 99,
+      "tokens_cache_read": 1161613,
+      "tokens_cache_write": 64376,
+      "tokens_output": 7186,
+      "tokens_reasoning": 5193,
+      "cache_hit_rate": 0.9474,
+      "cost_usd": 0.350538,
+      "direct_ops": 46,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "fixer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 27,
+          "tokens_input": 81,
+          "tokens_output": 6225,
+          "tokens_reasoning": 4991,
+          "tokens_cache_read": 1121001,
+          "tokens_cache_write": 53876,
+          "cost_usd": 0.3321741
+        },
+        "fixer": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 961,
+          "tokens_reasoning": 202,
+          "tokens_cache_read": 40612,
+          "tokens_cache_write": 10500,
+          "cost_usd": 0.018363599999999997
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 27,
+          "tokens_input": 81,
+          "tokens_output": 6225,
+          "tokens_reasoning": 4991,
+          "tokens_cache_read": 1121001,
+          "tokens_cache_write": 53876,
+          "cost_usd": 0.3321741
+        },
+        "github-copilot/gpt-6.1-terra#medium": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 961,
+          "tokens_reasoning": 202,
+          "tokens_cache_read": 40612,
+          "tokens_cache_write": 10500,
+          "cost_usd": 0.018363599999999997
+        }
+      }
+    },
+    {
+      "trial_name": "chess-best-move__PbVUyvC",
+      "task_name": "terminal-bench/chess-best-move",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 39.73,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 55843,
+      "tokens_cache_write": 3138,
+      "tokens_output": 558,
+      "tokens_reasoning": 1304,
+      "cache_hit_rate": 0.9464,
+      "cost_usd": 0.030528,
+      "direct_ops": 8,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 558,
+          "tokens_reasoning": 1304,
+          "tokens_cache_read": 55843,
+          "tokens_cache_write": 3138,
+          "cost_usd": 0.030528300000000005
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 558,
+          "tokens_reasoning": 1304,
+          "tokens_cache_read": 55843,
+          "tokens_cache_write": 3138,
+          "cost_usd": 0.030528300000000005
+        }
+      }
+    },
+    {
+      "trial_name": "code-from-image__kxUufti",
+      "task_name": "terminal-bench/code-from-image",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 17.21,
+      "step_rewards": {},
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 24393,
+      "tokens_cache_write": 1756,
+      "tokens_output": 321,
+      "tokens_reasoning": 0,
+      "cache_hit_rate": 0.9324,
+      "cost_usd": 0.009185,
+      "direct_ops": 3,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 321,
+          "tokens_reasoning": 0,
+          "tokens_cache_read": 24393,
+          "tokens_cache_write": 1756,
+          "cost_usd": 0.0091853
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 321,
+          "tokens_reasoning": 0,
+          "tokens_cache_read": 24393,
+          "tokens_cache_write": 1756,
+          "cost_usd": 0.0091853
+        }
+      }
+    },
+    {
+      "trial_name": "constraints-scheduling__bmVxY5N",
+      "task_name": "terminal-bench/constraints-scheduling",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 34.38,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 77721,
+      "tokens_cache_write": 6496,
+      "tokens_output": 2625,
+      "tokens_reasoning": 296,
+      "cache_hit_rate": 0.9226,
+      "cost_usd": 0.050028,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2625,
+          "tokens_reasoning": 296,
+          "tokens_cache_read": 77721,
+          "tokens_cache_write": 6496,
+          "cost_usd": 0.0500281
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2625,
+          "tokens_reasoning": 296,
+          "tokens_cache_read": 77721,
+          "tokens_cache_write": 6496,
+          "cost_usd": 0.0500281
+        }
+      }
+    },
+    {
+      "trial_name": "dna-insert__3RF33Vn",
+      "task_name": "terminal-bench/dna-insert",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 104.19,
+      "step_rewards": {},
+      "assistant_steps": 20,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 60,
+      "tokens_cache_read": 209051,
+      "tokens_cache_write": 25179,
+      "tokens_output": 5623,
+      "tokens_reasoning": 5998,
+      "cache_hit_rate": 0.8923,
+      "cost_usd": 0.13526,
+      "direct_ops": 15,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 4840,
+          "tokens_reasoning": 2818,
+          "tokens_cache_read": 176905,
+          "tokens_cache_write": 18994,
+          "cost_usd": 0.1323365
+        },
+        "explorer": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 783,
+          "tokens_reasoning": 3180,
+          "tokens_cache_read": 32146,
+          "tokens_cache_write": 6185,
+          "cost_usd": 0.0029235600000000004
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 13,
+          "tokens_input": 39,
+          "tokens_output": 4840,
+          "tokens_reasoning": 2818,
+          "tokens_cache_read": 176905,
+          "tokens_cache_write": 18994,
+          "cost_usd": 0.1323365
+        },
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 783,
+          "tokens_reasoning": 3180,
+          "tokens_cache_read": 32146,
+          "tokens_cache_write": 6185,
+          "cost_usd": 0.0029235600000000004
+        }
+      }
+    },
+    {
+      "trial_name": "hf-model-inference__os3GhHJ",
+      "task_name": "terminal-bench/hf-model-inference",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 40.15,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 53405,
+      "tokens_cache_write": 5604,
+      "tokens_output": 2101,
+      "tokens_reasoning": 532,
+      "cache_hit_rate": 0.9047,
+      "cost_usd": 0.042921,
+      "direct_ops": 8,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 2101,
+          "tokens_reasoning": 532,
+          "tokens_cache_read": 53405,
+          "tokens_cache_write": 5604,
+          "cost_usd": 0.0429205
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 2101,
+          "tokens_reasoning": 532,
+          "tokens_cache_read": 53405,
+          "tokens_cache_write": 5604,
+          "cost_usd": 0.0429205
+        }
+      }
+    },
+    {
+      "trial_name": "log-summary-date-ranges__Gim2e52",
+      "task_name": "terminal-bench/log-summary-date-ranges",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 14.4,
+      "step_rewards": {},
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 14098,
+      "tokens_cache_write": 13711,
+      "tokens_output": 932,
+      "tokens_reasoning": 0,
+      "cache_hit_rate": 0.5067,
+      "cost_usd": 0.038176,
+      "direct_ops": 3,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 932,
+          "tokens_reasoning": 0,
+          "tokens_cache_read": 14098,
+          "tokens_cache_write": 13711,
+          "cost_usd": 0.0381758
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 4,
+          "tokens_input": 12,
+          "tokens_output": 932,
+          "tokens_reasoning": 0,
+          "tokens_cache_read": 14098,
+          "tokens_cache_write": 13711,
+          "cost_usd": 0.0381758
+        }
+      }
+    },
+    {
+      "trial_name": "model-extraction-relu-logits__jAdivtx",
+      "task_name": "terminal-bench/model-extraction-relu-logits",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 72.02,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 64143,
+      "tokens_cache_write": 10742,
+      "tokens_output": 4586,
+      "tokens_reasoning": 5091,
+      "cache_hit_rate": 0.8562,
+      "cost_usd": 0.093984,
+      "direct_ops": 7,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 4244,
+          "tokens_reasoning": 2826,
+          "tokens_cache_read": 58058,
+          "tokens_cache_write": 7893,
+          "cost_usd": 0.09233380000000001
+        },
+        "explorer": {
+          "steps": 2,
+          "tokens_input": 6,
+          "tokens_output": 342,
+          "tokens_reasoning": 2265,
+          "tokens_cache_read": 6085,
+          "tokens_cache_write": 2849,
+          "cost_usd": 0.00164985
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 4244,
+          "tokens_reasoning": 2826,
+          "tokens_cache_read": 58058,
+          "tokens_cache_write": 7893,
+          "cost_usd": 0.09233380000000001
+        },
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 2,
+          "tokens_input": 6,
+          "tokens_output": 342,
+          "tokens_reasoning": 2265,
+          "tokens_cache_read": 6085,
+          "tokens_cache_write": 2849,
+          "cost_usd": 0.00164985
+        }
+      }
+    },
+    {
+      "trial_name": "nginx-request-logging__GAnRwh8",
+      "task_name": "terminal-bench/nginx-request-logging",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 157.55,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 64484,
+      "tokens_cache_write": 7029,
+      "tokens_output": 1422,
+      "tokens_reasoning": 474,
+      "cache_hit_rate": 0.9014,
+      "cost_usd": 0.039514,
+      "direct_ops": 6,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1422,
+          "tokens_reasoning": 474,
+          "tokens_cache_read": 64484,
+          "tokens_cache_write": 7029,
+          "cost_usd": 0.0395144
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1422,
+          "tokens_reasoning": 474,
+          "tokens_cache_read": 64484,
+          "tokens_cache_write": 7029,
+          "cost_usd": 0.0395144
+        }
+      }
+    },
+    {
+      "trial_name": "polyglot-c-py__kp8dDfr",
+      "task_name": "terminal-bench/polyglot-c-py",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 50.28,
+      "step_rewards": {},
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 53212,
+      "tokens_cache_write": 5869,
+      "tokens_output": 2273,
+      "tokens_reasoning": 1304,
+      "cache_hit_rate": 0.9003,
+      "cost_usd": 0.052871,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 2273,
+          "tokens_reasoning": 1304,
+          "tokens_cache_read": 53212,
+          "tokens_cache_write": 5869,
+          "cost_usd": 0.05287120000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 7,
+          "tokens_input": 21,
+          "tokens_output": 2273,
+          "tokens_reasoning": 1304,
+          "tokens_cache_read": 53212,
+          "tokens_cache_write": 5869,
+          "cost_usd": 0.05287120000000001
+        }
+      }
+    },
+    {
+      "trial_name": "portfolio-optimization__JTr986H",
+      "task_name": "terminal-bench/portfolio-optimization",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 69.1,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 75526,
+      "tokens_cache_write": 8731,
+      "tokens_output": 2615,
+      "tokens_reasoning": 1070,
+      "cache_hit_rate": 0.8961,
+      "cost_usd": 0.061913,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 2615,
+          "tokens_reasoning": 1070,
+          "tokens_cache_read": 75526,
+          "tokens_cache_write": 8731,
+          "cost_usd": 0.06191260000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 2615,
+          "tokens_reasoning": 1070,
+          "tokens_cache_read": 75526,
+          "tokens_cache_write": 8731,
+          "cost_usd": 0.06191260000000001
+        }
+      }
+    },
+    {
+      "trial_name": "prove-plus-comm__JbgKfWh",
+      "task_name": "terminal-bench/prove-plus-comm",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 13.82,
+      "step_rewards": {},
+      "assistant_steps": 5,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 15,
+      "tokens_cache_read": 20322,
+      "tokens_cache_write": 12821,
+      "tokens_output": 368,
+      "tokens_reasoning": 78,
+      "cache_hit_rate": 0.6129,
+      "cost_usd": 0.032164,
+      "direct_ops": 5,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 368,
+          "tokens_reasoning": 78,
+          "tokens_cache_read": 20322,
+          "tokens_cache_write": 12821,
+          "cost_usd": 0.032164200000000004
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 368,
+          "tokens_reasoning": 78,
+          "tokens_cache_read": 20322,
+          "tokens_cache_write": 12821,
+          "cost_usd": 0.032164200000000004
+        }
+      }
+    },
+    {
+      "trial_name": "pypi-server__DjMdvBW",
+      "task_name": "terminal-bench/pypi-server",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 34.91,
+      "step_rewards": {},
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 64173,
+      "tokens_cache_write": 12619,
+      "tokens_output": 1569,
+      "tokens_reasoning": 361,
+      "cache_hit_rate": 0.8354,
+      "cost_usd": 0.051003,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1569,
+          "tokens_reasoning": 361,
+          "tokens_cache_read": 64173,
+          "tokens_cache_write": 12619,
+          "cost_usd": 0.051003299999999994
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 1569,
+          "tokens_reasoning": 361,
+          "tokens_cache_read": 64173,
+          "tokens_cache_write": 12619,
+          "cost_usd": 0.051003299999999994
+        }
+      }
+    },
+    {
+      "trial_name": "pytorch-model-cli__Nn2SZoD",
+      "task_name": "terminal-bench/pytorch-model-cli",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 80.07,
+      "step_rewards": {},
+      "assistant_steps": 24,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 72,
+      "tokens_cache_read": 310578,
+      "tokens_cache_write": 30652,
+      "tokens_output": 6900,
+      "tokens_reasoning": 2783,
+      "cache_hit_rate": 0.91,
+      "cost_usd": 0.159382,
+      "direct_ops": 17,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "fixer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 16,
+          "tokens_input": 48,
+          "tokens_output": 3960,
+          "tokens_reasoning": 2043,
+          "tokens_cache_read": 260671,
+          "tokens_cache_write": 21618,
+          "cost_usd": 0.1294291
+        },
+        "fixer": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 2940,
+          "tokens_reasoning": 740,
+          "tokens_cache_read": 49907,
+          "tokens_cache_write": 9034,
+          "cost_usd": 0.02995335
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 16,
+          "tokens_input": 48,
+          "tokens_output": 3960,
+          "tokens_reasoning": 2043,
+          "tokens_cache_read": 260671,
+          "tokens_cache_write": 21618,
+          "cost_usd": 0.1294291
+        },
+        "github-copilot/gpt-6.1-terra#medium": {
+          "steps": 8,
+          "tokens_input": 24,
+          "tokens_output": 2940,
+          "tokens_reasoning": 740,
+          "tokens_cache_read": 49907,
+          "tokens_cache_write": 9034,
+          "cost_usd": 0.02995335
+        }
+      }
+    },
+    {
+      "trial_name": "rstan-to-pystan__wqgKmsN",
+      "task_name": "terminal-bench/rstan-to-pystan",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 157.62,
+      "step_rewards": {},
+      "assistant_steps": 32,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 96,
+      "tokens_cache_read": 786637,
+      "tokens_cache_write": 92522,
+      "tokens_output": 10883,
+      "tokens_reasoning": 11621,
+      "cache_hit_rate": 0.8947,
+      "cost_usd": 0.167462,
+      "direct_ops": 17,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 4555,
+          "tokens_reasoning": 1294,
+          "tokens_cache_read": 251978,
+          "tokens_cache_write": 31987,
+          "cost_usd": 0.14772780000000002
+        },
+        "explorer": {
+          "steps": 21,
+          "tokens_input": 63,
+          "tokens_output": 6328,
+          "tokens_reasoning": 10327,
+          "tokens_cache_read": 534659,
+          "tokens_cache_write": 60535,
+          "cost_usd": 0.019733890000000004
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 11,
+          "tokens_input": 33,
+          "tokens_output": 4555,
+          "tokens_reasoning": 1294,
+          "tokens_cache_read": 251978,
+          "tokens_cache_write": 31987,
+          "cost_usd": 0.14772780000000002
+        },
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 21,
+          "tokens_input": 63,
+          "tokens_output": 6328,
+          "tokens_reasoning": 10327,
+          "tokens_cache_read": 534659,
+          "tokens_cache_write": 60535,
+          "cost_usd": 0.019733890000000004
+        }
+      }
+    },
+    {
+      "trial_name": "sparql-university__6qHtUib",
+      "task_name": "terminal-bench/sparql-university",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 41.93,
+      "step_rewards": {},
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 116468,
+      "tokens_cache_write": 17010,
+      "tokens_output": 2295,
+      "tokens_reasoning": 614,
+      "cache_hit_rate": 0.8724,
+      "cost_usd": 0.074811,
+      "direct_ops": 12,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2295,
+          "tokens_reasoning": 614,
+          "tokens_cache_read": 116468,
+          "tokens_cache_write": 17010,
+          "cost_usd": 0.07481080000000001
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 9,
+          "tokens_input": 27,
+          "tokens_output": 2295,
+          "tokens_reasoning": 614,
+          "tokens_cache_read": 116468,
+          "tokens_cache_write": 17010,
+          "cost_usd": 0.07481080000000001
+        }
+      }
+    },
+    {
+      "trial_name": "sqlite-db-truncate__RQUQLXe",
+      "task_name": "terminal-bench/sqlite-db-truncate",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 20.35,
+      "step_rewards": {},
+      "assistant_steps": 6,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 18,
+      "tokens_cache_read": 38075,
+      "tokens_cache_write": 2882,
+      "tokens_output": 1324,
+      "tokens_reasoning": 138,
+      "cache_hit_rate": 0.9292,
+      "cost_usd": 0.024228,
+      "direct_ops": 5,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1324,
+          "tokens_reasoning": 138,
+          "tokens_cache_read": 38075,
+          "tokens_cache_write": 2882,
+          "cost_usd": 0.024227500000000003
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 6,
+          "tokens_input": 18,
+          "tokens_output": 1324,
+          "tokens_reasoning": 138,
+          "tokens_cache_read": 38075,
+          "tokens_cache_write": 2882,
+          "cost_usd": 0.024227500000000003
+        }
+      }
+    },
+    {
+      "trial_name": "tune-mjcf__EsR4pxX",
+      "task_name": "terminal-bench/tune-mjcf",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 81.21,
+      "step_rewards": {},
+      "assistant_steps": 17,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 51,
+      "tokens_cache_read": 153547,
+      "tokens_cache_write": 13774,
+      "tokens_output": 3227,
+      "tokens_reasoning": 4403,
+      "cache_hit_rate": 0.9174,
+      "cost_usd": 0.068345,
+      "direct_ops": 12,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 12,
+          "tokens_input": 36,
+          "tokens_output": 2324,
+          "tokens_reasoning": 949,
+          "tokens_cache_read": 129694,
+          "tokens_cache_write": 9883,
+          "cost_usd": 0.0655374
+        },
+        "explorer": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 903,
+          "tokens_reasoning": 3454,
+          "tokens_cache_read": 23853,
+          "tokens_cache_write": 3891,
+          "cost_usd": 0.00280763
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 12,
+          "tokens_input": 36,
+          "tokens_output": 2324,
+          "tokens_reasoning": 949,
+          "tokens_cache_read": 129694,
+          "tokens_cache_write": 9883,
+          "cost_usd": 0.0655374
+        },
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 5,
+          "tokens_input": 15,
+          "tokens_output": 903,
+          "tokens_reasoning": 3454,
+          "tokens_cache_read": 23853,
+          "tokens_cache_write": 3891,
+          "cost_usd": 0.00280763
+        }
+      }
+    },
+    {
+      "trial_name": "video-processing__CQwq3st",
+      "task_name": "terminal-bench/video-processing",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "duration_sec": 199.26,
+      "step_rewards": {},
+      "assistant_steps": 43,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 129,
+      "tokens_cache_read": 876173,
+      "tokens_cache_write": 67891,
+      "tokens_output": 11816,
+      "tokens_reasoning": 16475,
+      "cache_hit_rate": 0.928,
+      "cost_usd": 0.257785,
+      "direct_ops": 26,
+      "subagent_calls": 1,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "explorer": 1
+      },
+      "by_agent": {
+        "orchestrator": {
+          "steps": 21,
+          "tokens_input": 63,
+          "tokens_output": 7653,
+          "tokens_reasoning": 5839,
+          "tokens_cache_read": 464060,
+          "tokens_cache_write": 30535,
+          "cost_usd": 0.24252200000000007
+        },
+        "explorer": {
+          "steps": 22,
+          "tokens_input": 66,
+          "tokens_output": 4163,
+          "tokens_reasoning": 10636,
+          "tokens_cache_read": 412113,
+          "tokens_cache_write": 37356,
+          "cost_usd": 0.015262829999999998
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 21,
+          "tokens_input": 63,
+          "tokens_output": 7653,
+          "tokens_reasoning": 5839,
+          "tokens_cache_read": 464060,
+          "tokens_cache_write": 30535,
+          "cost_usd": 0.24252200000000007
+        },
+        "github-copilot/gpt-6-luna#high": {
+          "steps": 22,
+          "tokens_input": 66,
+          "tokens_output": 4163,
+          "tokens_reasoning": 10636,
+          "tokens_cache_read": 412113,
+          "tokens_cache_write": 37356,
+          "cost_usd": 0.015262829999999998
+        }
+      }
+    },
+    {
+      "trial_name": "vulnerable-secret__QuoK5us",
+      "task_name": "terminal-bench/vulnerable-secret",
+      "arm": "omos-mixed",
+      "agent_version": "2.5.1+omos-3.0.9",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "duration_sec": 46.61,
+      "step_rewards": {},
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 24,
+      "tokens_cache_read": 67421,
+      "tokens_cache_write": 7645,
+      "tokens_output": 442,
+      "tokens_reasoning": 109,
+      "cache_hit_rate": 0.8979,
+      "cost_usd": 0.02759,
+      "direct_ops": 10,
+      "subagent_calls": 0,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "by_agent": {
+        "orchestrator": {
+          "steps": 11,
+          "tokens_input": 24,
+          "tokens_output": 442,
+          "tokens_reasoning": 109,
+          "tokens_cache_read": 67421,
+          "tokens_cache_write": 7645,
+          "cost_usd": 0.0275901
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "steps": 11,
+          "tokens_input": 24,
+          "tokens_output": 442,
+          "tokens_reasoning": 109,
+          "tokens_cache_read": 67421,
+          "tokens_cache_write": 7645,
+          "cost_usd": 0.0275901
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""mv2sa/agent-toolkit CLI: immutable install, atomic render, repo attach, doctor & telemetry."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from lib.toolkit.doctor import run_doctor  # noqa: E402
+from lib.toolkit.installer import (  # noqa: E402
+    ToolkitPaths,
+    attach_profile,
+    detach_profile,
+    install_toolkit,
+    render_opencode_config,
+    rollback_toolkit,
+    uninstall_toolkit,
+)
+from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="toolkit", description="Manage mv2sa/agent-toolkit")
+    parser.add_argument("--home", type=Path, default=None, help="Override HOME directory (testing)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_inst = sub.add_parser("install", help="Stage immutable release and install managed symlinks")
+    p_inst.add_argument("--source", type=Path, default=REPO_ROOT)
+    p_inst.add_argument("--ref", default="HEAD")
+    p_inst.add_argument("--dry-run", action="store_true")
+    p_inst.add_argument("--force", action="store_true")
+    p_inst.add_argument("--allow-working-tree", action="store_true")
+
+    p_ren = sub.add_parser("render", help="Render opencode.json atomically with 0600 permissions")
+    p_ren.add_argument("--dry-run", action="store_true")
+    p_ren.add_argument("--force", action="store_true")
+
+    p_att = sub.add_parser("attach", help="Attach a domain skill profile to a specific repo")
+    p_att.add_argument("--profile", required=True, choices=["science", "extensions"])
+    p_att.add_argument("repo", type=Path)
+    p_att.add_argument("--dry-run", action="store_true")
+
+    p_det = sub.add_parser("detach", help="Detach journaled domain skill profile(s) from a repo")
+    p_det.add_argument("--profile", default=None)
+    p_det.add_argument("repo", type=Path)
+
+    p_doc = sub.add_parser("doctor", help="Validate release integrity, drift, skills, and agents")
+    p_doc.add_argument("--repo", type=Path, default=None)
+    p_doc.add_argument("--skip-cli", action="store_true")
+
+    p_tel = sub.add_parser("telemetry", help="Export strictly read-only aggregate opencode.db metrics")
+    p_tel.add_argument("--days", type=int, default=30)
+    p_tel.add_argument("--db", type=Path, default=None)
+
+    p_rb = sub.add_parser("rollback", help="Restore a previous private toolkit backup")
+    p_rb.add_argument("backup_id", nargs="?", default=None)
+
+    sub.add_parser("uninstall", help="Remove toolkit-managed symlinks and state")
+
+    args = parser.parse_args(argv)
+    paths = ToolkitPaths.from_env(args.home)
+
+    if args.cmd == "install":
+        res = install_toolkit(
+            args.source,
+            paths,
+            ref=args.ref,
+            dry_run=args.dry_run,
+            force=args.force,
+            allow_working_tree=args.allow_working_tree,
+        )
+    elif args.cmd == "render":
+        res = render_opencode_config(paths, dry_run=args.dry_run, force=args.force)
+    elif args.cmd == "attach":
+        res = attach_profile(paths, args.repo, args.profile, dry_run=args.dry_run)
+    elif args.cmd == "detach":
+        res = detach_profile(paths, args.repo, profile=args.profile)
+    elif args.cmd == "doctor":
+        res = run_doctor(paths, repo=args.repo, check_opencode_cli=not args.skip_cli)
+        print(json.dumps(res, indent=2))
+        return 0 if res["ok"] else 1
+    elif args.cmd == "telemetry":
+        res = export_readonly_telemetry(args.db, days=args.days)
+    elif args.cmd == "rollback":
+        res = rollback_toolkit(paths, args.backup_id)
+    elif args.cmd == "uninstall":
+        res = uninstall_toolkit(paths)
+    else:
+        parser.error(f"Unknown command {args.cmd}")
+
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

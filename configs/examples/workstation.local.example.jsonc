@@ -1,0 +1,34 @@
+// Sanitized example workstation machine-local overlay.
+// Copy to ~/.config/agent-toolkit/machine.local.jsonc (chmod 600, NEVER commit).
+// Fill private endpoints/resources locally only; never commit secrets or private URLs.
+{
+  "snapshot": true,
+  "compaction": { "auto": true },
+  "lsp": true,
+  "tool_output": { "max_lines": 200, "max_bytes": 16384 },
+  "share": "disabled",
+  "autoupdate": "notify",
+  "policies": [
+    { "action": "*", "resource": "provider:google*", "effect": "deny" },
+    { "action": "*", "resource": "provider:*antigravity*", "effect": "deny" }
+  ],
+  "mcp": {
+    "servers": {
+      "sentry": {
+        "type": "remote",
+        "url": "https://mcp.sentry.dev/mcp",
+        "enabled": true
+      },
+      "blender": {
+        "type": "local",
+        "command": ["blender-mcp"],
+        "enabled": false
+      },
+      "inkscape": {
+        "type": "local",
+        "command": ["inkscape-mcp"],
+        "enabled": false
+      }
+    }
+  }
+}

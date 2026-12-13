@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-13",
+  "entries": [
+    {
+      "id": "anthropic-skill-creator",
+      "repo": "anthropics/skills",
+      "url": "https://github.com/anthropics/skills",
+      "commit_sha": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "upstream_path": "skills/skill-creator/SKILL.md",
+      "license_spdx": "Apache-2.0",
+      "disposition": "distilled",
+      "local_path": "skills/core/skill-creator/SKILL.md",
+      "notes": "Evaluated with obra/superpowers writing-skills; distilled into one V2-native skill-creator with deterministic validate_skill.py helper."
+    },
+    {
+      "id": "superpowers-writing-skills",
+      "repo": "obra/superpowers",
+      "url": "https://github.com/obra/superpowers",
+      "commit_sha": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "upstream_path": "skills/writing-skills/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "distilled",
+      "local_path": "skills/core/skill-creator/SKILL.md",
+      "notes": "TDD RED-GREEN-REFACTOR skill authoring and trigger-only description discipline distilled into skills/core/skill-creator."
+    },
+    {
+      "id": "superpowers-verification-before-completion",
+      "repo": "obra/superpowers",
+      "url": "https://github.com/obra/superpowers",
+      "commit_sha": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "upstream_path": "skills/verification-before-completion/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "consolidated",
+      "local_path": "global/AGENTS.md",
+      "notes": "Fresh-evidence verification gate consolidated into global/AGENTS.md to avoid duplicating standing skill prompt tax."
+    },
+    {
+      "id": "mattpocock-diagnosing-bugs",
+      "repo": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "commit_sha": "7dd7987c1ed67ba8703b93955830fc755546ec21",
+      "upstream_path": "skills/engineering/diagnosing-bugs/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "pinned_adapted",
+      "local_path": "skills/upstream/diagnosing-bugs/SKILL.md",
+      "notes": "Self-contained 6-phase bug diagnosis loop with built-in secret redaction; replaced broken external HITL script path with inline prose. Benchmarked in Phase 4 before promoting to core."
+    },
+    {
+      "id": "mattpocock-handoff",
+      "repo": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "commit_sha": "7dd7987c1ed67ba8703b93955830fc755546ec21",
+      "upstream_path": "skills/productivity/handoff/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "consolidated",
+      "local_path": "skills/core/research-handoff/SKILL.md",
+      "notes": "Consolidated with custom research-handoff into one canonical handoff skill (dated staleness caveat, /tmp/opencode target, secret redaction, suggested skills)."
+    },
+    {
+      "id": "mattpocock-grill-with-docs",
+      "repo": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "commit_sha": "7dd7987c1ed67ba8703b93955830fc755546ec21",
+      "upstream_path": "skills/engineering/grill-with-docs/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "rejected_dependency_chain",
+      "local_path": null,
+      "notes": "7-line wrapper requiring grilling + domain-modeling + /setup-matt-pocock-skills; superseded by native plan + @architect."
+    },
+    {
+      "id": "mattpocock-triage",
+      "repo": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "commit_sha": "7dd7987c1ed67ba8703b93955830fc755546ec21",
+      "upstream_path": "skills/engineering/triage/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "rejected_dependency_chain",
+      "local_path": null,
+      "notes": "Tightly coupled to /setup-matt-pocock-skills, .out-of-scope/, AGENT-BRIEF.md, grilling, and domain-modeling."
+    },
+    {
+      "id": "mattpocock-codebase-design",
+      "repo": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "commit_sha": "7dd7987c1ed67ba8703b93955830fc755546ec21",
+      "upstream_path": "skills/engineering/codebase-design/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "deferred_overlap",
+      "local_path": null,
+      "notes": "High-quality deep-module vocabulary, but overlaps @architect and references external DEEPENING.md / DESIGN-IT-TWICE.md; deferred to stay within <=5 global core budget."
+    },
+    {
+      "id": "kdense-scientific-critical-thinking",
+      "repo": "K-Dense-AI/scientific-agent-skills",
+      "url": "https://github.com/K-Dense-AI/scientific-agent-skills",
+      "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
+      "upstream_path": "skills/scientific-critical-thinking/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "pinned_profile",
+      "local_path": "skills/profiles/science/scientific-critical-thinking/SKILL.md",
+      "notes": "Pinned with all 8 referenced files under science profile (attached per repo only)."
+    },
+    {
+      "id": "kdense-statistical-analysis",
+      "repo": "K-Dense-AI/scientific-agent-skills",
+      "url": "https://github.com/K-Dense-AI/scientific-agent-skills",
+      "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
+      "upstream_path": "skills/statistical-analysis/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "pinned_profile",
+      "local_path": "skills/profiles/science/statistical-analysis/SKILL.md",
+      "notes": "Pinned with both referenced files under science profile (attached per repo only)."
+    },
+    {
+      "id": "kdense-statistical-power",
+      "repo": "K-Dense-AI/scientific-agent-skills",
+      "url": "https://github.com/K-Dense-AI/scientific-agent-skills",
+      "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
+      "upstream_path": "skills/statistical-power/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "pinned_profile",
+      "local_path": "skills/profiles/science/statistical-power/SKILL.md",
+      "notes": "Pinned under science profile (attached per repo only)."
+    },
+    {
+      "id": "kdense-peer-review",
+      "repo": "K-Dense-AI/scientific-agent-skills",
+      "url": "https://github.com/K-Dense-AI/scientific-agent-skills",
+      "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
+      "upstream_path": "skills/peer-review/SKILL.md",
+      "license_spdx": "MIT",
+      "disposition": "pinned_profile",
+      "local_path": "skills/profiles/science/peer-review/SKILL.md",
+      "notes": "Pinned under science profile (attached per repo only)."
+    },
+    {
+      "id": "context-mode-plugin",
+      "repo": "mksglu/context-mode",
+      "url": "https://github.com/mksglu/context-mode",
+      "commit_sha": "0e40a7b2404ddffebf8b69dd822a904fc3d37aa4",
+      "upstream_path": "package.json",
+      "license_spdx": "Elastic-2.0",
+      "disposition": "external_benchmark_only",
+      "local_path": null,
+      "notes": "External npm plugin ('context-mode') benchmarked in isolation with scoped credentials only; never vendored."
+    },
+    {
+      "id": "opencode-dcp-plugin",
+      "repo": "Tarquinen/opencode-dynamic-context-pruning",
+      "url": "https://github.com/Tarquinen/opencode-dynamic-context-pruning",
+      "commit_sha": "4ceee97d8ad7dc1b776f13128a9e9a5fdd8d0d0a",
+      "upstream_path": "package.json",
+      "license_spdx": "AGPL-3.0",
+      "disposition": "external_benchmark_only",
+      "local_path": null,
+      "notes": "External npm plugin ('@tarquinen/opencode-dcp@3.2.2') benchmarked separately with scoped credentials only; AGPL-3.0 code is NEVER vendored into this MIT repo."
+    }
+  ]
+}

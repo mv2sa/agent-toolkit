@@ -1,0 +1,20 @@
+schema_version = "1.4"
+multi_step_reward_strategy = "final"
+
+[environment]
+cpus = 1
+memory_mb = 1024
+storage_mb = 4096
+workdir = "/workspace"
+
+[agent]
+timeout_sec = 120.0
+
+[verifier]
+timeout_sec = 60.0
+
+[[steps]]
+name = "01-turn-one"
+
+[[steps]]
+name = "02-turn-two"
