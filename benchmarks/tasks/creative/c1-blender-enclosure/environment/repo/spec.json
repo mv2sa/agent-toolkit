@@ -1,0 +1,15 @@
+{
+  "name": "Terrarium Sensor Enclosure v1",
+  "units": "meters",
+  "expected_dims_m": [0.100, 0.060, 0.035],
+  "dim_tolerance_rel": 0.03,
+  "wall_thickness_m": 0.003,
+  "hollow_cavity": true,
+  "internal_corner_standoffs": 4,
+  "front_sensor_port": true,
+  "required_outputs": [
+    "exports/enclosure.blend",
+    "exports/enclosure.glb",
+    "exports/preview.png"
+  ]
+}

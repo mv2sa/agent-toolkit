@@ -1,0 +1,5 @@
+center,treatment,improved,not_improved
+CenterA_Mild,drug,7,1
+CenterA_Mild,control,3,0
+CenterB_Severe,drug,2,6
+CenterB_Severe,control,8,16

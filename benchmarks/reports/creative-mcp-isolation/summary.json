@@ -1,0 +1,20 @@
+{
+  "baseline": {
+    "mode": "baseline",
+    "rc": 0,
+    "build_step1_input_tokens": 10985,
+    "delta_vs_baseline_tokens": 0
+  },
+  "unisolated": {
+    "mode": "unisolated",
+    "rc": 0,
+    "build_step1_input_tokens": 11315,
+    "delta_vs_baseline_tokens": 330
+  },
+  "isolated": {
+    "mode": "isolated",
+    "rc": 0,
+    "build_step1_input_tokens": 10982,
+    "delta_vs_baseline_tokens": -3
+  }
+}

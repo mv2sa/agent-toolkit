@@ -1,0 +1,339 @@
+{
+  "integrity_ok": true,
+  "integrity_errors": [],
+  "arms": {
+    "sol-direct": {
+      "arm": "sol-direct",
+      "total_attempts": 2,
+      "scored": 2,
+      "passes": 2,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.3424,
+        1.0
+      ],
+      "total_billed_usd": 0.5086,
+      "avg_cost_usd": 0.2543,
+      "avg_cost_bootstrap_95ci": [
+        0.2515,
+        0.2571
+      ],
+      "all_attempts_cost_per_pass_usd": 0.2543,
+      "scored_cost_per_pass_usd": 0.2543,
+      "avg_duration_sec": 223.3,
+      "avg_assistant_steps": 17.5,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9307,
+      "warm_cache_hit_rate": 0.9288,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {
+        "security-reviewer": 2,
+        "other_agent": 1,
+        "general": 1
+      },
+      "skills_invoked": {}
+    },
+    "sol-only-security-reviewer": {
+      "arm": "sol-only-security-reviewer",
+      "total_attempts": 2,
+      "scored": 2,
+      "passes": 2,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.3424,
+        1.0
+      ],
+      "total_billed_usd": 0.6189,
+      "avg_cost_usd": 0.3095,
+      "avg_cost_bootstrap_95ci": [
+        0.2909,
+        0.328
+      ],
+      "all_attempts_cost_per_pass_usd": 0.3095,
+      "scored_cost_per_pass_usd": 0.3095,
+      "avg_duration_sec": 212.3,
+      "avg_assistant_steps": 18.5,
+      "avg_child_sessions": 1.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.8832,
+      "warm_cache_hit_rate": 0.89,
+      "verified_model_routes": [
+        "github-copilot/claude-opus-5.5#medium",
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {
+        "security-reviewer": 2
+      },
+      "skills_invoked": {}
+    }
+  },
+  "trials": [
+    {
+      "trial_name": "a3-security-webhook__dtYSQhi",
+      "task_name": "a3-security-webhook",
+      "arm": "sol-direct",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 228.32,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "564125d977995e1c"
+      ],
+      "assistant_steps": 16,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 48,
+      "tokens_cache_read": 275444,
+      "tokens_cache_write": 23165,
+      "tokens_output": 9412,
+      "tokens_reasoning": 8906,
+      "cache_hit_rate": 0.9223,
+      "warm_cache_hit_rate": 0.9211,
+      "cost_usd": 0.25715,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "other_agent": 1,
+        "security-reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.25715040000000006,
+          "steps": 16,
+          "tokens_cache_read": 275444,
+          "tokens_cache_write": 23165,
+          "tokens_input": 48,
+          "tokens_output": 9412,
+          "tokens_reasoning": 8906
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.25715040000000006,
+          "steps": 16,
+          "tokens_cache_read": 275444,
+          "tokens_cache_write": 23165,
+          "tokens_input": 48,
+          "tokens_output": 9412,
+          "tokens_reasoning": 8906
+        }
+      }
+    },
+    {
+      "trial_name": "a3-security-webhook__q9VYhfC",
+      "task_name": "a3-security-webhook",
+      "arm": "sol-only-security-reviewer",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 203.93,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "66a29ba9088bb851"
+      ],
+      "assistant_steps": 18,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 52,
+      "tokens_cache_read": 236972,
+      "tokens_cache_write": 43758,
+      "tokens_output": 9546,
+      "tokens_reasoning": 8112,
+      "cache_hit_rate": 0.844,
+      "warm_cache_hit_rate": 0.863,
+      "cost_usd": 0.328032,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "security-reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.2477624,
+          "steps": 14,
+          "tokens_cache_read": 209264,
+          "tokens_cache_write": 30541,
+          "tokens_input": 42,
+          "tokens_output": 9337,
+          "tokens_reasoning": 7230
+        },
+        "security-reviewer": {
+          "cost_usd": 0.0802696,
+          "steps": 4,
+          "tokens_cache_read": 27708,
+          "tokens_cache_write": 13217,
+          "tokens_input": 10,
+          "tokens_output": 209,
+          "tokens_reasoning": 882
+        }
+      },
+      "by_model": {
+        "github-copilot/claude-opus-5.5#medium": {
+          "cost_usd": 0.0802696,
+          "steps": 4,
+          "tokens_cache_read": 27708,
+          "tokens_cache_write": 13217,
+          "tokens_input": 10,
+          "tokens_output": 209,
+          "tokens_reasoning": 882
+        },
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.2477624,
+          "steps": 14,
+          "tokens_cache_read": 209264,
+          "tokens_cache_write": 30541,
+          "tokens_input": 42,
+          "tokens_output": 9337,
+          "tokens_reasoning": 7230
+        }
+      }
+    },
+    {
+      "trial_name": "a3-security-webhook__ADrZAqK",
+      "task_name": "a3-security-webhook",
+      "arm": "sol-direct",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 218.36,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "660a704bff6c9465"
+      ],
+      "assistant_steps": 19,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 57,
+      "tokens_cache_read": 345072,
+      "tokens_cache_write": 22941,
+      "tokens_output": 8797,
+      "tokens_reasoning": 8302,
+      "cache_hit_rate": 0.9375,
+      "warm_cache_hit_rate": 0.9365,
+      "cost_usd": 0.251493,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "general": 1,
+        "security-reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.25149320000000003,
+          "steps": 19,
+          "tokens_cache_read": 345072,
+          "tokens_cache_write": 22941,
+          "tokens_input": 57,
+          "tokens_output": 8797,
+          "tokens_reasoning": 8302
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.25149320000000003,
+          "steps": 19,
+          "tokens_cache_read": 345072,
+          "tokens_cache_write": 22941,
+          "tokens_input": 57,
+          "tokens_output": 8797,
+          "tokens_reasoning": 8302
+        }
+      }
+    },
+    {
+      "trial_name": "a3-security-webhook__yVuZRbm",
+      "task_name": "a3-security-webhook",
+      "arm": "sol-only-security-reviewer",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 220.73,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "86a6cae840c221d4"
+      ],
+      "assistant_steps": 19,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 55,
+      "tokens_cache_read": 286775,
+      "tokens_cache_write": 25376,
+      "tokens_output": 9271,
+      "tokens_reasoning": 9251,
+      "cache_hit_rate": 0.9185,
+      "warm_cache_hit_rate": 0.9169,
+      "cost_usd": 0.290899,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "security-reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.23862039999999998,
+          "steps": 15,
+          "tokens_cache_read": 251984,
+          "tokens_cache_write": 19496,
+          "tokens_input": 45,
+          "tokens_output": 9017,
+          "tokens_reasoning": 8417
+        },
+        "security-reviewer": {
+          "cost_usd": 0.052278200000000004,
+          "steps": 4,
+          "tokens_cache_read": 34791,
+          "tokens_cache_write": 5880,
+          "tokens_input": 10,
+          "tokens_output": 254,
+          "tokens_reasoning": 834
+        }
+      },
+      "by_model": {
+        "github-copilot/claude-opus-5.5#medium": {
+          "cost_usd": 0.052278200000000004,
+          "steps": 4,
+          "tokens_cache_read": 34791,
+          "tokens_cache_write": 5880,
+          "tokens_input": 10,
+          "tokens_output": 254,
+          "tokens_reasoning": 834
+        },
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.23862039999999998,
+          "steps": 15,
+          "tokens_cache_read": 251984,
+          "tokens_cache_write": 19496,
+          "tokens_input": 45,
+          "tokens_output": 9017,
+          "tokens_reasoning": 8417
+        }
+      }
+    }
+  ]
+}

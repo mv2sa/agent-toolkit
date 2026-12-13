@@ -1,0 +1,10 @@
+{
+  "name": "Botanical Terrarium Brand Palette",
+  "viewBox": "0 0 1024 1024",
+  "colors": {
+    "deep_forest": "#1b4332",
+    "moss_green": "#40916c",
+    "sage_leaf": "#95d5b2",
+    "warm_terracotta": "#d4a373"
+  }
+}

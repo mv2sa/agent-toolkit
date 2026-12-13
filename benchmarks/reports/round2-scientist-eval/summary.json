@@ -1,0 +1,1649 @@
+{
+  "integrity_ok": true,
+  "integrity_errors": [],
+  "arms": {
+    "scientist-standalone": {
+      "arm": "scientist-standalone",
+      "total_attempts": 6,
+      "scored": 6,
+      "passes": 6,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.6097,
+        1.0
+      ],
+      "total_billed_usd": 1.3729,
+      "avg_cost_usd": 0.2288,
+      "avg_cost_bootstrap_95ci": [
+        0.2001,
+        0.2575
+      ],
+      "all_attempts_cost_per_pass_usd": 0.2288,
+      "scored_cost_per_pass_usd": 0.2288,
+      "avg_duration_sec": 60.8,
+      "avg_assistant_steps": 12.5,
+      "avg_child_sessions": 1.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.846,
+      "warm_cache_hit_rate": 0.8984,
+      "verified_model_routes": [
+        "openai/gpt-6.3-astra#high"
+      ],
+      "subagent_by_target": {
+        "scientist": 8
+      },
+      "skills_invoked": {}
+    },
+    "sol-direct": {
+      "arm": "sol-direct",
+      "total_attempts": 6,
+      "scored": 6,
+      "passes": 4,
+      "infra_errors": 0,
+      "pass_rate": 0.6667,
+      "pass_rate_wilson_95ci": [
+        0.3,
+        0.9032
+      ],
+      "total_billed_usd": 0.306,
+      "avg_cost_usd": 0.051,
+      "avg_cost_bootstrap_95ci": [
+        0.0429,
+        0.0597
+      ],
+      "all_attempts_cost_per_pass_usd": 0.0765,
+      "scored_cost_per_pass_usd": 0.0765,
+      "avg_duration_sec": 52.6,
+      "avg_assistant_steps": 9.3,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9347,
+      "warm_cache_hit_rate": 0.927,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {
+        "scientist": 6,
+        "other_agent": 1
+      },
+      "skills_invoked": {}
+    },
+    "sol-only-scientist": {
+      "arm": "sol-only-scientist",
+      "total_attempts": 6,
+      "scored": 6,
+      "passes": 5,
+      "infra_errors": 0,
+      "pass_rate": 0.8333,
+      "pass_rate_wilson_95ci": [
+        0.4365,
+        0.9699
+      ],
+      "total_billed_usd": 0.9843,
+      "avg_cost_usd": 0.164,
+      "avg_cost_bootstrap_95ci": [
+        0.1575,
+        0.17
+      ],
+      "all_attempts_cost_per_pass_usd": 0.1969,
+      "scored_cost_per_pass_usd": 0.1969,
+      "avg_duration_sec": 62.4,
+      "avg_assistant_steps": 15.0,
+      "avg_child_sessions": 1.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.8723,
+      "warm_cache_hit_rate": 0.8711,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high",
+        "openai/gpt-6.3-astra#high"
+      ],
+      "subagent_by_target": {
+        "scientist": 7
+      },
+      "skills_invoked": {}
+    },
+    "sol-only-scientist-sol": {
+      "arm": "sol-only-scientist-sol",
+      "total_attempts": 6,
+      "scored": 6,
+      "passes": 4,
+      "infra_errors": 0,
+      "pass_rate": 0.6667,
+      "pass_rate_wilson_95ci": [
+        0.3,
+        0.9032
+      ],
+      "total_billed_usd": 0.6011,
+      "avg_cost_usd": 0.1002,
+      "avg_cost_bootstrap_95ci": [
+        0.079,
+        0.1271
+      ],
+      "all_attempts_cost_per_pass_usd": 0.1503,
+      "scored_cost_per_pass_usd": 0.1503,
+      "avg_duration_sec": 62.3,
+      "avg_assistant_steps": 16.8,
+      "avg_child_sessions": 1.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9043,
+      "warm_cache_hit_rate": 0.9,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {
+        "scientist": 8
+      },
+      "skills_invoked": {}
+    }
+  },
+  "trials": [
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__ZoDZ86U",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "scientist-standalone",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 67.25,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "25bf83e8626f6628"
+      ],
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 17481,
+      "tokens_cache_read": 74368,
+      "tokens_cache_write": 0,
+      "tokens_output": 2626,
+      "tokens_reasoning": 150,
+      "cache_hit_rate": 0.8097,
+      "warm_cache_hit_rate": 0.8583,
+      "cost_usd": 0.280635,
+      "subagent_new": 1,
+      "subagent_continued": 1,
+      "subagent_by_target": {
+        "scientist": 2
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "scientist": {
+          "cost_usd": 0.2806352,
+          "steps": 15,
+          "tokens_cache_read": 74368,
+          "tokens_cache_write": 0,
+          "tokens_input": 17481,
+          "tokens_output": 2626,
+          "tokens_reasoning": 150
+        }
+      },
+      "by_model": {
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.2806352,
+          "steps": 15,
+          "tokens_cache_read": 74368,
+          "tokens_cache_write": 0,
+          "tokens_input": 17481,
+          "tokens_output": 2626,
+          "tokens_reasoning": 150
+        }
+      }
+    },
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__Mn7CEfe",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "sol-direct",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 66.86,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "973552e279c529cb"
+      ],
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 80471,
+      "tokens_cache_write": 5500,
+      "tokens_output": 3060,
+      "tokens_reasoning": 1630,
+      "cache_hit_rate": 0.9357,
+      "warm_cache_hit_rate": 0.933,
+      "cost_usd": 0.066007,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0660071,
+          "steps": 10,
+          "tokens_cache_read": 80471,
+          "tokens_cache_write": 5500,
+          "tokens_input": 30,
+          "tokens_output": 3060,
+          "tokens_reasoning": 1630
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0660071,
+          "steps": 10,
+          "tokens_cache_read": 80471,
+          "tokens_cache_write": 5500,
+          "tokens_input": 30,
+          "tokens_output": 3060,
+          "tokens_reasoning": 1630
+        }
+      }
+    },
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__Nb9eDua",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "sol-only-scientist-sol",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 55.56,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "9027601172d38c8c"
+      ],
+      "assistant_steps": 17,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 51,
+      "tokens_cache_read": 100278,
+      "tokens_cache_write": 18068,
+      "tokens_output": 4350,
+      "tokens_reasoning": 1448,
+      "cache_hit_rate": 0.847,
+      "warm_cache_hit_rate": 0.8385,
+      "cost_usd": 0.104246,
+      "subagent_new": 1,
+      "subagent_continued": 1,
+      "subagent_by_target": {
+        "scientist": 2
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0644993,
+          "steps": 11,
+          "tokens_cache_read": 71953,
+          "tokens_cache_write": 10894,
+          "tokens_input": 33,
+          "tokens_output": 2600,
+          "tokens_reasoning": 945
+        },
+        "scientist": {
+          "cost_usd": 0.039746500000000004,
+          "steps": 6,
+          "tokens_cache_read": 28325,
+          "tokens_cache_write": 7174,
+          "tokens_input": 18,
+          "tokens_output": 1750,
+          "tokens_reasoning": 503
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.10424579999999999,
+          "steps": 17,
+          "tokens_cache_read": 100278,
+          "tokens_cache_write": 18068,
+          "tokens_input": 51,
+          "tokens_output": 4350,
+          "tokens_reasoning": 1448
+        }
+      }
+    },
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__6TarpDZ",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "sol-only-scientist",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 57.03,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "f53e5af4d769fc05"
+      ],
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 5891,
+      "tokens_cache_read": 74045,
+      "tokens_cache_write": 17273,
+      "tokens_output": 3316,
+      "tokens_reasoning": 1380,
+      "cache_hit_rate": 0.7617,
+      "warm_cache_hit_rate": 0.814,
+      "cost_usd": 0.164276,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.07949809999999999,
+          "steps": 10,
+          "tokens_cache_read": 63421,
+          "tokens_cache_write": 17273,
+          "tokens_input": 30,
+          "tokens_output": 2483,
+          "tokens_reasoning": 1372
+        },
+        "scientist": {
+          "cost_usd": 0.08477760000000001,
+          "steps": 3,
+          "tokens_cache_read": 10624,
+          "tokens_cache_write": 0,
+          "tokens_input": 5861,
+          "tokens_output": 833,
+          "tokens_reasoning": 8
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.07949809999999999,
+          "steps": 10,
+          "tokens_cache_read": 63421,
+          "tokens_cache_write": 17273,
+          "tokens_input": 30,
+          "tokens_output": 2483,
+          "tokens_reasoning": 1372
+        },
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.08477760000000001,
+          "steps": 3,
+          "tokens_cache_read": 10624,
+          "tokens_cache_write": 0,
+          "tokens_input": 5861,
+          "tokens_output": 833,
+          "tokens_reasoning": 8
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__Az67Nmx",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "scientist-standalone",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 53.59,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "a8ca03ac8d2637c3"
+      ],
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 10416,
+      "tokens_cache_read": 86528,
+      "tokens_cache_write": 0,
+      "tokens_output": 2298,
+      "tokens_reasoning": 536,
+      "cache_hit_rate": 0.8926,
+      "warm_cache_hit_rate": 0.9425,
+      "cost_usd": 0.231299,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "scientist": {
+          "cost_usd": 0.2312992,
+          "steps": 15,
+          "tokens_cache_read": 86528,
+          "tokens_cache_write": 0,
+          "tokens_input": 10416,
+          "tokens_output": 2298,
+          "tokens_reasoning": 536
+        }
+      },
+      "by_model": {
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.2312992,
+          "steps": 15,
+          "tokens_cache_read": 86528,
+          "tokens_cache_write": 0,
+          "tokens_input": 10416,
+          "tokens_output": 2298,
+          "tokens_reasoning": 536
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__DbMo2Bv",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "sol-direct",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 47.71,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "fcfa678c100c8879"
+      ],
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 65787,
+      "tokens_cache_write": 4398,
+      "tokens_output": 1817,
+      "tokens_reasoning": 911,
+      "cache_hit_rate": 0.937,
+      "warm_cache_hit_rate": 0.9328,
+      "cost_usd": 0.042709,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0427087,
+          "steps": 9,
+          "tokens_cache_read": 65787,
+          "tokens_cache_write": 4398,
+          "tokens_input": 27,
+          "tokens_output": 1817,
+          "tokens_reasoning": 911
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0427087,
+          "steps": 9,
+          "tokens_cache_read": 65787,
+          "tokens_cache_write": 4398,
+          "tokens_input": 27,
+          "tokens_output": 1817,
+          "tokens_reasoning": 911
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__b7ohNkx",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "sol-only-scientist-sol",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 46.11,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "37a8a30a9a8d59d0"
+      ],
+      "assistant_steps": 14,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 42,
+      "tokens_cache_read": 119575,
+      "tokens_cache_write": 15080,
+      "tokens_output": 3392,
+      "tokens_reasoning": 1081,
+      "cache_hit_rate": 0.8877,
+      "warm_cache_hit_rate": 0.8833,
+      "cost_usd": 0.086932,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.061131500000000005,
+          "steps": 10,
+          "tokens_cache_read": 98255,
+          "tokens_cache_write": 12033,
+          "tokens_input": 30,
+          "tokens_output": 2048,
+          "tokens_reasoning": 670
+        },
+        "scientist": {
+          "cost_usd": 0.0258,
+          "steps": 4,
+          "tokens_cache_read": 21320,
+          "tokens_cache_write": 3047,
+          "tokens_input": 12,
+          "tokens_output": 1344,
+          "tokens_reasoning": 411
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.08693150000000001,
+          "steps": 14,
+          "tokens_cache_read": 119575,
+          "tokens_cache_write": 15080,
+          "tokens_input": 42,
+          "tokens_output": 3392,
+          "tokens_reasoning": 1081
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__pg2cg9m",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "sol-only-scientist",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 50.67,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "bf54aecda60ab2f6"
+      ],
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 7309,
+      "tokens_cache_read": 103381,
+      "tokens_cache_write": 6732,
+      "tokens_output": 2871,
+      "tokens_reasoning": 1158,
+      "cache_hit_rate": 0.8804,
+      "warm_cache_hit_rate": 0.8749,
+      "cost_usd": 0.159795,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0516817,
+          "steps": 11,
+          "tokens_cache_read": 85717,
+          "tokens_cache_write": 6732,
+          "tokens_input": 33,
+          "tokens_output": 1898,
+          "tokens_reasoning": 1060
+        },
+        "scientist": {
+          "cost_usd": 0.1081136,
+          "steps": 4,
+          "tokens_cache_read": 17664,
+          "tokens_cache_write": 0,
+          "tokens_input": 7276,
+          "tokens_output": 973,
+          "tokens_reasoning": 98
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0516817,
+          "steps": 11,
+          "tokens_cache_read": 85717,
+          "tokens_cache_write": 6732,
+          "tokens_input": 33,
+          "tokens_output": 1898,
+          "tokens_reasoning": 1060
+        },
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.1081136,
+          "steps": 4,
+          "tokens_cache_read": 17664,
+          "tokens_cache_write": 0,
+          "tokens_input": 7276,
+          "tokens_output": 973,
+          "tokens_reasoning": 98
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__fRYtcAj",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "scientist-standalone",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 60.27,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "5c414f936137a989"
+      ],
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 17012,
+      "tokens_cache_read": 42496,
+      "tokens_cache_write": 0,
+      "tokens_output": 2244,
+      "tokens_reasoning": 84,
+      "cache_hit_rate": 0.7141,
+      "warm_cache_hit_rate": 0.7844,
+      "cost_usd": 0.246214,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "scientist": {
+          "cost_usd": 0.2462144,
+          "steps": 9,
+          "tokens_cache_read": 42496,
+          "tokens_cache_write": 0,
+          "tokens_input": 17012,
+          "tokens_output": 2244,
+          "tokens_reasoning": 84
+        }
+      },
+      "by_model": {
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.2462144,
+          "steps": 9,
+          "tokens_cache_read": 42496,
+          "tokens_cache_write": 0,
+          "tokens_input": 17012,
+          "tokens_output": 2244,
+          "tokens_reasoning": 84
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__BreDnqy",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "sol-direct",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 41.15,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "499e99bcf44ee81a"
+      ],
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 48167,
+      "tokens_cache_write": 4161,
+      "tokens_output": 1969,
+      "tokens_reasoning": 497,
+      "cache_hit_rate": 0.9201,
+      "warm_cache_hit_rate": 0.9158,
+      "cost_usd": 0.037841,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0378407,
+          "steps": 7,
+          "tokens_cache_read": 48167,
+          "tokens_cache_write": 4161,
+          "tokens_input": 21,
+          "tokens_output": 1969,
+          "tokens_reasoning": 497
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0378407,
+          "steps": 7,
+          "tokens_cache_read": 48167,
+          "tokens_cache_write": 4161,
+          "tokens_input": 21,
+          "tokens_output": 1969,
+          "tokens_reasoning": 497
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__9UTeQwy",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "sol-only-scientist-sol",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 47.52,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "db6491d8b001d69b"
+      ],
+      "assistant_steps": 14,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 42,
+      "tokens_cache_read": 98575,
+      "tokens_cache_write": 9496,
+      "tokens_output": 3946,
+      "tokens_reasoning": 1422,
+      "cache_hit_rate": 0.9118,
+      "warm_cache_hit_rate": 0.9093,
+      "cost_usd": 0.082614,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0506541,
+          "steps": 9,
+          "tokens_cache_read": 71461,
+          "tokens_cache_write": 6702,
+          "tokens_input": 27,
+          "tokens_output": 2227,
+          "tokens_reasoning": 778
+        },
+        "scientist": {
+          "cost_usd": 0.0319594,
+          "steps": 5,
+          "tokens_cache_read": 27114,
+          "tokens_cache_write": 2794,
+          "tokens_input": 15,
+          "tokens_output": 1719,
+          "tokens_reasoning": 644
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0826135,
+          "steps": 14,
+          "tokens_cache_read": 98575,
+          "tokens_cache_write": 9496,
+          "tokens_input": 42,
+          "tokens_output": 3946,
+          "tokens_reasoning": 1422
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__BEZrUaz",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "sol-only-scientist",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 70.78,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "be8ed765a33598ba"
+      ],
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 6909,
+      "tokens_cache_read": 102404,
+      "tokens_cache_write": 6721,
+      "tokens_output": 4176,
+      "tokens_reasoning": 1637,
+      "cache_hit_rate": 0.8825,
+      "warm_cache_hit_rate": 0.8757,
+      "cost_usd": 0.175405,
+      "subagent_new": 1,
+      "subagent_continued": 1,
+      "subagent_by_target": {
+        "scientist": 2
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.06903880000000001,
+          "steps": 11,
+          "tokens_cache_read": 85508,
+          "tokens_cache_write": 6721,
+          "tokens_input": 33,
+          "tokens_output": 3129,
+          "tokens_reasoning": 1569
+        },
+        "scientist": {
+          "cost_usd": 0.1063664,
+          "steps": 4,
+          "tokens_cache_read": 16896,
+          "tokens_cache_write": 0,
+          "tokens_input": 6876,
+          "tokens_output": 1047,
+          "tokens_reasoning": 68
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.06903880000000001,
+          "steps": 11,
+          "tokens_cache_read": 85508,
+          "tokens_cache_write": 6721,
+          "tokens_input": 33,
+          "tokens_output": 3129,
+          "tokens_reasoning": 1569
+        },
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.1063664,
+          "steps": 4,
+          "tokens_cache_read": 16896,
+          "tokens_cache_write": 0,
+          "tokens_input": 6876,
+          "tokens_output": 1047,
+          "tokens_reasoning": 68
+        }
+      }
+    },
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__utAb8gz",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "scientist-standalone",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 81.42,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "c3f14fd3edb9cf94"
+      ],
+      "assistant_steps": 17,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 9604,
+      "tokens_cache_read": 97664,
+      "tokens_cache_write": 0,
+      "tokens_output": 3271,
+      "tokens_reasoning": 157,
+      "cache_hit_rate": 0.9105,
+      "warm_cache_hit_rate": 0.9569,
+      "cost_usd": 0.253018,
+      "subagent_new": 1,
+      "subagent_continued": 1,
+      "subagent_by_target": {
+        "scientist": 2
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "scientist": {
+          "cost_usd": 0.2530176,
+          "steps": 17,
+          "tokens_cache_read": 97664,
+          "tokens_cache_write": 0,
+          "tokens_input": 9604,
+          "tokens_output": 3271,
+          "tokens_reasoning": 157
+        }
+      },
+      "by_model": {
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.2530176,
+          "steps": 17,
+          "tokens_cache_read": 97664,
+          "tokens_cache_write": 0,
+          "tokens_input": 9604,
+          "tokens_output": 3271,
+          "tokens_reasoning": 157
+        }
+      }
+    },
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__MtHxCxi",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "sol-direct",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 60.85,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "b8a53dd3f88dbf40"
+      ],
+      "assistant_steps": 9,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 27,
+      "tokens_cache_read": 67571,
+      "tokens_cache_write": 4806,
+      "tokens_output": 2264,
+      "tokens_reasoning": 1861,
+      "cache_hit_rate": 0.9332,
+      "warm_cache_hit_rate": 0.9271,
+      "cost_usd": 0.057673,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.057673100000000005,
+          "steps": 9,
+          "tokens_cache_read": 67571,
+          "tokens_cache_write": 4806,
+          "tokens_input": 27,
+          "tokens_output": 2264,
+          "tokens_reasoning": 1861
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.057673100000000005,
+          "steps": 9,
+          "tokens_cache_read": 67571,
+          "tokens_cache_write": 4806,
+          "tokens_input": 27,
+          "tokens_output": 2264,
+          "tokens_reasoning": 1861
+        }
+      }
+    },
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__NxR3fCM",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "sol-only-scientist-sol",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 51.08,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "e87934a39f0838c0"
+      ],
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 39,
+      "tokens_cache_read": 88806,
+      "tokens_cache_write": 5737,
+      "tokens_output": 3168,
+      "tokens_reasoning": 1330,
+      "cache_hit_rate": 0.9389,
+      "warm_cache_hit_rate": 0.9346,
+      "cost_usd": 0.065413,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.049815200000000004,
+          "steps": 9,
+          "tokens_cache_read": 68092,
+          "tokens_cache_write": 4596,
+          "tokens_input": 27,
+          "tokens_output": 2331,
+          "tokens_reasoning": 1045
+        },
+        "scientist": {
+          "cost_usd": 0.0155974,
+          "steps": 4,
+          "tokens_cache_read": 20714,
+          "tokens_cache_write": 1141,
+          "tokens_input": 12,
+          "tokens_output": 837,
+          "tokens_reasoning": 285
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0654126,
+          "steps": 13,
+          "tokens_cache_read": 88806,
+          "tokens_cache_write": 5737,
+          "tokens_input": 39,
+          "tokens_output": 3168,
+          "tokens_reasoning": 1330
+        }
+      }
+    },
+    {
+      "trial_name": "sci-1-lefttosolve-bio-certified__M4UJ2Eb",
+      "task_name": "sci-1-lefttosolve-bio-certified",
+      "arm": "sol-only-scientist",
+      "outcome": "fail",
+      "reward": 0.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 62.43,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "e73644ee98875a5a"
+      ],
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 6140,
+      "tokens_cache_read": 100669,
+      "tokens_cache_write": 5549,
+      "tokens_output": 3506,
+      "tokens_reasoning": 1530,
+      "cache_hit_rate": 0.896,
+      "warm_cache_hit_rate": 0.8899,
+      "cost_usd": 0.150344,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0616253,
+          "steps": 11,
+          "tokens_cache_read": 84413,
+          "tokens_cache_write": 5549,
+          "tokens_input": 33,
+          "tokens_output": 2701,
+          "tokens_reasoning": 1501
+        },
+        "scientist": {
+          "cost_usd": 0.0887184,
+          "steps": 4,
+          "tokens_cache_read": 16256,
+          "tokens_cache_write": 0,
+          "tokens_input": 6107,
+          "tokens_output": 805,
+          "tokens_reasoning": 29
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0616253,
+          "steps": 11,
+          "tokens_cache_read": 84413,
+          "tokens_cache_write": 5549,
+          "tokens_input": 33,
+          "tokens_output": 2701,
+          "tokens_reasoning": 1501
+        },
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.0887184,
+          "steps": 4,
+          "tokens_cache_read": 16256,
+          "tokens_cache_write": 0,
+          "tokens_input": 6107,
+          "tokens_output": 805,
+          "tokens_reasoning": 29
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__ExNNnmC",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "scientist-standalone",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 46.32,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "c5fb800b4048f051"
+      ],
+      "assistant_steps": 11,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 9648,
+      "tokens_cache_read": 57728,
+      "tokens_cache_write": 0,
+      "tokens_output": 1767,
+      "tokens_reasoning": 244,
+      "cache_hit_rate": 0.8568,
+      "warm_cache_hit_rate": 0.9276,
+      "cost_usd": 0.180715,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "scientist": {
+          "cost_usd": 0.1807152,
+          "steps": 11,
+          "tokens_cache_read": 57728,
+          "tokens_cache_write": 0,
+          "tokens_input": 9648,
+          "tokens_output": 1767,
+          "tokens_reasoning": 244
+        }
+      },
+      "by_model": {
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.1807152,
+          "steps": 11,
+          "tokens_cache_read": 57728,
+          "tokens_cache_write": 0,
+          "tokens_input": 9648,
+          "tokens_output": 1767,
+          "tokens_reasoning": 244
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__oeWjms8",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "sol-direct",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 56.55,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "b074af44cf03d9ed"
+      ],
+      "assistant_steps": 14,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 42,
+      "tokens_cache_read": 121241,
+      "tokens_cache_write": 6854,
+      "tokens_output": 2465,
+      "tokens_reasoning": 940,
+      "cache_hit_rate": 0.9462,
+      "warm_cache_hit_rate": 0.9435,
+      "cost_usd": 0.059966,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "other_agent": 1,
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.059966099999999994,
+          "steps": 14,
+          "tokens_cache_read": 121241,
+          "tokens_cache_write": 6854,
+          "tokens_input": 42,
+          "tokens_output": 2465,
+          "tokens_reasoning": 940
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.059966099999999994,
+          "steps": 14,
+          "tokens_cache_read": 121241,
+          "tokens_cache_write": 6854,
+          "tokens_input": 42,
+          "tokens_output": 2465,
+          "tokens_reasoning": 940
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__mQtVmQC",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "sol-only-scientist-sol",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 99.17,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "06891d6dc13f6885"
+      ],
+      "assistant_steps": 25,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 75,
+      "tokens_cache_read": 288460,
+      "tokens_cache_write": 29347,
+      "tokens_output": 6417,
+      "tokens_reasoning": 1243,
+      "cache_hit_rate": 0.9074,
+      "warm_cache_hit_rate": 0.9056,
+      "cost_usd": 0.16429,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.1320906,
+          "steps": 19,
+          "tokens_cache_read": 249086,
+          "tokens_cache_write": 24934,
+          "tokens_input": 57,
+          "tokens_output": 4886,
+          "tokens_reasoning": 834
+        },
+        "scientist": {
+          "cost_usd": 0.0321994,
+          "steps": 6,
+          "tokens_cache_read": 39374,
+          "tokens_cache_write": 4413,
+          "tokens_input": 18,
+          "tokens_output": 1531,
+          "tokens_reasoning": 409
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.16428999999999996,
+          "steps": 25,
+          "tokens_cache_read": 288460,
+          "tokens_cache_write": 29347,
+          "tokens_input": 75,
+          "tokens_output": 6417,
+          "tokens_reasoning": 1243
+        }
+      }
+    },
+    {
+      "trial_name": "sci-2-lefttosolve-math-loopholes__6tqMsZY",
+      "task_name": "sci-2-lefttosolve-math-loopholes",
+      "arm": "sol-only-scientist",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 65.37,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "2679917c8865cb3c"
+      ],
+      "assistant_steps": 18,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 6769,
+      "tokens_cache_read": 143816,
+      "tokens_cache_write": 7912,
+      "tokens_output": 2985,
+      "tokens_reasoning": 1721,
+      "cache_hit_rate": 0.9074,
+      "warm_cache_hit_rate": 0.9036,
+      "cost_usd": 0.164516,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0662328,
+          "steps": 14,
+          "tokens_cache_read": 127048,
+          "tokens_cache_write": 7912,
+          "tokens_input": 42,
+          "tokens_output": 2204,
+          "tokens_reasoning": 1558
+        },
+        "scientist": {
+          "cost_usd": 0.09828319999999999,
+          "steps": 4,
+          "tokens_cache_read": 16768,
+          "tokens_cache_write": 0,
+          "tokens_input": 6727,
+          "tokens_output": 781,
+          "tokens_reasoning": 163
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0662328,
+          "steps": 14,
+          "tokens_cache_read": 127048,
+          "tokens_cache_write": 7912,
+          "tokens_input": 42,
+          "tokens_output": 2204,
+          "tokens_reasoning": 1558
+        },
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.09828319999999999,
+          "steps": 4,
+          "tokens_cache_read": 16768,
+          "tokens_cache_write": 0,
+          "tokens_input": 6727,
+          "tokens_output": 781,
+          "tokens_reasoning": 163
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__3b4ehug",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "scientist-standalone",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 55.83,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "98b3d3f7579f66b6"
+      ],
+      "assistant_steps": 8,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 9121,
+      "tokens_cache_read": 43904,
+      "tokens_cache_write": 0,
+      "tokens_output": 2189,
+      "tokens_reasoning": 73,
+      "cache_hit_rate": 0.828,
+      "warm_cache_hit_rate": 0.9205,
+      "cost_usd": 0.18101,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "scientist": {
+          "cost_usd": 0.18100960000000002,
+          "steps": 8,
+          "tokens_cache_read": 43904,
+          "tokens_cache_write": 0,
+          "tokens_input": 9121,
+          "tokens_output": 2189,
+          "tokens_reasoning": 73
+        }
+      },
+      "by_model": {
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.18100960000000002,
+          "steps": 8,
+          "tokens_cache_read": 43904,
+          "tokens_cache_write": 0,
+          "tokens_input": 9121,
+          "tokens_output": 2189,
+          "tokens_reasoning": 73
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__YLFgePS",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "sol-direct",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 42.58,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "33cc2992296aa183"
+      ],
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 52762,
+      "tokens_cache_write": 4592,
+      "tokens_output": 2573,
+      "tokens_reasoning": 162,
+      "cache_hit_rate": 0.9196,
+      "warm_cache_hit_rate": 0.9097,
+      "cost_usd": 0.041852,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0418522,
+          "steps": 7,
+          "tokens_cache_read": 52762,
+          "tokens_cache_write": 4592,
+          "tokens_input": 21,
+          "tokens_output": 2573,
+          "tokens_reasoning": 162
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0418522,
+          "steps": 7,
+          "tokens_cache_read": 52762,
+          "tokens_cache_write": 4592,
+          "tokens_input": 21,
+          "tokens_output": 2573,
+          "tokens_reasoning": 162
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__Y5mWkiD",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "sol-only-scientist-sol",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 74.28,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "9aafe13263c26437"
+      ],
+      "assistant_steps": 18,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 54,
+      "tokens_cache_read": 132151,
+      "tokens_cache_write": 9578,
+      "tokens_output": 4813,
+      "tokens_reasoning": 1696,
+      "cache_hit_rate": 0.9321,
+      "warm_cache_hit_rate": 0.9289,
+      "cost_usd": 0.097569,
+      "subagent_new": 1,
+      "subagent_continued": 1,
+      "subagent_by_target": {
+        "scientist": 2
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0719013,
+          "steps": 14,
+          "tokens_cache_read": 110273,
+          "tokens_cache_write": 6980,
+          "tokens_input": 42,
+          "tokens_output": 3576,
+          "tokens_reasoning": 1107
+        },
+        "scientist": {
+          "cost_usd": 0.025667800000000005,
+          "steps": 4,
+          "tokens_cache_read": 21878,
+          "tokens_cache_write": 2598,
+          "tokens_input": 12,
+          "tokens_output": 1237,
+          "tokens_reasoning": 589
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.09756910000000002,
+          "steps": 18,
+          "tokens_cache_read": 132151,
+          "tokens_cache_write": 9578,
+          "tokens_input": 54,
+          "tokens_output": 4813,
+          "tokens_reasoning": 1696
+        }
+      }
+    },
+    {
+      "trial_name": "sci-3-rare-disease-budget__HS8q4NV",
+      "task_name": "sci-3-rare-disease-budget",
+      "arm": "sol-only-scientist",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 68.4,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "9e7991d539838432"
+      ],
+      "assistant_steps": 14,
+      "user_turns": 1,
+      "child_sessions": 1,
+      "compactions": 0,
+      "tokens_input": 6898,
+      "tokens_cache_read": 105166,
+      "tokens_cache_write": 8030,
+      "tokens_output": 4440,
+      "tokens_reasoning": 1109,
+      "cache_hit_rate": 0.8757,
+      "warm_cache_hit_rate": 0.8688,
+      "cost_usd": 0.169947,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "scientist": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0711678,
+          "steps": 11,
+          "tokens_cache_read": 93518,
+          "tokens_cache_write": 8030,
+          "tokens_input": 33,
+          "tokens_output": 3476,
+          "tokens_reasoning": 1093
+        },
+        "scientist": {
+          "cost_usd": 0.0987792,
+          "steps": 3,
+          "tokens_cache_read": 11648,
+          "tokens_cache_write": 0,
+          "tokens_input": 6865,
+          "tokens_output": 964,
+          "tokens_reasoning": 16
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0711678,
+          "steps": 11,
+          "tokens_cache_read": 93518,
+          "tokens_cache_write": 8030,
+          "tokens_input": 33,
+          "tokens_output": 3476,
+          "tokens_reasoning": 1093
+        },
+        "openai/gpt-6.3-astra#high": {
+          "cost_usd": 0.0987792,
+          "steps": 3,
+          "tokens_cache_read": 11648,
+          "tokens_cache_write": 0,
+          "tokens_input": 6865,
+          "tokens_output": 964,
+          "tokens_reasoning": 16
+        }
+      }
+    }
+  ]
+}

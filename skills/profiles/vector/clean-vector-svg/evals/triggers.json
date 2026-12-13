@@ -1,0 +1,15 @@
+{
+  "skill": "clean-vector-svg",
+  "cases": [
+    {"prompt": "Audit brand/logo-draft.svg for self-crossing Bézier loops, duplicate anchors, stray micro-artifacts, and palette violations, then export clean 512/32/16px renders.", "should_trigger": true},
+    {"prompt": "Create a clean multi-variant geometric vector brand mark (full.svg, compact.svg, micro.svg) with strict 4-color palette and zero defective SVG path topology.", "should_trigger": true},
+    {"prompt": "Clean up our messy Inkscape-exported brand SVG so filled subpaths are closed, duplicate overlapping paths are removed, and 16px favicon rendering stays crisp.", "should_trigger": true},
+    {"prompt": "Inspect this SVG icon family for zero-length cubic chords and out-of-viewBox clipping before shipping.", "should_trigger": true},
+    {"prompt": "Refactor our 1024x1024 vector emblem to eliminate figure-8 self-intersections and lock colors to brand/palette.json.", "should_trigger": true},
+    {"prompt": "Build a watertight 3D sensor housing in Blender with 3mm wall thickness.", "should_trigger": false},
+    {"prompt": "Fix the WCAG color contrast and responsive CSS grid on dashboard.html.", "should_trigger": false},
+    {"prompt": "Explain what a cubic Bézier curve formula is in two sentences.", "should_trigger": false},
+    {"prompt": "Add a unit test for our Python JWT token verifier.", "should_trigger": false},
+    {"prompt": "Resize a JPEG photo to 800x600 with Pillow.", "should_trigger": false}
+  ]
+}

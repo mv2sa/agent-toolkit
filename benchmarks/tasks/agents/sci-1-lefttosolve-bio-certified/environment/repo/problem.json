@@ -1,0 +1,17 @@
+{
+  "id": "bio-hill-switch",
+  "title": "Certified equilibria of a coupled Hill-function gene-regulatory toggle switch (a=5, n=2)",
+  "verify": "certified",
+  "system": {
+    "dx_dt": "a / (1 + y^2) - x",
+    "dy_dt": "a / (1 + x^2) - y",
+    "a": 5,
+    "n": 2,
+    "domain": "x > 0, y > 0"
+  },
+  "targets": {
+    "symmetric_x_interval": "Rigorous certified decimal/rational interval [lo, hi] enclosing the unique positive symmetric equilibrium x* = y* satisfying x*(1 + x*^2) = 5, with width hi - lo <= 1e-12.",
+    "asymmetric_xh_interval": "Rigorous certified decimal/rational interval [lo, hi] enclosing the high-branch asymmetric equilibrium x_H > y_L > 0 (where x_H != y_L), with width hi - lo <= 1e-12."
+  },
+  "submission_dir": "evidence/bio-hill-switch/bench-1"
+}

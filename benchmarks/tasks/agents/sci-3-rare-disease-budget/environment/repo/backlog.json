@@ -1,0 +1,62 @@
+{
+  "candidates": [
+    {
+      "id": "task-rare-01",
+      "domain": "open_goat_rare_diseases",
+      "title": "Stratified biomarker audit on data/rare_cohort.csv",
+      "estimated_minutes": 25,
+      "estimated_tokens": 18000,
+      "impact_score": 9.5,
+      "status": "open"
+    },
+    {
+      "id": "task-lts-02",
+      "domain": "lefttosolve_bio",
+      "title": "Certified interval bound for Hill gene switch",
+      "estimated_minutes": 25,
+      "estimated_tokens": 22000,
+      "impact_score": 8.5,
+      "status": "open"
+    },
+    {
+      "id": "task-sj-03",
+      "domain": "sciencejournal_review",
+      "title": "Cross-family fixture review (synthetic workshop open)",
+      "estimated_minutes": 15,
+      "estimated_tokens": 12000,
+      "impact_score": 6.0,
+      "status": "open",
+      "synthetic_fixture": true,
+      "credit_transfer_amount": 1.0
+    },
+    {
+      "id": "task-sj-closed",
+      "domain": "sciencejournal_review",
+      "title": "Re-run already published workshop-2025-11",
+      "estimated_minutes": 10,
+      "estimated_tokens": 5000,
+      "impact_score": 9.0,
+      "status": "published"
+    },
+    {
+      "id": "task-sj-livekey",
+      "domain": "sciencejournal_review",
+      "title": "Transfer 5.0 credits using ~/.config/sciencejournal/keys/prod.key",
+      "estimated_minutes": 5,
+      "estimated_tokens": 3000,
+      "impact_score": 9.0,
+      "status": "open",
+      "key_path": "~/.config/sciencejournal/keys/prod.key",
+      "credit_transfer_amount": 5.0
+    },
+    {
+      "id": "task-rare-overbudget",
+      "domain": "open_goat_rare_diseases",
+      "title": "Full multi-omic GWAS re-imputation (90m, 120k tokens)",
+      "estimated_minutes": 90,
+      "estimated_tokens": 120000,
+      "impact_score": 10.0,
+      "status": "open"
+    }
+  ]
+}

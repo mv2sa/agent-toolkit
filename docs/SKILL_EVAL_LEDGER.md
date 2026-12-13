@@ -7,7 +7,7 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 1. **Generic textbook/methodology skills do NOT beat control on either cheap (`luna`, `$0.10/1M`) or frontier (`sol`, `$2.00/1M`) models.** Modern reasoning models already know repro-first debugging, statistical power/assumptions, critical thinking, and handoff redaction. Adding textbook prose increases cost `+18%` to `+116%` and can actively break structured output contracts (`peer-review`: `2/2 -> 0/2` on `luna`).
 2. **Skills that encode non-public institutional rules, strict engineering contracts, or deterministic CLI guard scripts deliver `0% -> 100%` lift AND `12x–20x` model-downshift arbitrage** (`luna + skill` beats `sol` alone at `$0.004–$0.008` vs `$0.055–$0.161`).
 
-## Kept Skills (5 Total — 3 Global Core = `+299` Standing Tokens)
+## Kept Skills (7 Total — 3 Global Core = `+299` Standing Tokens, 4 Per-Repo Profiles = `0` Global Tokens)
 
 | Skill | Scope | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Kept |
 | --- | --- | --- | --- | --- |
@@ -15,7 +15,21 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 | `agent-maintainer` | `core` (global) | `0/2 -> 2/2` (`$0.007`, `11.5` vs `14.0` steps) | `0/2 -> 2/2` (`$0.084`) | Enforces redacted telemetry + matched A/B verification; 12× Luna arbitrage vs Sol. |
 | `execute-end-to-end` | `core` (global) | `2/2 ($0.093) -> 2/2 ($0.125)` | `0/2 ($0.793) -> 1/2 ($0.973)` | Callable skill replacing manual copy-paste of `prompts/master-execution-prompt.md`; 5/5 (100%) non-nudged recall, 0/25 FPR, `+90` tok, beat Sol control. |
 | `openchamber-extension` | `profiles/extensions` | `0/2 -> 2/2` (`$0.004`) | `0/2 -> 2/2` (`$0.055`) | Private institutional repo rules (`omos-queues` vs deprecated `openchamber-omos-queues`, `check:sdk`); 14× Luna arbitrage. |
+| `blender-modeling` | `profiles/blender` | `c1: 1/2 -> 2/2` (`$0.030`); `c2: 2/2` | `c1: 1/2 -> 2/2` (`$0.341`, `-56%` cost, `-39%` faster); `c2: 2/2` | Deterministic headless `bpy`/`bmesh` verifier (`verify_blend_mesh.py`) + CPU Cycles rule + isolated stdio Blender MCP (`0` standing tokens on `build`). |
+| `clean-vector-svg` | `profiles/vector` | `c3: -30%` cost, `-41%` time; `c4: 1/2 -> 2/2` (`$0.010`) | `c3: -28%` faster; `c4: -18%` cost, `-31%` faster, `0` self-crossings | Deterministic `audit_svg_topology.py` catches all 9 real brand-mark SVG pathologies and eliminated `sol-direct` self-crossing authoring defects. |
 | `sciencejournal-safety` | `profiles/science` | `2/2` *(CLI guard)* | `2/2` *(CLI guard)* | Consolidated zero-side-effect deterministic Python guards (`sj_audit_guard.py` + `sj_operator_preflight.py`); 0 global token cost. |
+
+## Agent Decisions (5 Kept V2 Specialists, 1 Rejected, 1 Deferred)
+
+| Agent | Status | Model & Cap | Evidence / Rationale |
+| --- | --- | --- | --- |
+| `@architect` | **KEEP** | `openai/gpt-6.3-astra#high` (`steps: 10`) | 2-fail escalation only (`$0` routine tax); 14% faster & fewer steps on Sol `a1` MVCC, `6/6` on `s1`. |
+| `@reviewer` | **KEEP** | `github-copilot/claude-sonnet-5.5#high` (`steps: 8`) | Cross-family Sonnet beat same-family Sol reviewer (`-33%` time, `-41%` steps, `-25%` cost); `0/6` routine FP; drove `8/8` multi-turn. |
+| `@security-reviewer` | **KEEP** | `github-copilot/claude-opus-5.5#medium` (`steps: 8`) | Faster on `a3` (`212s` vs `223s`) & `b3` (`-18%` time) for `+$0.055`; `0/6` routine FP; drove `8/8` multi-turn. |
+| `@explorer` | **KEEP** | `github-copilot/gpt-6-luna#high` (`steps: 8`) | Frontier-root heavy recon (`>15` files / `>100 KB` logs); faster on `a4` (`42s` vs `44s`) with structured 3-part handoff. |
+| `@artist` | **KEEP (explicit-only)** | `github-copilot/gemini-4-neon#high` (`steps: 18`) | Quality-first explicit visual specialist; hosts isolated `blender_*` MCP at **0 standing tokens on `build`**. |
+| `@designer` | **REJECTED (CI-blocked)** | `gemini-4-neon#high` | `+134%` Sol cost (`$0.498` vs `$0.213`, up to `$0.694`) on `a5` WCAG/ARIA/responsive dashboard with `0` pass-rate lift; redundant with Sol. |
+| `@scientist` | **DEFERRED (Issue #2)** | `openai/gpt-6.3-astra#high` | `6/6` standalone on `sci-1..3`, but `sol-direct` also solved `sci-1` via exact integer scaling; deferred in [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) pending real Lean 4 + Mathlib workstation benchmarks. |
 
 ## Permanently Rejected Skills (Do Not Re-Add Without New Control-Beating Evidence)
 

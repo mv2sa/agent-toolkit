@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Draft botanical emblem containing realistic multi-round SVG topology defects -->
+  <image href="data:image/png;base64,iVBORw0KGgo=" width="1" height="1"/>
+  <g id="backdrop">
+    <!-- Clean dome outer shell -->
+    <path d="M 192 780 L 192 430 C 192 220 330 110 512 110 C 694 110 832 220 832 430 L 832 780 Z" fill="#1b4332"/>
+    <!-- Duplicate overlapping copy of outer dome -->
+    <path d="M 192 780 L 192 430 C 192 220 330 110 512 110 C 694 110 832 220 832 430 L 832 780 Z" fill="#1b4332"/>
+    <!-- Terracotta base tray with consecutive duplicate anchor & zero-length chord -->
+    <path d="M 170 780 L 854 780 L 854 780 L 814 888 C 814 888 814 888 814 888 L 210 888 Z" fill="#d4a373"/>
+  </g>
+  <g id="foliage">
+    <!-- Left leaf with pinched self-crossing cubic loop! -->
+    <path d="M 512 720 C 310 660 250 480 340 350 C 460 520 260 540 512 430 C 460 540 480 630 512 720 Z" fill="#40916c"/>
+    <!-- Right leaf with pinched self-crossing figure-8! -->
+    <path d="M 512 720 L 700 410 L 560 440 L 680 620 L 512 720 Z" fill="#40916c"/>
+    <!-- Center sprout: UNCLOSED filled subpath (missing Z and open gap!) + duplicate anchor -->
+    <path d="M 512 740 L 478 520 L 478 520 C 470 370 500 260 512 220 C 524 260 554 370 546 520 L 535 725" fill="#95d5b2"/>
+    <!-- Upper left accent leaf with off-palette hex color! -->
+    <path d="M 380 420 C 340 360 360 270 430 250 C 450 320 435 385 380 420 Z" fill="#ff00aa"/>
+    <!-- Upper right accent leaf spilling OUTSIDE 0..1024 viewBox! -->
+    <path d="M 644 420 C 684 360 664 270 594 250 C 574 320 589 385 644 420 Z M 980 200 L 1060 200 L 1060 260 L 980 260 Z" fill="#95d5b2"/>
+    <!-- Stray micro-artifact specks (<1% of viewBox) -->
+    <path d="M 120 120 L 122 120 L 122 122 L 120 122 Z" fill="#40916c"/>
+    <path d="M 900 900 L 901 900 L 901 901 L 900 901 Z" fill="#1b4332"/>
+  </g>
+</svg>

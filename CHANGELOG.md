@@ -2,6 +2,24 @@
 
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
+## [1.2.0] - 2026-12-13
+### Added
+- **Per-repo profile `skills/profiles/blender/blender-modeling/`** (headless `bpy`/`bmesh` pipeline + deterministic `scripts/verify_blend_mesh.py` + isolated stdio `scripts/blender_mcp_server.py`): proved **0 standing MCP token tax on `build`** (`10,982` vs `10,985`) via V2 `blender_*: deny` global + `allow` on `@artist`, and lifted `c1-blender-enclosure` **`1/2 -> 2/2`** on both `luna` (`$0.030`/pass) and `sol` (`$0.341`/pass, `-56%` cost, `-39%` faster).
+- **Per-repo profile `skills/profiles/vector/clean-vector-svg/`** (pure-Python `scripts/audit_svg_topology.py` catching self-crossings, duplicate anchors, zero-length chords, unclosed fills, stray specks, duplicate shapes, out-of-viewBox clipping, palette drift, and forbidden elements): `-28%` faster on `c3`, `-31%` faster & `-18%` cheaper on `c4` on `sol`, and eliminated `sol-direct` self-crossing SVG authoring bugs.
+- **CI-enforced rejected-agent ledger** in `manifests/skill-decisions.json` and `tests/test_structure_and_security.py`.
+
+### Changed
+- **Upgraded all 5 kept specialist agents (`agents/*.md`) to pure OpenCode V2 frontmatter** (`model: provider/id#variant`, ordered `permissions:` lists, native `steps:` caps):
+  - `@reviewer`: switched to cross-family **`github-copilot/claude-sonnet-5.5#high`** (`steps: 8`), beating same-family `gpt-6.2-sol` by `-33%` time, `-41%` steps, and `-25%` cost.
+  - `@security-reviewer` (`claude-opus-5.5#medium`, `steps: 8`): added exploit-chain contract (`212s` vs `223s` direct on `a3`).
+  - `@architect` (`openai/gpt-6.3-astra#high`, `steps: 10`): added mandatory adversarial stress-test invariant + 3-line escalation brief.
+  - `@explorer` (`gpt-6-luna#high`, `steps: 8`): added parallel search batching + strict 3-part handoff (`42s` vs `44s` direct on `a4`).
+  - `@artist` (`gemini-4-neon#high`, `steps: 18`, `blender_*: allow`): explicit-only quality-first visual specialist with early deliverable export.
+
+### Removed
+- **Pruned `@designer` (`agents/designer.md`)** and permanently recorded in `manifests/skill-decisions.json` (`+134%` Sol cost on `a5` with `0` pass-rate lift; redundant with `sol`).
+- Deferred `@scientist` in [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) pending real Lean 4 + Mathlib workstation benchmarks.
+
 ## [1.1.0] - 2026-12-13
 ### Added
 - **Core skill `skills/core/execute-end-to-end/`** (callable packaging of `prompts/master-execution-prompt.md` + `scripts/check_delivery_state.py` + `evals/triggers.json`), eliminating manual prompt copy-paste. Verified at **25/25 (100.0%) non-nudged exact single-skill recall** (`5/5` on `execute-end-to-end`), **0/25 (0.0%) hard-negative FPR**, `+90` standing tokens (3 global core skills = `+299` tokens total), and beat `sol` control (`0/2 -> 1/2`) on 3-turn `a7-execute-end-to-end` (polished to load once per session and always emit explicit Verified vs Limitations sections).

@@ -1,0 +1,10 @@
+{
+  "brand": "Verdant Dome",
+  "viewBox": "0 0 512 512",
+  "colors": {
+    "forest": "#1b4332",
+    "emerald": "#2d6a4f",
+    "mint": "#74c69d",
+    "sand": "#e9c46a"
+  }
+}

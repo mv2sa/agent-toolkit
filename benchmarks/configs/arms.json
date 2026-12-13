@@ -87,6 +87,28 @@
       "tasks": [
         "a7-execute-end-to-end"
       ]
+    },
+    "creative": {
+      "local_path": "tasks/creative",
+      "resume_trajectory": false,
+      "tasks": [
+        "c1-blender-enclosure",
+        "c2-blender-mesh-repair",
+        "c3-vector-brand-cleanup",
+        "c4-vector-brand-author"
+      ]
+    },
+    "round2-agents": {
+      "local_path": "tasks/agents",
+      "resume_trajectory": false,
+      "tasks": [
+        "r2-reviewer-subtle",
+        "a3-security-webhook",
+        "a4-explorer-loghunt",
+        "sci-1-lefttosolve-bio-certified",
+        "sci-2-lefttosolve-math-loopholes",
+        "sci-3-rare-disease-budget"
+      ]
     }
   },
   "arms": {
@@ -102,9 +124,6 @@
           "model": "mock/mock-model"
         },
         "artist": {
-          "model": "mock/mock-model"
-        },
-        "designer": {
           "model": "mock/mock-model"
         },
         "explorer": {
@@ -141,9 +160,6 @@
           "model": "mock/mock-model"
         },
         "artist": {
-          "model": "mock/mock-model"
-        },
-        "designer": {
           "model": "mock/mock-model"
         },
         "explorer": {
@@ -707,28 +723,6 @@
         }
       }
     },
-    "luna-only-designer": {
-      "label": "Isolated 1-on-1 (LUNA): ONLY @designer",
-      "primary_agent": "build",
-      "model": "github-copilot/gpt-6-luna#high",
-      "auth_providers": [
-        "github-copilot"
-      ],
-      "global_agents_md_file": "global/AGENTS.md",
-      "agent_files": [
-        "agents/designer.md"
-      ],
-      "opencode_config": {
-        "agent": {
-          "explore": {
-            "disable": true
-          },
-          "general": {
-            "disable": true
-          }
-        }
-      }
-    },
     "luna-only-artist": {
       "label": "Isolated 1-on-1 (LUNA): ONLY @artist",
       "primary_agent": "build",
@@ -844,8 +838,7 @@
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
       "auth_providers": [
-        "github-copilot",
-        "openai"
+        "github-copilot"
       ],
       "global_agents_md_file": "global/AGENTS.md",
       "agent_files": [
@@ -894,28 +887,6 @@
       "global_agents_md_file": "global/AGENTS.md",
       "agent_files": [
         "agents/explorer.md"
-      ],
-      "opencode_config": {
-        "agent": {
-          "explore": {
-            "disable": true
-          },
-          "general": {
-            "disable": true
-          }
-        }
-      }
-    },
-    "sol-only-designer": {
-      "label": "Isolated 1-on-1 (SOL): ONLY @designer",
-      "primary_agent": "build",
-      "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": [
-        "github-copilot"
-      ],
-      "global_agents_md_file": "global/AGENTS.md",
-      "agent_files": [
-        "agents/designer.md"
       ],
       "opencode_config": {
         "agent": {
@@ -984,6 +955,267 @@
       "skill_paths": [
         "skills/core/execute-end-to-end"
       ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "luna-blender-skill": {
+      "label": "Blender Skill Only (LUNA): build + blender-modeling",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "skill_paths": [
+        "skills/profiles/blender/blender-modeling"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "luna-artist-blender-mcp": {
+      "label": "Isolated @artist + Blender MCP (LUNA root -> @artist gemini-4-neon#high)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agent_files": [
+        "agents/artist.md"
+      ],
+      "skill_paths": [
+        "skills/profiles/blender/blender-modeling"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        },
+        "mcp": {
+          "servers": {
+            "blender": {
+              "type": "local",
+              "command": [
+                "python3",
+                "/tmp/opencode-runtime/xdg-config/opencode/skills/blender-modeling/scripts/blender_mcp_server.py"
+              ],
+              "codemode": false,
+              "protocol": "legacy"
+            }
+          }
+        },
+        "permissions": [
+          {
+            "action": "blender_*",
+            "resource": "*",
+            "effect": "deny"
+          }
+        ]
+      }
+    },
+    "luna-vector-skill": {
+      "label": "Clean Vector Skill Only (LUNA): build + clean-vector-svg",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "skill_paths": [
+        "skills/profiles/vector/clean-vector-svg"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "luna-artist-vector": {
+      "label": "Isolated @artist + Clean Vector Skill (LUNA root -> @artist gemini-4-neon#high)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agent_files": [
+        "agents/artist.md"
+      ],
+      "skill_paths": [
+        "skills/profiles/vector/clean-vector-svg"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "sol-blender-skill": {
+      "label": "Blender Skill Only (SOL): build + blender-modeling",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "skill_paths": [
+        "skills/profiles/blender/blender-modeling"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "sol-artist-blender-mcp": {
+      "label": "Isolated @artist + Blender MCP (SOL root -> @artist gemini-4-neon#high)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agent_files": [
+        "agents/artist.md"
+      ],
+      "skill_paths": [
+        "skills/profiles/blender/blender-modeling"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        },
+        "mcp": {
+          "servers": {
+            "blender": {
+              "type": "local",
+              "command": [
+                "python3",
+                "/tmp/opencode-runtime/xdg-config/opencode/skills/blender-modeling/scripts/blender_mcp_server.py"
+              ],
+              "codemode": false,
+              "protocol": "legacy"
+            }
+          }
+        },
+        "permissions": [
+          {
+            "action": "blender_*",
+            "resource": "*",
+            "effect": "deny"
+          }
+        ]
+      }
+    },
+    "sol-vector-skill": {
+      "label": "Clean Vector Skill Only (SOL): build + clean-vector-svg",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "skill_paths": [
+        "skills/profiles/vector/clean-vector-svg"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "sol-artist-vector": {
+      "label": "Isolated @artist + Clean Vector Skill (SOL root -> @artist gemini-4-neon#high)",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agent_files": [
+        "agents/artist.md"
+      ],
+      "skill_paths": [
+        "skills/profiles/vector/clean-vector-svg"
+      ],
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "sol-only-reviewer-sol": {
+      "label": "Factorial Control (SOL): ONLY @reviewer on same-family openai/gpt-6.2-sol#high",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot",
+        "openai"
+      ],
+      "global_agents_md_file": "global/AGENTS.md",
+      "agent_files": [
+        "agents/reviewer.md"
+      ],
+      "agent_model_overrides": {
+        "reviewer": {
+          "model": "openai/gpt-6.2-sol",
+          "variant": "high"
+        }
+      },
       "opencode_config": {
         "agent": {
           "explore": {

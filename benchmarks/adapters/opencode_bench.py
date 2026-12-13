@@ -238,10 +238,10 @@ def ensure_bucket(bucket, key):
 
 ALLOWED_AGENTS = {
     "build", "plan", "architect", "artist", "designer", "explorer",
-    "reviewer", "security-reviewer", "explore", "general", "compaction", "title",
+    "reviewer", "security-reviewer", "scientist", "explore", "general", "compaction", "title",
 }
 ALLOWED_SUBAGENT_TARGETS = {
-    "architect", "artist", "designer", "explorer", "reviewer", "security-reviewer", "explore", "general",
+    "architect", "artist", "designer", "explorer", "reviewer", "security-reviewer", "scientist", "explore", "general",
 }
 ALLOWED_TOOLS = {
     "read", "write", "edit", "shell", "bash", "glob", "grep", "subagent", "skill",
@@ -580,7 +580,7 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
         if self._auth_mode == "mock":
             self._arm["model"] = "mock/mock-model"
             overrides = dict(self._arm.get("agent_model_overrides") or {})
-            for spec_agent in ("architect", "artist", "designer", "explorer", "reviewer", "security-reviewer"):
+            for spec_agent in ("architect", "artist", "designer", "explorer", "reviewer", "security-reviewer", "scientist"):
                 overrides[spec_agent] = {"model": "mock/mock-model"}
             self._arm["agent_model_overrides"] = overrides
         self._allow_host_creds = str(allow_host_credentials).lower() in {"1", "true", "yes"}
@@ -985,11 +985,14 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
                 overrides = (self._arm.get("agent_model_overrides") or {}).get(md.stem)
                 if overrides:
                     new_lines = []
+                    ov_model = overrides.get("model")
+                    ov_var = overrides.get("variant")
                     for line in text.splitlines():
-                        if line.startswith("model:") and "model" in overrides:
-                            new_lines.append(f"model: {overrides['model']}")
-                        elif line.startswith("variant:") and "variant" in overrides:
-                            new_lines.append(f"variant: {overrides['variant']}")
+                        if line.startswith("model:") and ov_model:
+                            combined = f"{ov_model}#{ov_var}" if (ov_var and "#" not in ov_model) else ov_model
+                            new_lines.append(f"model: {combined}")
+                        elif line.startswith("variant:") and ov_var:
+                            continue
                         else:
                             new_lines.append(line)
                     text = "\n".join(new_lines) + "\n"

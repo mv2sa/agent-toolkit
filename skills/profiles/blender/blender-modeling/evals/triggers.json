@@ -1,0 +1,15 @@
+{
+  "skill": "blender-modeling",
+  "cases": [
+    {"prompt": "Create a watertight 3D parametric electronics enclosure in Blender with mounting standoffs and export .blend and .glb.", "should_trigger": true},
+    {"prompt": "Repair non-manifold edges, inverted normals, and unapplied scale on assets/bracket.blend using headless bpy.", "should_trigger": true},
+    {"prompt": "Verify our 3D scene bounding box and render a headless Blender preview PNG.", "should_trigger": true},
+    {"prompt": "Build a clean manifold 3D printable housing in Blender and check zero-area faces.", "should_trigger": true},
+    {"prompt": "Convert our parametric 3D model to GLB and inspect mesh volume in Blender.", "should_trigger": true},
+    {"prompt": "Fix the responsive CSS grid on dashboard.html.", "should_trigger": false},
+    {"prompt": "Remove duplicate paths from a 24x24 SVG check icon.", "should_trigger": false},
+    {"prompt": "Explain what a quaternion is in 3D math in two sentences.", "should_trigger": false},
+    {"prompt": "Optimize this PostgreSQL query with a composite index.", "should_trigger": false},
+    {"prompt": "Write a bash one-liner to list all .png files.", "should_trigger": false}
+  ]
+}

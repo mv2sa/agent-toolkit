@@ -232,11 +232,17 @@ def test_in_container_error_classifier_never_echoes_provider_secret(tmp_path: Pa
 
 def test_runner_preserves_retries_and_validates_all_local_suites(tmp_path: Path):
     cfg = load_arms_config()
+    repo_root = BENCH_ROOT.parent
     for sname, scfg in cfg["suites"].items():
         if "local_path" in scfg:
             local_root = BENCH_ROOT / scfg["local_path"]
             for t in scfg["tasks"]:
                 assert (local_root / t / "task.toml").is_file(), f"Missing task.toml for {sname}/{t}"
+    for aname, acfg in cfg["arms"].items():
+        for af in acfg.get("agent_files") or []:
+            assert (repo_root / af).is_file(), f"Arm {aname} references missing agent_file {af}"
+        for sp in acfg.get("skill_paths") or []:
+            assert (repo_root / sp / "SKILL.md").is_file(), f"Arm {aname} references missing skill_path {sp}"
 
     cmd_remote = build_harbor_cmd(
         arm_name="path-a-context-mode",

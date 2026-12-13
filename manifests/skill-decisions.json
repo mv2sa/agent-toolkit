@@ -41,6 +41,24 @@
       "rationale": "Canonical callable skill packaging of prompts/master-execution-prompt.md (eliminates manual copy-paste). Achieved 5/5 (100%) non-nudged exact single-skill recall, 0/25 hard-neg FPR, +90 standing tokens, and lifted Sol control 0/2 -> 1/2 on 3-turn end-to-end delivery."
     },
     {
+      "id": "blender-modeling",
+      "status": "keep",
+      "scope": "profiles/blender",
+      "local_path": "skills/profiles/blender/blender-modeling",
+      "luna_result": "c1: 1/2 ($0.048) -> 2/2 ($0.030/pass); c2: 2/2 ($0.012)",
+      "sol_result": "c1: 1/2 ($0.781, 481s, 1 timeout) -> 2/2 ($0.341/pass, 292s; -56% cost, -39% faster); c2: 2/2 ($0.107)",
+      "rationale": "Deterministic headless bpy/bmesh verifier (verify_blend_mesh.py) + CPU Cycles samples=8 rule + isolated stdio Blender MCP server (proved 0 standing MCP token tax on build). Per-repo attach only (0 global tokens)."
+    },
+    {
+      "id": "clean-vector-svg",
+      "status": "keep",
+      "scope": "profiles/vector",
+      "local_path": "skills/profiles/vector/clean-vector-svg",
+      "luna_result": "c3: 2/2 ($0.010, 105s) -> 2/2 ($0.007, 62s; -30% cost, -41% faster); c4: 1/2 -> 2/2 ($0.010, 100s)",
+      "sol_result": "c3: 2/2 (120s -> 86s, -28% faster); c4: 2/2 ($0.246, 233s -> $0.201, 162s; -18% cost, -31% faster, 0 self-crossings)",
+      "rationale": "Distilled from 9 rounds of real brand-mark topology cleanup; audit_svg_topology.py catches all 9 real SVG pathologies (self-crossings, duplicate anchors, zero-length chords, unclosed fills, stray specks, duplicate shapes, out-of-viewBox, palette drift, forbidden elements) and eliminated sol-direct self-crossing authoring bugs."
+    },
+    {
       "id": "sciencejournal-safety",
       "status": "keep",
       "scope": "profiles/science",
@@ -137,6 +155,58 @@
       "sol_result": "2/2 ($0.075) -> 1/2 ($0.162/pass; +116% cost, failed to write review.json on 1/2)",
       "rationale": "Actively harmful: its 317-line prose peer-review template overrode the user's structured review.json deliverable in 3 of 4 trials across Luna and Sol.",
       "do_not_reintroduce_unless": "Completely rewritten as a compact schema-respecting checklist proven to lift flaw recall without ever overriding output format."
+    }
+  ],
+  "agents": [
+    {
+      "id": "architect",
+      "status": "keep",
+      "model": "openai/gpt-6.3-astra#high",
+      "steps": 10,
+      "rationale": "2-fail escalation only ($0 tax on routine tasks); 14% faster and fewer steps on Sol a1 MVCC, 6/6 on s1."
+    },
+    {
+      "id": "reviewer",
+      "status": "keep",
+      "model": "github-copilot/claude-sonnet-5.5#high",
+      "steps": 8,
+      "rationale": "Cross-family Sonnet beat same-family Sol reviewer by -33% time, -41% steps, -25% cost; 0/6 routine-edit FP; drove 8/8 multi-turn win."
+    },
+    {
+      "id": "security-reviewer",
+      "status": "keep",
+      "model": "github-copilot/claude-opus-5.5#medium",
+      "steps": 8,
+      "rationale": "Faster than Sol direct on a3 (212s vs 223s) and b3 (-18% time) for +$0.05; 0/6 routine-edit FP; drove 8/8 multi-turn win."
+    },
+    {
+      "id": "explorer",
+      "status": "keep",
+      "model": "github-copilot/gpt-6-luna#high",
+      "steps": 8,
+      "rationale": "Frontier-root heavy recon (>15 files / >100 KB logs); faster on a4 (42s vs 44s) with structured 3-part handoff."
+    },
+    {
+      "id": "artist",
+      "status": "keep",
+      "model": "github-copilot/gemini-4-neon#high",
+      "steps": 18,
+      "rationale": "Explicit-only quality-first visual specialist; proved 0 standing MCP token tax on build for isolated Blender MCP."
+    },
+    {
+      "id": "designer",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "model": "github-copilot/gemini-4-neon#high",
+      "sol_result": "a5 WCAG/ARIA/responsive dashboard: 2/2 ($0.213) -> 2/2 ($0.498, +134% cost, up to $0.694, 0 pass-rate lift)",
+      "rationale": "Redundant with Sol direct on objective HTML/CSS/WCAG/ARIA tasks; delegated writer middle-manager tax more than doubled cost with zero pass-rate lift.",
+      "do_not_reintroduce_unless": "Proven to beat Sol direct on real visual/layout benchmarks (or multimodal screenshot critique) with clear pass-rate or quality lift."
+    },
+    {
+      "id": "scientist",
+      "status": "deferred_open_issue",
+      "issue": "https://github.com/mv2sa/agent-toolkit/issues/2",
+      "rationale": "Scored 6/6 standalone on synthetic sci-1..sci-3, but sol-direct also solved sci-1 via exact integer scaling (SCALE=10**13). Deferred in Issue #2 pending real Lean 4 + Mathlib workstation benchmarks."
     }
   ]
 }

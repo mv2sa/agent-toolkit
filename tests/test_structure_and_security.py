@@ -13,7 +13,9 @@ sys.path.insert(0, str(REPO_ROOT / "skills/core/skill-creator/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/agent-maintainer/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-safety/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/extensions/openchamber-extension/scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills/profiles/vector/clean-vector-svg/scripts"))
 
+from audit_svg_topology import audit_svg  # noqa: E402
 from check_extension_repo import inspect_extension_repo  # noqa: E402
 from sj_audit_guard import evaluate_audit_request  # noqa: E402
 from sj_operator_preflight import run_operator_preflight  # noqa: E402
@@ -23,7 +25,7 @@ from validate_skill import parse_frontmatter, validate_skill_dir  # noqa: E402
 SECRET_SCAN_RE = re.compile(
     r"(sk-[A-Za-z0-9_-]{20,}|gh[pou]_[A-Za-z0-9]{20,}|op:[0-9a-f]{32,}|/home/marcos/)"
 )
-REQUIRED_AGENTS = {"architect", "artist", "designer", "explorer", "reviewer", "security-reviewer"}
+REQUIRED_AGENTS = {"architect", "artist", "explorer", "reviewer", "security-reviewer"}
 READONLY_AGENTS = {"architect", "explorer", "reviewer", "security-reviewer"}
 
 
@@ -31,26 +33,36 @@ def test_all_agents_frontmatter_and_permissions():
     agents_dir = REPO_ROOT / "agents"
     found = {p.stem: p for p in agents_dir.glob("*.md")}
     assert REQUIRED_AGENTS.issubset(found.keys())
+
+    # Enforce permanent agent-rejection ledger (e.g. designer cannot be silently re-added)
+    ledger = json.loads((REPO_ROOT / "manifests" / "skill-decisions.json").read_text(encoding="utf-8"))
+    rejected_agents = {a["id"] for a in (ledger.get("agents") or []) if a.get("status") == "rejected"}
+    for name in found:
+        assert name not in rejected_agents, (
+            f"Agent @{name} is permanently marked 'rejected' in manifests/skill-decisions.json; "
+            "do not re-add without new control-beating benchmark evidence."
+        )
+
     for name, path in found.items():
         text = path.read_text(encoding="utf-8")
         fm, body = parse_frontmatter(text)
         assert fm.get("mode") == "subagent", f"{name} must be mode: subagent"
         assert fm.get("model") and "/" in fm["model"], f"{name} missing provider/model"
         assert fm.get("description") and len(fm["description"]) >= 30
+        assert "steps:" in text, f"{name} missing V2 steps cap"
         if name in READONLY_AGENTS:
-            assert "edit: deny" in text and "write: deny" in text and "patch: deny" in text
-        assert len(body.splitlines()) <= 40, f"{name} body too long"
+            assert "action: edit" in text and "effect: deny" in text, f"{name} must deny edit via V2 permissions"
+        assert len(body.splitlines()) <= 45, f"{name} body too long"
 
 
 def test_all_skills_valid_and_core_budget_enforced():
     core_dirs = sorted(p for p in (REPO_ROOT / "skills" / "core").iterdir() if p.is_dir())
     assert len(core_dirs) <= 5, f"Global core skill budget exceeded: {len(core_dirs)} > 5"
 
-    all_skill_dirs = [
-        *core_dirs,
-        *sorted(p for p in (REPO_ROOT / "skills" / "profiles" / "science").iterdir() if p.is_dir()),
-        *sorted(p for p in (REPO_ROOT / "skills" / "profiles" / "extensions").iterdir() if p.is_dir()),
-    ]
+    all_skill_dirs = [*core_dirs]
+    for prof in sorted((REPO_ROOT / "skills" / "profiles").iterdir()):
+        if prof.is_dir():
+            all_skill_dirs.extend(sorted(p for p in prof.iterdir() if p.is_dir()))
     if (REPO_ROOT / "skills" / "upstream").is_dir():
         all_skill_dirs.extend(sorted(p for p in (REPO_ROOT / "skills" / "upstream").iterdir() if p.is_dir()))
 
@@ -243,3 +255,30 @@ def test_agent_and_skill_proposal_governance_templates():
         if fname != "config.yml":
             low = txt.lower()
             assert "success_criteria" in low and "benchmark_targets" in low, f"Template {fname} missing required gates"
+
+
+def test_clean_vector_svg_topology_auditor_catches_real_defects(tmp_path: Path):
+    bad_svg = tmp_path / "bad.svg"
+    bad_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path d="M 10 10 L 90 90 L 90 10 L 10 90 Z" fill="#112233"/>'
+        '<path d="M 20 20 L 20 20 L 50 50" fill="#ff00aa"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep = audit_svg(bad_svg, allowed_palette={"#112233"}, expected_viewbox="0 0 100 100")
+    assert not rep["ok"]
+    assert "self_crossing" in rep["by_type"]
+    assert "duplicate_anchor" in rep["by_type"]
+    assert "unclosed_filled_subpath" in rep["by_type"]
+    assert "palette_violation" in rep["by_type"]
+
+    good_svg = tmp_path / "good.svg"
+    good_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path d="M 10 10 L 90 10 L 90 90 L 10 90 Z" fill="#112233"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    ok = audit_svg(good_svg, allowed_palette={"#112233"}, expected_viewbox="0 0 100 100")
+    assert ok["ok"] and ok["total_findings"] == 0

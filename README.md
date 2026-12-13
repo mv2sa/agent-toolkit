@@ -1,6 +1,6 @@
 # mv2sa/agent-toolkit
 
-Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 6 specialist subagents, budget-capped core skills, per-repo domain profiles, immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite.
+Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents, 3 budget-capped core skills, 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (609 live evaluations).
 
 ## Quick Start
 
@@ -29,8 +29,8 @@ chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
 
 ## Architecture Highlights
 - **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly (zero `@fixer` middle-manager tax, validated across 133 baseline + 32 multi-turn Phase 4 trials).
-- **Bounded autonomous specialists (`agents/*.md`):** `@architect` (2-fail escalation only), `@reviewer` & `@security-reviewer` (bounded 1-pass blocking-only gates), `@explorer` (heavy recon on frontier root only), plus explicit-request-only `@designer` and `@artist` (designed to isolate heavy visual/Blender MCP tooling away from `build`'s prompt cache).
-- **Evidence-gated minimal skills (3 global core = `+299` tokens, 2 per-repo profiles):** Only skills that earn their keep survive (`skill-creator`, `agent-maintainer`, `execute-end-to-end` globally; `openchamber-extension`, `sciencejournal-safety` via per-repo `bin/toolkit attach`). Every rejected skill is permanently recorded in [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) and enforced in CI via `manifests/skill-decisions.json`.
+- **Bounded V2-native specialists (`agents/*.md`, pure V2 `permissions:` + `steps:` caps):** `@architect` (`gpt-6.3-astra#high`, 2-fail escalation only), cross-family `@reviewer` (`claude-sonnet-5.5#high`, 1-pass gate), `@security-reviewer` (`claude-opus-5.5#medium`, 1-pass trust-boundary gate), `@explorer` (`gpt-6-luna#high`, frontier-root heavy recon only), and explicit-only quality-first `@artist` (`gemini-4-neon#high`, hosting isolated `blender_*` MCP at **0 standing tokens on `build`**).
+- **Evidence-gated minimal skills (3 global core = `+299` tokens, 4 per-repo profiles = `0` global tokens):** `skill-creator`, `agent-maintainer`, `execute-end-to-end` globally; `openchamber-extension`, `sciencejournal-safety`, `blender-modeling`, and `clean-vector-svg` strictly via per-repo `bin/toolkit attach`. Every rejected skill and agent (`@designer` + 8 skills) is permanently recorded in [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) and CI-blocked via `manifests/skill-decisions.json`.
 - **Immutable releases & safe rollback:** Releases stage read-only (`chmod a-w`) under `~/.local/share/agent-toolkit/releases/<id>/`; switching Git branches never mutates your live OpenCode setup.
 - **Hardened benchmarks (`benchmarks/`):** Unprivileged container execution (`uid=65000`), container-local runtime isolation (`/tmp/opencode-runtime/`), root-locked allowlisted aggregate collector, hard refusal of personal OAuth creds on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`) and remote datasets, fail-closed `all_attempts_cost_per_pass` scoring, and randomized interleaved paired runs.
 

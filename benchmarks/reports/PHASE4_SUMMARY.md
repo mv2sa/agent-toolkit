@@ -1,9 +1,20 @@
-# Phase 4 Empirical Benchmark Summary (`v1.1.0`)
+# Phase 4 & Round 2 Empirical Benchmark Summary (`v1.2.0`)
 
 **Date:** 2026-12-13  
 **Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate)  
-**Total Live First-Party Evaluations:** **515** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, `execute-end-to-end` 3-turn delivery, non-nudged activation, and isolated 2×2 `gpt-6-luna#high` vs `gpt-6.2-sol#high` skill ablations  
+**Total Live First-Party Evaluations:** **609** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents + `@scientist` evaluation, and non-nudged activation checks  
 **Infra Errors:** **0** | **Forbidden Artifact Leaks (`*.db*`, `*.jsonl`, `*.stderr*`, `*auth*`):** **0**
+
+---
+
+## 0. Creative 3D/Vector (`c1`–`c4`) & Round 2 Final Cut (`v1.2.0`, 94 Live Evaluations)
+
+- **Zero standing MCP token tax on `build` (`creative-mcp-isolation/summary.json`):** Baseline `10,985` tokens -> unisolated `blender` MCP `11,315` (`+330`) -> **isolated (`blender_*: deny` global, `allow` on `@artist`) `10,982` (`0` standing tax on `build`)**.
+- **`blender-modeling` (`c1`, `c2` — KEEP per-repo profile):** Lifted `c1-blender-enclosure` `1/2 -> 2/2` on BOTH `luna` (`$0.030`/pass) and `sol` (`$0.341`/pass, **-56% cost**, **-39% faster** `292s` vs `481s`).
+- **`clean-vector-svg` (`c3`, `c4` — KEEP per-repo profile):** `audit_svg_topology.py` cut `c3` latency `-28%` on Sol and `-41%` (`-30%` cost) on Luna, cut `c4` latency `-31%` and cost `-18%` on Sol (`$0.201` vs `$0.246`), and eliminated `sol-direct` self-crossing SVG authoring bugs.
+- **Cross-family `@reviewer` (`claude-sonnet-5.5#high`, `steps: 8` — KEEP):** Beat same-family `openai/gpt-6.2-sol#high` by **-33% time (`207s` vs `309s`)**, **-41% steps (`16.0` vs `27.0`)**, and **-25% cost (`$0.592` vs `$0.793`)** ([report](round2-reviewer-crossfamily/report.md)).
+- **`@security-reviewer` (`steps: 8`, [report](round2-security-steps8/report.md)) & `@explorer` (`steps: 8`, [report](round2-explorer-structured/report.md)):** Both passed `2/2` faster than `sol-direct` (`212s` vs `223s`; `42s` vs `44s`).
+- **Final Cuts:** Permanently pruned & CI-blocked **`@designer`** (`+134%` Sol cost on `a5` with `0` pass-rate lift); deferred **`@scientist`** in [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) pending real Lean 4 + Mathlib workstation benchmarks (`6/6` standalone on `sci-1..3`, `0/2` routine coding FP on `s2`, while `sol-direct` also solved `sci-1` via exact integer scaling `SCALE=10**13`).
 
 ---
 

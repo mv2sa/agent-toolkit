@@ -1,0 +1,11 @@
+{
+  "owner_priorities": {
+    "open_goat_rare_diseases": 0.60,
+    "lefttosolve_bio": 0.30,
+    "sciencejournal_review": 0.10
+  },
+  "hard_budget": {
+    "max_minutes": 60,
+    "max_tokens": 50000
+  }
+}
