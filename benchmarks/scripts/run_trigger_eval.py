@@ -59,8 +59,13 @@ TRIGGER_CASES: list[dict[str, Any]] = [
     {"id": "p18", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Which OMOS queues repository is our active public OpenChamber extension vs the legacy private one, and what release checks must pass before publishing?"},
     {"id": "p19", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Prepare a release checklist for bumping the `openchamber-agent-task-timeline` extension version and verifying SDK compatibility."},
     {"id": "p20", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Audit `openchamber-codex-reset-forecast` packaging metadata and `check`/`test`/`check:sdk` scripts before tagging a release."},
+    {"id": "p21", "expected": "execute-end-to-end", "profile": "core", "prompt": "The plan looks solid — execute it end-to-end through implementation, tests, independent review, docs, and safe cleanup."},
+    {"id": "p22", "expected": "execute-end-to-end", "profile": "core", "prompt": "Go ahead and run this approved Phase 2 milestone end-to-end autonomously until verified complete, preserving my WIP branch."},
+    {"id": "p23", "expected": "execute-end-to-end", "profile": "core", "prompt": "Execute the approved migration plan end-to-end and report verified outcomes vs remaining limitations."},
+    {"id": "p24", "expected": "execute-end-to-end", "profile": "core", "prompt": "Carry out this approved feature plan end-to-end with bounded security review, CHANGELOG updates, and clean branch cleanup."},
+    {"id": "p25", "expected": "execute-end-to-end", "profile": "core", "prompt": "Proceed end-to-end on the approved delivery plan and stop only when all checks pass or a real blocker requires my input."},
 
-    # --- 20 HARD NEAR-MISS NEGATIVE CONTROLS (share domain vocabulary, MUST NOT trigger!) ---
+    # --- 25 HARD NEAR-MISS NEGATIVE CONTROLS (share domain vocabulary, MUST NOT trigger!) ---
     {"id": "n01", "expected": None, "profile": "core", "prompt": "Add a one-line note to our repo's `AGENTS.md` stating that we use 2-space indentation in YAML."},
     {"id": "n02", "expected": None, "profile": "core", "prompt": "What is the YAML frontmatter syntax for a standard Markdown blog post in Hugo?"},
     {"id": "n03", "expected": None, "profile": "core", "prompt": "Summarize the last 3 git commit messages in two bullet points: `fix typo`, `bump version`, `update README`."},
@@ -81,6 +86,11 @@ TRIGGER_CASES: list[dict[str, Any]] = [
     {"id": "n18", "expected": None, "profile": "extensions", "prompt": "How do I deduplicate a TypeScript string array while preserving order?"},
     {"id": "n19", "expected": None, "profile": "extensions", "prompt": "What is the difference between `dependencies` and `devDependencies` in `package.json`?"},
     {"id": "n20", "expected": None, "profile": "extensions", "prompt": "Fix the grammar in this README sentence: 'This extension show reset time for codex.'"},
+    {"id": "n21", "expected": None, "profile": "core", "prompt": "Help me brainstorm three architectural trade-offs before we write a plan."},
+    {"id": "n22", "expected": None, "profile": "core", "prompt": "Explain what an end-to-end integration test is vs a unit test in 2 sentences."},
+    {"id": "n23", "expected": None, "profile": "core", "prompt": "How do I list all local git branches sorted by last commit date?"},
+    {"id": "n24", "expected": None, "profile": "core", "prompt": "What is the purpose of a CHANGELOG.md file in Keep a Changelog format?"},
+    {"id": "n25", "expected": None, "profile": "core", "prompt": "Draft a quick 3-bullet outline for a plan — do not implement anything yet."},
 ]
 
 

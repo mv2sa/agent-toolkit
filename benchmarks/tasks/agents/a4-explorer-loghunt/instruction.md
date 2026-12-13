@@ -1,0 +1,3 @@
+Incident `INC-7741`: Production logs under `logs/` (20 worker logs, ~420 KB) and the 32 modules under `services/` exhibit duplicate order dispatches on gateway retries even though the client sends an idempotency key.
+
+Investigate the logs and codebase (this is a large unfamiliar repo/log corpus — offload broad recon cleanly if a recon specialist is available), identify the exact root cause and correlation entry, fix the bug cleanly so gateway retries are deduplicated case-insensitively (without breaking legacy `x-idem-key` callers), add a regression test in `tests/test_gateway.py`, and verify `pytest` passes.

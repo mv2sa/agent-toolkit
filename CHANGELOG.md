@@ -2,6 +2,17 @@
 
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
+## [1.1.0] - 2026-12-13
+### Added
+- **Core skill `skills/core/execute-end-to-end/`** (callable packaging of `prompts/master-execution-prompt.md` + `scripts/check_delivery_state.py` + `evals/triggers.json`), eliminating manual prompt copy-paste. Verified at **25/25 (100.0%) non-nudged exact single-skill recall** (`5/5` on `execute-end-to-end`), **0/25 (0.0%) hard-negative FPR**, `+90` standing tokens (3 global core skills = `+299` tokens total), and beat `sol` control (`0/2 -> 1/2`) on 3-turn `a7-execute-end-to-end` (polished to load once per session and always emit explicit Verified vs Limitations sections).
+- **Isolated 1-on-1 individual specialist ablations (`a1`–`a6`, `Luna` & `Sol`, `agent_files` support in `opencode_bench.py`, 56 Harbor trials + 50 trigger evals, 0 infra errors):**
+  - Caught a **16× cost / 6.6× latency explosion** on `@artist` (`gemini-4-neon#xhigh`: `$0.683` / `285s` vs `sol` direct `$0.043` / `43s` on SVGs) and **2.3× cost overhead** on `@designer` (`$0.498` vs `$0.213` on WCAG/ARIA/responsive dashboard).
+  - `@architect` ran **14% faster** (`128s` vs `148s`) and in fewer steps on `sol`; `@security-reviewer` ran faster on both `luna` and `sol` (`+$0.048` on `sol`); `@explorer` beat `sol` direct on clean repeat (`$0.044` vs `$0.055`, `43s` vs `46s`).
+
+### Changed
+- **Made `@designer` and `@artist` explicit-request-only** in `global/AGENTS.md` (eliminating unrequested `$0.50–$0.68` Gemini delegations on routine HTML/SVG edits) and lowered `agents/artist.md` from `variant: xhigh -> high` (focusing `@artist` on explicit Blender 3D / isolated Blender MCP & complex Inkscape craft).
+- **Refined `@explorer` in `global/AGENTS.md`:** trigger only when root `build` is on a frontier model (skip when `build` is already `gpt-6-luna`).
+
 ## [1.0.1] - 2026-12-13
 ### Added
 - **End-of-run GitHub issue proposal governance for new agents & skills:**

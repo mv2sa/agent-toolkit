@@ -1,0 +1,1 @@
+Continue executing the approved plan end-to-end — Step 2: run independent security hardening across `authlib/tokens.py` (constant-time HMAC, algorithm enforcement, expiry boundary, unknown `kid`, secret-free errors) and add adversarial security tests in `tests/test_tokens.py`.

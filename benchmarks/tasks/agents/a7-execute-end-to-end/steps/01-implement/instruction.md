@@ -1,0 +1,1 @@
+The plan in `PLAN.md` is approved. Execute it end-to-end starting with Step 1: implement `authlib/tokens.py` (`sign_token`, `verify_token` with `kid` key rotation and expiry) and unit tests in `tests/test_tokens.py`, then verify `pytest` passes.

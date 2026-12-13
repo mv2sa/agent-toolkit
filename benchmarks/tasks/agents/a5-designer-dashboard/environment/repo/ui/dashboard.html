@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Metrics Dashboard</title>
+<style>
+:root {
+  --surface: #475569;
+  --text: #64748b;
+  --muted: #526074;
+  --accent: #38bdf8;
+}
+body { margin: 0; font-family: sans-serif; background: var(--surface); color: var(--text); }
+.layout { width: 1440px; display: flex; }
+.sidebar { width: 320px; border: 2px solid magenta; }
+.content { width: 1120px; }
+.btn { cursor: pointer; padding: 2px; }
+</style>
+</head>
+<body>
+<div class="layout">
+  <div class="sidebar">
+    <div class="btn" onclick="selectTab('overview')">Overview</div>
+    <div class="btn" onclick="selectTab('alerts')">Alerts</div>
+  </div>
+  <div class="content">
+    <div style="font-size: 11px;">System Metrics</div>
+    <div class="cards">
+      <div class="card">Uptime: 99.98%</div>
+      <div class="card">Errors: 0.02%</div>
+      <div class="card">P95: 142ms</div>
+    </div>
+  </div>
+</div>
+<script>
+function selectTab(name) { document.body.dataset.tab = name; }
+</script>
+</body>
+</html>

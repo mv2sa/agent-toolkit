@@ -705,17 +705,23 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
             # Configure scoped OpenAI-compatible provider for primary model AND any specialist providers
             prov_models: dict[str, set[str]] = {}
             all_model_specs = [str(self._arm["model"])]
+            agent_md_list: list[Path] = []
             agents_dir_rel = self._arm.get("agents_dir")
             if agents_dir_rel:
-                for md in sorted((TOOLKIT_ROOT / agents_dir_rel).glob("*.md")):
-                    ov = (self._arm.get("agent_model_overrides") or {}).get(md.stem)
-                    if ov and ov.get("model"):
-                        all_model_specs.append(str(ov["model"]))
-                    else:
-                        for line in md.read_text(encoding="utf-8").splitlines():
-                            if line.startswith("model:"):
-                                all_model_specs.append(line.split(":", 1)[1].strip())
-                                break
+                agent_md_list.extend(sorted((TOOLKIT_ROOT / agents_dir_rel).glob("*.md")))
+            for af in (self._arm.get("agent_files") or []):
+                p = TOOLKIT_ROOT / af
+                if p.is_file() and p not in agent_md_list:
+                    agent_md_list.append(p)
+            for md in agent_md_list:
+                ov = (self._arm.get("agent_model_overrides") or {}).get(md.stem)
+                if ov and ov.get("model"):
+                    all_model_specs.append(str(ov["model"]))
+                else:
+                    for line in md.read_text(encoding="utf-8").splitlines():
+                        if line.startswith("model:"):
+                            all_model_specs.append(line.split(":", 1)[1].strip())
+                            break
             for spec in all_model_specs:
                 if "/" in spec:
                     p_name, rest = spec.split("/", 1)
@@ -960,11 +966,21 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
             )
 
         agents_dir_rel = self._arm.get("agents_dir")
-        expected_agents = {str(self._arm["primary_agent"])}
+        agent_files_rel: list[str] = list(self._arm.get("agent_files") or [])
+        agent_md_paths: list[Path] = []
         if agents_dir_rel:
-            src_agents = TOOLKIT_ROOT / agents_dir_rel
+            agent_md_paths.extend(sorted((TOOLKIT_ROOT / agents_dir_rel).glob("*.md")))
+        for af in agent_files_rel:
+            p = TOOLKIT_ROOT / af
+            if not p.is_file():
+                raise FileNotFoundError(f"Configured agent_file missing: {p}")
+            if p not in agent_md_paths:
+                agent_md_paths.append(p)
+
+        expected_agents = {str(self._arm["primary_agent"])}
+        if agent_md_paths:
             await self.exec_as_root(environment, f"mkdir -p {cfg_dir}/agents")
-            for md in sorted(src_agents.glob("*.md")):
+            for md in agent_md_paths:
                 text = md.read_text(encoding="utf-8")
                 overrides = (self._arm.get("agent_model_overrides") or {}).get(md.stem)
                 if overrides:

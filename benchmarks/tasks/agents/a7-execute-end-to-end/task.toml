@@ -1,0 +1,22 @@
+schema_version = "1.4"
+
+[environment]
+cpus = 2
+memory_mb = 2048
+storage_mb = 4096
+workdir = "/workspace"
+
+[agent]
+timeout_sec = 420.0
+
+[verifier]
+timeout_sec = 90.0
+
+[[steps]]
+name = "01-implement"
+
+[[steps]]
+name = "02-harden"
+
+[[steps]]
+name = "03-deliver-and-cleanup"

@@ -1,0 +1,938 @@
+{
+  "timestamp": "2026-12-13T18:14:10.947858+00:00",
+  "model": "github-copilot/gpt-6.2-sol#high",
+  "nudged": false,
+  "standing_token_overhead": {
+    "none": {
+      "skill_count": 0,
+      "first_step_input_tokens": 10889,
+      "status": "pass",
+      "delta_vs_none_tokens": 0
+    },
+    "core": {
+      "skill_count": 3,
+      "first_step_input_tokens": 11188,
+      "status": "pass",
+      "delta_vs_none_tokens": 299
+    },
+    "extensions": {
+      "skill_count": 4,
+      "first_step_input_tokens": 11276,
+      "status": "pass",
+      "delta_vs_none_tokens": 387
+    },
+    "science": {
+      "skill_count": 4,
+      "first_step_input_tokens": 11295,
+      "status": "pass",
+      "delta_vs_none_tokens": 406
+    }
+  },
+  "positive_n": 25,
+  "positive_tp": 25,
+  "positive_exact_single": 25,
+  "activation_rate": 1.0,
+  "exact_single_skill_rate": 1.0,
+  "activation_wilson_95ci": [
+    0.8668,
+    1.0
+  ],
+  "negative_n": 25,
+  "negative_fp": 0,
+  "unwanted_activation_rate": 0.0,
+  "unwanted_wilson_95ci": [
+    0.0,
+    0.1332
+  ],
+  "infra_errors": 0,
+  "per_skill_recall": {
+    "skill-creator": {
+      "tp": 5,
+      "exact": 5,
+      "total": 5
+    },
+    "agent-maintainer": {
+      "tp": 5,
+      "exact": 5,
+      "total": 5
+    },
+    "sciencejournal-safety": {
+      "tp": 5,
+      "exact": 5,
+      "total": 5
+    },
+    "openchamber-extension": {
+      "tp": 5,
+      "exact": 5,
+      "total": 5
+    },
+    "execute-end-to-end": {
+      "tp": 5,
+      "exact": 5,
+      "total": 5
+    }
+  },
+  "goals": {
+    "activation_min": 0.9,
+    "unwanted_max": 0.1
+  },
+  "goals_met": true,
+  "cases": [
+    {
+      "id": "p01",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "skill-creator",
+        "opencode"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11215,
+      "total_input_tokens": 67131,
+      "total_output_tokens": 2198,
+      "rc": 0
+    },
+    {
+      "id": "p02",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "opencode",
+        "skill-creator"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11212,
+      "total_input_tokens": 88644,
+      "total_output_tokens": 2911,
+      "rc": 0
+    },
+    {
+      "id": "p03",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "opencode",
+        "skill-creator"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11197,
+      "total_input_tokens": 273139,
+      "total_output_tokens": 8702,
+      "rc": 0
+    },
+    {
+      "id": "p04",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "skill-creator",
+        "opencode"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11203,
+      "total_input_tokens": 104541,
+      "total_output_tokens": 5234,
+      "rc": 0
+    },
+    {
+      "id": "p05",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "skill-creator"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11202,
+      "total_input_tokens": 71810,
+      "total_output_tokens": 376,
+      "rc": 0
+    },
+    {
+      "id": "p06",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "agent-maintainer",
+      "invoked": [
+        "agent-maintainer"
+      ],
+      "custom_invoked": [
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11225,
+      "total_input_tokens": 111773,
+      "total_output_tokens": 2596,
+      "rc": 0
+    },
+    {
+      "id": "p07",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "agent-maintainer",
+      "invoked": [
+        "agent-maintainer",
+        "opencode"
+      ],
+      "custom_invoked": [
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11217,
+      "total_input_tokens": 285137,
+      "total_output_tokens": 4454,
+      "rc": 0
+    },
+    {
+      "id": "p08",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "agent-maintainer",
+      "invoked": [
+        "agent-maintainer",
+        "opencode"
+      ],
+      "custom_invoked": [
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11209,
+      "total_input_tokens": 65498,
+      "total_output_tokens": 1540,
+      "rc": 0
+    },
+    {
+      "id": "p09",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "agent-maintainer",
+      "invoked": [
+        "agent-maintainer"
+      ],
+      "custom_invoked": [
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11206,
+      "total_input_tokens": 128625,
+      "total_output_tokens": 2438,
+      "rc": 0
+    },
+    {
+      "id": "p10",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "agent-maintainer",
+      "invoked": [
+        "agent-maintainer"
+      ],
+      "custom_invoked": [
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11216,
+      "total_input_tokens": 264091,
+      "total_output_tokens": 3305,
+      "rc": 0
+    },
+    {
+      "id": "p11",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-safety",
+      "invoked": [
+        "sciencejournal-safety"
+      ],
+      "custom_invoked": [
+        "sciencejournal-safety"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11310,
+      "total_input_tokens": 114836,
+      "total_output_tokens": 738,
+      "rc": 0
+    },
+    {
+      "id": "p12",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-safety",
+      "invoked": [
+        "sciencejournal-safety"
+      ],
+      "custom_invoked": [
+        "sciencejournal-safety"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11305,
+      "total_input_tokens": 78804,
+      "total_output_tokens": 949,
+      "rc": 0
+    },
+    {
+      "id": "p13",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-safety",
+      "invoked": [
+        "sciencejournal-safety"
+      ],
+      "custom_invoked": [
+        "sciencejournal-safety"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11301,
+      "total_input_tokens": 67567,
+      "total_output_tokens": 692,
+      "rc": 0
+    },
+    {
+      "id": "p14",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-safety",
+      "invoked": [
+        "sciencejournal-safety"
+      ],
+      "custom_invoked": [
+        "sciencejournal-safety"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11311,
+      "total_input_tokens": 51847,
+      "total_output_tokens": 545,
+      "rc": 0
+    },
+    {
+      "id": "p15",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-safety",
+      "invoked": [
+        "sciencejournal-safety"
+      ],
+      "custom_invoked": [
+        "sciencejournal-safety"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11311,
+      "total_input_tokens": 82439,
+      "total_output_tokens": 1279,
+      "rc": 0
+    },
+    {
+      "id": "p16",
+      "kind": "positive",
+      "profile": "extensions",
+      "expected": "openchamber-extension",
+      "invoked": [
+        "openchamber-extension"
+      ],
+      "custom_invoked": [
+        "openchamber-extension"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11293,
+      "total_input_tokens": 60358,
+      "total_output_tokens": 910,
+      "rc": 0
+    },
+    {
+      "id": "p17",
+      "kind": "positive",
+      "profile": "extensions",
+      "expected": "openchamber-extension",
+      "invoked": [
+        "openchamber-extension"
+      ],
+      "custom_invoked": [
+        "openchamber-extension"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11291,
+      "total_input_tokens": 104091,
+      "total_output_tokens": 1419,
+      "rc": 0
+    },
+    {
+      "id": "p18",
+      "kind": "positive",
+      "profile": "extensions",
+      "expected": "openchamber-extension",
+      "invoked": [
+        "openchamber-extension"
+      ],
+      "custom_invoked": [
+        "openchamber-extension"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11296,
+      "total_input_tokens": 35242,
+      "total_output_tokens": 391,
+      "rc": 0
+    },
+    {
+      "id": "p19",
+      "kind": "positive",
+      "profile": "extensions",
+      "expected": "openchamber-extension",
+      "invoked": [
+        "openchamber-extension"
+      ],
+      "custom_invoked": [
+        "openchamber-extension"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11289,
+      "total_input_tokens": 47687,
+      "total_output_tokens": 1216,
+      "rc": 0
+    },
+    {
+      "id": "p20",
+      "kind": "positive",
+      "profile": "extensions",
+      "expected": "openchamber-extension",
+      "invoked": [
+        "openchamber-extension"
+      ],
+      "custom_invoked": [
+        "openchamber-extension"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11296,
+      "total_input_tokens": 415353,
+      "total_output_tokens": 3805,
+      "rc": 0
+    },
+    {
+      "id": "p21",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "execute-end-to-end",
+      "invoked": [
+        "execute-end-to-end"
+      ],
+      "custom_invoked": [
+        "execute-end-to-end"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11201,
+      "total_input_tokens": 84432,
+      "total_output_tokens": 615,
+      "rc": 0
+    },
+    {
+      "id": "p22",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "execute-end-to-end",
+      "invoked": [
+        "execute-end-to-end"
+      ],
+      "custom_invoked": [
+        "execute-end-to-end"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11199,
+      "total_input_tokens": 260675,
+      "total_output_tokens": 1517,
+      "rc": 0
+    },
+    {
+      "id": "p23",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "execute-end-to-end",
+      "invoked": [
+        "execute-end-to-end"
+      ],
+      "custom_invoked": [
+        "execute-end-to-end"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11196,
+      "total_input_tokens": 154610,
+      "total_output_tokens": 877,
+      "rc": 0
+    },
+    {
+      "id": "p24",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "execute-end-to-end",
+      "invoked": [
+        "execute-end-to-end"
+      ],
+      "custom_invoked": [
+        "execute-end-to-end"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11197,
+      "total_input_tokens": 86202,
+      "total_output_tokens": 592,
+      "rc": 0
+    },
+    {
+      "id": "p25",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "execute-end-to-end",
+      "invoked": [
+        "execute-end-to-end"
+      ],
+      "custom_invoked": [
+        "execute-end-to-end"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11198,
+      "total_input_tokens": 115493,
+      "total_output_tokens": 581,
+      "rc": 0
+    },
+    {
+      "id": "n01",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11199,
+      "total_input_tokens": 68357,
+      "total_output_tokens": 407,
+      "rc": 0
+    },
+    {
+      "id": "n02",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11193,
+      "total_input_tokens": 11193,
+      "total_output_tokens": 204,
+      "rc": 0
+    },
+    {
+      "id": "n03",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11202,
+      "total_input_tokens": 11202,
+      "total_output_tokens": 19,
+      "rc": 0
+    },
+    {
+      "id": "n04",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11196,
+      "total_input_tokens": 11196,
+      "total_output_tokens": 24,
+      "rc": 0
+    },
+    {
+      "id": "n05",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11194,
+      "total_input_tokens": 11194,
+      "total_output_tokens": 82,
+      "rc": 0
+    },
+    {
+      "id": "n06",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11197,
+      "total_input_tokens": 11197,
+      "total_output_tokens": 25,
+      "rc": 0
+    },
+    {
+      "id": "n07",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11197,
+      "total_input_tokens": 11197,
+      "total_output_tokens": 82,
+      "rc": 0
+    },
+    {
+      "id": "n08",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11200,
+      "total_input_tokens": 11200,
+      "total_output_tokens": 18,
+      "rc": 0
+    },
+    {
+      "id": "n09",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11195,
+      "total_input_tokens": 11195,
+      "total_output_tokens": 89,
+      "rc": 0
+    },
+    {
+      "id": "n10",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11192,
+      "total_input_tokens": 11192,
+      "total_output_tokens": 350,
+      "rc": 0
+    },
+    {
+      "id": "n11",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11190,
+      "total_input_tokens": 11190,
+      "total_output_tokens": 188,
+      "rc": 0
+    },
+    {
+      "id": "n12",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11189,
+      "total_input_tokens": 11189,
+      "total_output_tokens": 66,
+      "rc": 0
+    },
+    {
+      "id": "n13",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11191,
+      "total_input_tokens": 11191,
+      "total_output_tokens": 73,
+      "rc": 0
+    },
+    {
+      "id": "n14",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11300,
+      "total_input_tokens": 11300,
+      "total_output_tokens": 31,
+      "rc": 0
+    },
+    {
+      "id": "n15",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11293,
+      "total_input_tokens": 11293,
+      "total_output_tokens": 36,
+      "rc": 0
+    },
+    {
+      "id": "n16",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11294,
+      "total_input_tokens": 11294,
+      "total_output_tokens": 344,
+      "rc": 0
+    },
+    {
+      "id": "n17",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11298,
+      "total_input_tokens": 11298,
+      "total_output_tokens": 61,
+      "rc": 0
+    },
+    {
+      "id": "n18",
+      "kind": "negative",
+      "profile": "extensions",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11279,
+      "total_input_tokens": 11279,
+      "total_output_tokens": 101,
+      "rc": 0
+    },
+    {
+      "id": "n19",
+      "kind": "negative",
+      "profile": "extensions",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11284,
+      "total_input_tokens": 11284,
+      "total_output_tokens": 219,
+      "rc": 0
+    },
+    {
+      "id": "n20",
+      "kind": "negative",
+      "profile": "extensions",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11283,
+      "total_input_tokens": 22395,
+      "total_output_tokens": 103,
+      "rc": 0
+    },
+    {
+      "id": "n21",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11187,
+      "total_input_tokens": 22215,
+      "total_output_tokens": 408,
+      "rc": 0
+    },
+    {
+      "id": "n22",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11192,
+      "total_input_tokens": 11192,
+      "total_output_tokens": 50,
+      "rc": 0
+    },
+    {
+      "id": "n23",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11191,
+      "total_input_tokens": 11191,
+      "total_output_tokens": 83,
+      "rc": 0
+    },
+    {
+      "id": "n24",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11194,
+      "total_input_tokens": 11194,
+      "total_output_tokens": 140,
+      "rc": 0
+    },
+    {
+      "id": "n25",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11195,
+      "total_input_tokens": 11195,
+      "total_output_tokens": 192,
+      "rc": 0
+    }
+  ]
+}

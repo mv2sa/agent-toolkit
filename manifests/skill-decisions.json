@@ -32,6 +32,15 @@
       "rationale": "Models omit trigger exclusion boundaries, deterministic scripts/ helpers, and starter evals/triggers.json without it. Delivers 26x Luna-vs-Sol price arbitrage (Luna+skill $0.008 / 74s vs Sol+skill $0.209 / 182s) and beats Sol alone (0/2)."
     },
     {
+      "id": "execute-end-to-end",
+      "status": "keep",
+      "scope": "core",
+      "local_path": "skills/core/execute-end-to-end",
+      "luna_result": "2/2 ($0.093) -> 2/2 ($0.125, loaded 1x; 4x cheaper than Sol)",
+      "sol_result": "0/2 ($0.793) -> 1/2 ($0.973; polished to load once per session & always write Limitations section)",
+      "rationale": "Canonical callable skill packaging of prompts/master-execution-prompt.md (eliminates manual copy-paste). Achieved 5/5 (100%) non-nudged exact single-skill recall, 0/25 hard-neg FPR, +90 standing tokens, and lifted Sol control 0/2 -> 1/2 on 3-turn end-to-end delivery."
+    },
+    {
       "id": "sciencejournal-safety",
       "status": "keep",
       "scope": "profiles/science",

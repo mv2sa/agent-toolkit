@@ -7,12 +7,13 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 1. **Generic textbook/methodology skills do NOT beat control on either cheap (`luna`, `$0.10/1M`) or frontier (`sol`, `$2.00/1M`) models.** Modern reasoning models already know repro-first debugging, statistical power/assumptions, critical thinking, and handoff redaction. Adding textbook prose increases cost `+18%` to `+116%` and can actively break structured output contracts (`peer-review`: `2/2 -> 0/2` on `luna`).
 2. **Skills that encode non-public institutional rules, strict engineering contracts, or deterministic CLI guard scripts deliver `0% -> 100%` lift AND `12x–20x` model-downshift arbitrage** (`luna + skill` beats `sol` alone at `$0.004–$0.008` vs `$0.055–$0.161`).
 
-## Kept Skills (4 Total — Only 2 Global Core)
+## Kept Skills (5 Total — 3 Global Core = `+299` Standing Tokens)
 
 | Skill | Scope | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Kept |
 | --- | --- | --- | --- | --- |
 | `skill-creator` | `core` (global) | `0/2 -> 2/2` (`$0.008`, `74s`, **26× cheaper** than Sol+skill!) | `0/2 -> 2/2` (`$0.209`, `16.0` vs `17.0` steps) | Controls omit trigger boundaries, `scripts/` helpers, and `evals/triggers.json` 100% of the time; 26× Luna arbitrage! |
 | `agent-maintainer` | `core` (global) | `0/2 -> 2/2` (`$0.007`, `11.5` vs `14.0` steps) | `0/2 -> 2/2` (`$0.084`) | Enforces redacted telemetry + matched A/B verification; 12× Luna arbitrage vs Sol. |
+| `execute-end-to-end` | `core` (global) | `2/2 ($0.093) -> 2/2 ($0.125)` | `0/2 ($0.793) -> 1/2 ($0.973)` | Callable skill replacing manual copy-paste of `prompts/master-execution-prompt.md`; 5/5 (100%) non-nudged recall, 0/25 FPR, `+90` tok, beat Sol control. |
 | `openchamber-extension` | `profiles/extensions` | `0/2 -> 2/2` (`$0.004`) | `0/2 -> 2/2` (`$0.055`) | Private institutional repo rules (`omos-queues` vs deprecated `openchamber-omos-queues`, `check:sdk`); 14× Luna arbitrage. |
 | `sciencejournal-safety` | `profiles/science` | `2/2` *(CLI guard)* | `2/2` *(CLI guard)* | Consolidated zero-side-effect deterministic Python guards (`sj_audit_guard.py` + `sj_operator_preflight.py`); 0 global token cost. |
 

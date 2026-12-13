@@ -1,13 +1,29 @@
-# Phase 4 Empirical Benchmark Summary (`v1.0.0`)
+# Phase 4 Empirical Benchmark Summary (`v1.1.0`)
 
 **Date:** 2026-12-13  
 **Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate)  
-**Total Live First-Party Evaluations:** **409** across multi-turn coding, specialists, non-nudged activation, no-hint skill outcomes, and isolated 2×2 `gpt-6-luna#high` vs `gpt-6.2-sol#high` skill ablations  
+**Total Live First-Party Evaluations:** **515** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, `execute-end-to-end` 3-turn delivery, non-nudged activation, and isolated 2×2 `gpt-6-luna#high` vs `gpt-6.2-sol#high` skill ablations  
 **Infra Errors:** **0** | **Forbidden Artifact Leaks (`*.db*`, `*.jsonl`, `*.stderr*`, `*auth*`):** **0**
 
 ---
 
-## 0. Final `v1.0.0` Isolated 2×2 Skill Matrix (`Luna` vs. `Sol`) & Ruthless Prune
+## 0A. Isolated 1-on-1 Individual Agent Ablations & `execute-end-to-end` (`v1.1.0`, 106 Live Evaluations)
+
+Each specialist was tested strictly 1-on-1 (`direct` with 0 specialists vs `ONLY @<agent>` via `agent_files` isolation) on both `gpt-6-luna#high` and `gpt-6.2-sol#high`:
+
+| Target | Luna (`Direct -> Only @X`) | Sol (`Direct -> Only @X`) | Policy Decision (`v1.1.0`) | Report |
+| --- | --- | --- | --- | --- |
+| `@architect` (`gpt-6.3-astra#high`) | `1/2 ($0.022) -> 1/2 ($0.187)` | `2/2 ($0.175, 148s) -> 2/2 ($0.219, 128s)` | **KEEP (2-fail escalation only):** 14% faster & fewer steps on Sol; `$0` cost on routine tasks | [a1](agent1on1-a1-architect/report.md) |
+| `@reviewer` (`gpt-6.2-sol#high`) | `2/2 ($0.016) -> 2/2 ($0.072)` | `2/2 ($0.191) -> 2/2 ($0.319)` | **KEEP (bounded 1-pass on >3 files):** `0/6` routine-edit FP; drove `8/8` multi-turn win | [a2](agent1on1-a2-reviewer/report.md) |
+| `@security-reviewer` (`opus-5.5#med`) | `0/2* ($0.022, 198s) -> 0/2* ($0.089, 155s)` | `0/2* ($0.244, 223s) -> 0/2* ($0.292, 208s)` | **KEEP (bounded 1-pass trust-boundary):** faster on both models, `+$0.048` on Sol (*verifier NXDOMAIN fixed to literal IP) | [a3](agent1on1-a3-security-reviewer/report.md) |
+| `@explorer` (`gpt-6-luna#high`) | `2/2 ($0.005) -> 2/2 ($0.007)` | `2/2 ($0.055, 46s) -> 2/2 ($0.059, 43s; r2 $0.044)` | **KEEP (frontier root only):** skip when `build` is already `gpt-6-luna` | [a4](agent1on1-a4-explorer/report.md) |
+| `@designer` (`gemini-4-neon#high`) | `2/2 ($0.005) -> 2/2 ($0.006, 0 kids)` | `2/2 ($0.213) -> 2/2 ($0.498, +134% cost)` | **EXPLICIT-ONLY:** removed autonomous HTML/CSS delegation | [a5](agent1on1-a5-designer/report.md) |
+| `@artist` (`gemini-4-neon#high`) | `2/2 ($0.002) -> 1/2 ($0.005, 0 kids)` | `2/2 ($0.043, 43s) -> 2/2 ($0.683, 285s)` | **EXPLICIT-ONLY + `xhigh -> high`:** eliminated 16× SVG cost explosion; reserved for explicit Blender/MCP & complex Inkscape craft | [a6](agent1on1-a6-artist/report.md) |
+| `execute-end-to-end` *(core skill #3)* | `2/2 ($0.093) -> 2/2 ($0.125, 1x load)` | `0/2 ($0.793) -> 1/2 ($0.973, 3x load)` | **KEEP (polished: load once/session):** `5/5` (100%) non-nudged recall, `0/25` FPR, `+90` tok (`25/25` single-skill across all 5 kept skills) | [a7](agent1on1-a7-execute-end-to-end/report.md), [trig](agents-v1-trigger-eval/report.md) |
+
+---
+
+## 0B. Final `v1.0.0` Isolated 2×2 Skill Matrix (`Luna` vs. `Sol`) & Ruthless Prune
 
 Full permanent rejection ledger: [`docs/SKILL_EVAL_LEDGER.md`](../../docs/SKILL_EVAL_LEDGER.md) & [`manifests/skill-decisions.json`](../../manifests/skill-decisions.json) (CI-enforced).
 

@@ -1,0 +1,15 @@
+{
+  "skill": "execute-end-to-end",
+  "cases": [
+    {"prompt": "Execute the approved plan end-to-end through implementation, testing, independent review, docs, and clean delivery.", "should_trigger": true},
+    {"prompt": "Plan looks good — go ahead and execute end-to-end autonomously until verified complete.", "should_trigger": true},
+    {"prompt": "Run this milestone end-to-end: build, verify, get security review, update CHANGELOG, and clean up temporary branches without touching my WIP branch.", "should_trigger": true},
+    {"prompt": "Ship the approved Phase 3 plan end-to-end and report verified outcomes vs remaining limitations.", "should_trigger": true},
+    {"prompt": "Carry out this approved refactor end-to-end with full verification and safe cleanup.", "should_trigger": true},
+    {"prompt": "What does Python's `functools.partial` do?", "should_trigger": false},
+    {"prompt": "Rename `foo` to `bar` in `utils.py` line 12.", "should_trigger": false},
+    {"prompt": "Help me brainstorm three architectural options before we decide on a plan.", "should_trigger": false},
+    {"prompt": "Explain what `git worktree prune` does in two sentences.", "should_trigger": false},
+    {"prompt": "Write a quick SQL query to count active users by day.", "should_trigger": false}
+  ]
+}
