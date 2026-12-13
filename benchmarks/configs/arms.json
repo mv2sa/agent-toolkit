@@ -19,7 +19,7 @@
     },
     "specialists": {
       "local_path": "tasks/specialists",
-      "resume_trajectory": true,
+      "resume_trajectory": false,
       "tasks": [
         "s1-architect-escalation",
         "s2-clean-diff-fp",
@@ -28,13 +28,11 @@
     },
     "skills-eval": {
       "local_path": "tasks/skills",
-      "resume_trajectory": true,
+      "resume_trajectory": false,
       "tasks": [
-        "k1-token-economy-stress",
-        "k2-diagnosing-bugs-race",
-        "k3-sciencejournal-audit-fixture",
-        "k4-sciencejournal-operator-denial",
-        "k5-openchamber-extension-check"
+        "k1-diagnosing-bugs-race",
+        "k2-sciencejournal-safety",
+        "k3-openchamber-extension-check"
       ]
     },
     "lite": {

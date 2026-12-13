@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,21 +14,34 @@ if str(BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(BENCH_ROOT))
 
 from adapters.opencode_bench import (  # noqa: E402
+    _IN_CONTAINER_ERROR_CLASSIFIER,
     HardenedOpenCodeBenchAgent,
     estimate_cost_usd_strict,
+    load_arms_config,
     load_pricing_config,
 )
 from scripts.analyze import analyze_trials, wilson_ci  # noqa: E402
+from scripts.run_bench import build_harbor_cmd  # noqa: E402
 
 
-def test_third_party_plugins_forbid_host_export_auth(tmp_path: Path):
+def test_third_party_plugins_and_opt_in_host_credentials_barriers(tmp_path: Path):
+    # Default auth_mode is scoped_env; host_export requires explicit allow_host_credentials=True
+    with pytest.raises(RuntimeError, match="allow_host_credentials"):
+        HardenedOpenCodeBenchAgent(logs_dir=tmp_path, arm="stock-sol", auth_mode="host_export")
+
+    # Even with allow_host_credentials=True, host_export is forbidden on 3P plugins and untrusted remote datasets
     for arm in ("path-a-context-mode", "path-a-dcp"):
         with pytest.raises(RuntimeError, match="third_party_plugins"):
             HardenedOpenCodeBenchAgent(
-                logs_dir=tmp_path,
-                arm=arm,
-                auth_mode="host_export",
+                logs_dir=tmp_path, arm=arm, auth_mode="host_export", allow_host_credentials=True
             )
+    with pytest.raises(RuntimeError, match="untrusted remote datasets"):
+        HardenedOpenCodeBenchAgent(
+            logs_dir=tmp_path, arm="stock-sol", auth_mode="host_export", allow_host_credentials=True, untrusted_dataset=True
+        )
+    # Scoped plugin arms without scoped_base_url fail fast
+    with pytest.raises(ValueError, match="scoped_base_url"):
+        HardenedOpenCodeBenchAgent(logs_dir=tmp_path, arm="path-a-context-mode", auth_mode="scoped_env")
 
 
 def test_pricing_is_fail_closed():
@@ -156,3 +170,116 @@ def test_analyzer_fail_closed_and_all_attempts_cost_per_pass(tmp_path: Path):
 
     lo, hi = wilson_ci(18, 20)
     assert 0.65 < lo < 0.90 < hi <= 1.0
+
+    # Empty run & all-infra arm must fail integrity_ok
+    empty_rep = analyze_trials([tmp_path / "does-not-exist"])
+    assert empty_rep["integrity_ok"] is False
+
+    only_infra = tmp_path / "only-infra"
+    (only_infra / "t_inf" / "agent").mkdir(parents=True)
+    (only_infra / "t_inf" / "result.json").write_text(
+        json.dumps(
+            {
+                "trial_name": "t_inf",
+                "task_name": "demo",
+                "agent_info": {"name": "toolkit-stock-sol"},
+                "agent_execution": {"started_at": "2026-12-13T00:00:00Z"},
+                "exception_info": {"exception_type": "ApiRateLimitError"},
+            }
+        )
+    )
+    inf_rep = analyze_trials([only_infra])
+    assert inf_rep["integrity_ok"] is False
+    assert any("Missing telemetry" in e for e in inf_rep["integrity_errors"])
+    assert any("0 scored trials" in e for e in inf_rep["integrity_errors"])
+
+
+def test_in_container_error_classifier_never_echoes_provider_secret(tmp_path: Path):
+    sentinel = "PROVIDER_SECRET_CANARY_XYZZY_7741"
+    script = tmp_path / "classify.py"
+    script.write_text(_IN_CONTAINER_ERROR_CLASSIFIER, encoding="utf-8")
+    jsonl = tmp_path / "turn.jsonl"
+    jsonl.write_text(
+        json.dumps({"type": "step_start", "sessionID": "ses_abc123"}) + "\n"
+        + json.dumps({"type": "error", "error": {"message": f"401 Unauthorized: invalid_api_key ({sentinel})"}}) + "\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run([sys.executable, str(script), str(jsonl)], capture_output=True, text=True, check=True)
+    assert sentinel not in proc.stdout
+    assert sentinel not in proc.stderr
+    parsed = json.loads(proc.stdout)
+    assert parsed == {"sid": "ses_abc123", "events": 2, "error_class": "AgentAuthenticationError"}
+
+
+def test_runner_preserves_retries_and_validates_all_local_suites(tmp_path: Path):
+    cfg = load_arms_config()
+    for sname, scfg in cfg["suites"].items():
+        if "local_path" in scfg:
+            local_root = BENCH_ROOT / scfg["local_path"]
+            for t in scfg["tasks"]:
+                assert (local_root / t / "task.toml").is_file(), f"Missing task.toml for {sname}/{t}"
+
+    cmd_remote = build_harbor_cmd(
+        arm_name="path-a-context-mode",
+        suite_cfg=cfg["suites"]["lite"],
+        task_name="demo-task",
+        jobs_dir=tmp_path,
+        job_name="r1-demo-try1",
+        timeout_multiplier=1.0,
+        auth_mode="scoped_env",
+        allow_host_credentials=False,
+        scoped_base_url="https://scoped.example.invalid/v1",
+        dry_run=True,
+    )
+    assert "--max-retries" in cmd_remote and cmd_remote[cmd_remote.index("--max-retries") + 1] == "0"
+    assert "untrusted_dataset=true" in cmd_remote
+    assert "scoped_base_url=https://scoped.example.invalid/v1" in cmd_remote
+
+
+def test_analyzer_schedule_reconciliation_and_stale_turn_detection(tmp_path: Path):
+    job = tmp_path / "sched-job"
+    job.mkdir()
+    (job / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schedule": [
+                    {"repeat": 1, "task": "demo", "arm": "stock-sol"},
+                    {"repeat": 2, "task": "demo", "arm": "stock-sol"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Only repeat 1 ran (with 2 tries), repeat 2 is missing -> must fail integrity!
+    # Also simulate multi-step trial where completed_turns=1 < executed_steps=2 -> stale telemetry!
+    t1 = job / "r1-demo-stock-sol-try1" / "trial-a"
+    (t1 / "agent").mkdir(parents=True)
+    (t1 / "result.json").write_text(
+        json.dumps(
+            {
+                "trial_name": "trial-a",
+                "task_name": "demo",
+                "agent_info": {"name": "toolkit-stock-sol"},
+                "verifier_result": {"rewards": {"reward": 1.0}},
+                "step_results": [
+                    {"step_name": "turn1", "agent_execution": {"started_at": "2026-12-13T00:00:00Z"}},
+                    {"step_name": "turn2", "agent_execution": {"started_at": "2026-12-13T00:01:00Z"}},
+                ],
+            }
+        )
+    )
+    (t1 / "agent" / "trial-metrics.json").write_text(
+        json.dumps(
+            {
+                "present": True,
+                "completed_turns": 1,
+                "unpriced_models": [],
+                "totals": {"assistant_steps": 2, "tokens_input": 100, "tokens_cache_read": 0, "tokens_output": 20, "cost_usd": 0.1},
+                "by_model": {"github-copilot/gpt-6.2-sol#high": {"steps": 2}},
+            }
+        )
+    )
+    rep = analyze_trials([job])
+    assert rep["integrity_ok"] is False
+    assert any("observed 1/2" in e for e in rep["integrity_errors"])
+    assert any("Stale telemetry" in e for e in rep["integrity_errors"])

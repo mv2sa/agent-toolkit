@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -19,7 +20,7 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from lib.toolkit.config_merge import redact_value  # noqa: E402
+from lib.toolkit.config_merge import redact_value, strip_jsonc  # noqa: E402
 from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
@@ -219,3 +220,66 @@ def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
         assert "PRIVATE USER PROMPT" not in raw
     finally:
         os.chmod(db_path, 0o644)
+
+
+def test_strip_jsonc_preserves_commas_inside_strings():
+    raw = '// comment\n{"a": "keep,]and,}", "b": ["x,]", "y,}",], /* block */ }\n'
+    parsed = json.loads(strip_jsonc(raw))
+    assert parsed == {"a": "keep,]and,}", "b": ["x,]", "y,}"]}
+
+
+def test_preflight_refuses_drift_without_mutating_current_and_corrupt_backup_blocked(tmp_path: Path):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    paths.opencode_config_dir.mkdir(parents=True)
+    (paths.opencode_config_dir / "opencode.json").write_text('{"initial": true}\n', encoding="utf-8")
+    res1 = install_toolkit(src_repo, paths, ref="v0.1.0")
+    first_release = paths.current_link.resolve()
+
+    # Commit v0.2.0 in source repo
+    (src_repo / "global" / "AGENTS.md").write_text("# v0.2.0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=src_repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "v0.2.0"], cwd=src_repo, check=True)
+    subprocess.run(["git", "tag", "v0.2.0"], cwd=src_repo, check=True)
+
+    # Introduce manual drift into live opencode.json -> install of v0.2.0 MUST fail BEFORE mutating current!
+    cfg_path = paths.opencode_config_dir / "opencode.json"
+    cfg_path.write_text('{"drifted": true}\n', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="local drift"):
+        install_toolkit(src_repo, paths, ref="v0.2.0")
+    assert paths.current_link.resolve() == first_release, "current must not advance on preflight drift failure"
+
+    # Corrupt a backed-up file and verify rollback aborts BEFORE deleting live install
+    broot = paths.backups_dir / res1["backup_id"]
+    bfile = broot / "files" / "opencode.json"
+    bfile.write_text("CORRUPTED", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        rollback_toolkit(paths, res1["backup_id"])
+    assert cfg_path.is_file() and json.loads(cfg_path.read_text()) == {"drifted": True}
+
+
+def test_attach_and_detach_reject_symlinked_parent_escape(tmp_path: Path):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    install_toolkit(src_repo, paths, ref="v0.1.0")
+
+    shared = tmp_path / "shared-skills"
+    shared.mkdir()
+    tricky_repo = tmp_path / "tricky-repo"
+    (tricky_repo / ".opencode").mkdir(parents=True)
+    os.symlink(str(shared), str(tricky_repo / ".opencode" / "skills"))
+    with pytest.raises(RuntimeError, match="symlinked parent"):
+        attach_profile(paths, tricky_repo, "science")
+    assert list(shared.iterdir()) == []
+
+    # Also verify detach refuses if a previously attached repo's parent dir is later replaced with a symlink
+    clean_repo = tmp_path / "clean-repo"
+    clean_repo.mkdir()
+    attach_profile(paths, clean_repo, "science")
+    shutil.rmtree(clean_repo / ".opencode" / "skills")
+    os.symlink(str(shared), str(clean_repo / ".opencode" / "skills"))
+    with pytest.raises(RuntimeError, match="symlinked parent"):
+        detach_profile(paths, clean_repo, profile="science")
+

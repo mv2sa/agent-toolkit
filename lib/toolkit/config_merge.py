@@ -23,14 +23,53 @@ _SECRET_VALUE_RE = re.compile(
 
 
 def strip_jsonc(text: str) -> str:
-    """Strip // and /* */ comments and trailing commas outside string literals."""
-    out: list[str] = []
+    """Strip // and /* */ comments and trailing commas ONLY outside string literals."""
+    # Pass 1: strip comments outside strings
+    no_comments: list[str] = []
     i = 0
     n = len(text)
     in_str = False
     esc = False
     while i < n:
         ch = text[i]
+        if in_str:
+            no_comments.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            no_comments.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        no_comments.append(ch)
+        i += 1
+
+    # Pass 2: remove trailing commas before } or ] ONLY outside string literals
+    src = "".join(no_comments)
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    in_str = False
+    esc = False
+    while i < n:
+        ch = src[i]
         if in_str:
             out.append(ch)
             if esc:
@@ -46,23 +85,16 @@ def strip_jsonc(text: str) -> str:
             out.append(ch)
             i += 1
             continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] != "\n":
+        if ch == ",":
+            j = i + 1
+            while j < n and src[j] in " \t\r\n":
+                j += 1
+            if j < n and src[j] in "}]":
                 i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                i += 1
-            i += 2
-            continue
+                continue
         out.append(ch)
         i += 1
-    cleaned = "".join(out)
-    # Remove trailing commas before } or ]
-    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
-    return cleaned
+    return "".join(out)
 
 
 def load_jsonc(path: Path) -> dict[str, Any]:

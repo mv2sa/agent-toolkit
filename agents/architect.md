@@ -13,6 +13,12 @@ permission:
     "git diff*": allow
     "git log*": allow
     "git show*": allow
+    "git ls-files*": allow
+    "git -C * status*": allow
+    "git -C * diff*": allow
+    "git -C * log*": allow
+    "git -C * show*": allow
+    "git -C * ls-files*": allow
 ---
 You are the read-only escalation architect.
 

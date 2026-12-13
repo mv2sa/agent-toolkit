@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Randomized interleaved paired Harbor benchmark runner."""
+"""Randomized interleaved paired Harbor benchmark runner preserving all billable retry attempts."""
 
 from __future__ import annotations
 
@@ -17,15 +17,30 @@ if str(BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(BENCH_ROOT))
 
 from adapters.opencode_bench import load_arms_config  # noqa: E402
+from scripts.analyze import INFRA_EXCEPTION_TYPES  # noqa: E402
 
-RETRY_ERRORS = [
-    "ApiRateLimitError",
-    "ApiInternalServerError",
-    "ApiOverloadedError",
-    "ApiConnectionClosedError",
-    "ApiResponseStalledError",
-    "NetworkConnectionError",
-]
+
+def _inspect_job_outcome(job_dir: Path) -> str:
+    """Return 'infra' if the job ended with a retryable infra exception, else 'done'."""
+    for res in job_dir.rglob("result.json"):
+        try:
+            d = json.loads(res.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if "trial_name" not in d:
+            continue
+        exc = d.get("exception_info")
+        etype = exc.get("exception_type") if isinstance(exc, dict) else None
+        if not etype:
+            for sr in d.get("step_results") or []:
+                if isinstance(sr, dict) and isinstance(sr.get("exception_info"), dict):
+                    etype = sr["exception_info"].get("exception_type")
+                    if etype:
+                        break
+        if etype in INFRA_EXCEPTION_TYPES:
+            return "infra"
+        return "done"
+    return "infra"
 
 
 def build_harbor_cmd(
@@ -35,11 +50,13 @@ def build_harbor_cmd(
     task_name: str,
     jobs_dir: Path,
     job_name: str,
-    max_retries: int,
     timeout_multiplier: float,
     auth_mode: str | None,
+    allow_host_credentials: bool,
+    scoped_base_url: str | None,
     dry_run: bool,
 ) -> list[str]:
+    is_remote = "local_path" not in suite_cfg
     cmd = [
         "uv",
         "run",
@@ -55,6 +72,10 @@ def build_harbor_cmd(
         f"pricing_config_path={(BENCH_ROOT / 'configs' / 'pricing.json').as_posix()}",
         "--ak",
         f"cache_dir={(BENCH_ROOT / '.cache').as_posix()}",
+        "--ak",
+        f"allow_host_credentials={'true' if allow_host_credentials else 'false'}",
+        "--ak",
+        f"untrusted_dataset={'true' if is_remote else 'false'}",
         "--env",
         "docker",
         "--jobs-dir",
@@ -65,8 +86,9 @@ def build_harbor_cmd(
         "1",
         "--n-samples",
         "1",
+        # Keep Harbor retries at 0 so failed billable attempts are NEVER deleted!
         "--max-retries",
-        str(max_retries),
+        "0",
         "--timeout-multiplier",
         str(timeout_multiplier),
         "--skip-credential-checks",
@@ -74,8 +96,8 @@ def build_harbor_cmd(
     ]
     if auth_mode:
         cmd.extend(["--ak", f"auth_mode={auth_mode}"])
-    for err in RETRY_ERRORS:
-        cmd.extend(["--retry-include", err])
+    if scoped_base_url:
+        cmd.extend(["--ak", f"scoped_base_url={scoped_base_url}"])
     if suite_cfg.get("resume_trajectory"):
         cmd.append("--resume-trajectory")
 
@@ -104,9 +126,11 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, default=1, help="Matched repeats per (task, arm)")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for arm interleaving")
     parser.add_argument("--tag", default=None)
-    parser.add_argument("--max-retries", type=int, default=2)
+    parser.add_argument("--max-retries", type=int, default=2, help="Outer retries preserving each attempt dir")
     parser.add_argument("--timeout-multiplier", type=float, default=1.0)
     parser.add_argument("--auth-mode", default=None, choices=["host_export", "scoped_env", "mock"])
+    parser.add_argument("--allow-host-credentials", action="store_true")
+    parser.add_argument("--scoped-base-url", default=None)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -115,6 +139,11 @@ def main() -> int:
     for a in selected_arms:
         if a not in cfg["arms"]:
             parser.error(f"Unknown arm {a!r}")
+        arm_cfg = cfg["arms"][a]
+        eff_mode = args.auth_mode or arm_cfg.get("auth_mode") or "scoped_env"
+        if eff_mode == "scoped_env" and str(arm_cfg["model"]).startswith("scoped/"):
+            if not (args.scoped_base_url or arm_cfg.get("scoped_base_url") or os.environ.get("BENCH_SCOPED_BASE_URL")):
+                parser.error(f"Arm {a!r} requires --scoped-base-url or BENCH_SCOPED_BASE_URL")
 
     suite_cfg = cfg["suites"][args.suite]
     tasks = (
@@ -123,11 +152,18 @@ def main() -> int:
         else list(suite_cfg.get("tasks") or [])
     )
 
+    # Validate all local task directories exist BEFORE launching any jobs
+    if "local_path" in suite_cfg:
+        local_root = (BENCH_ROOT / suite_cfg["local_path"]).resolve()
+        for t in tasks:
+            tpath = local_root / t
+            if not (tpath / "task.toml").is_file():
+                parser.error(f"Local task missing task.toml: {tpath}")
+
     tag = args.tag or f"{args.suite}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     run_jobs_dir = BENCH_ROOT / "jobs" / tag
     run_jobs_dir.mkdir(parents=True, exist_ok=True)
 
-    # Interleaved randomized schedule: for each (repeat, task), randomize arm order
     rng = random.Random(args.seed)
     schedule: list[dict[str, str | int]] = []
     for rep in range(1, args.repeats + 1):
@@ -158,22 +194,32 @@ def main() -> int:
         task = str(item["task"])
         rep = int(item["repeat"])
         safe_task = task.replace("/", "_")
-        job_name = f"r{rep}-{safe_task}-{arm}"
-        cmd = build_harbor_cmd(
-            arm_name=arm,
-            suite_cfg=suite_cfg,
-            task_name=task,
-            jobs_dir=run_jobs_dir,
-            job_name=job_name,
-            max_retries=args.max_retries,
-            timeout_multiplier=args.timeout_multiplier,
-            auth_mode=args.auth_mode,
-            dry_run=args.dry_run,
-        )
-        print(f"\n=== [{idx}/{len(schedule)}] rep={rep} task={task} arm={arm} ===", flush=True)
-        proc = subprocess.run(cmd, cwd=BENCH_ROOT, env=env)
-        if proc.returncode != 0:
-            failures.append((job_name, proc.returncode))
+
+        for attempt in range(1, args.max_retries + 2):
+            job_name = f"r{rep}-{safe_task}-{arm}-try{attempt}"
+            cmd = build_harbor_cmd(
+                arm_name=arm,
+                suite_cfg=suite_cfg,
+                task_name=task,
+                jobs_dir=run_jobs_dir,
+                job_name=job_name,
+                timeout_multiplier=args.timeout_multiplier,
+                auth_mode=args.auth_mode,
+                allow_host_credentials=args.allow_host_credentials,
+                scoped_base_url=args.scoped_base_url,
+                dry_run=args.dry_run,
+            )
+            print(f"\n=== [{idx}/{len(schedule)}] rep={rep} task={task} arm={arm} try={attempt} ===", flush=True)
+            proc = subprocess.run(cmd, cwd=BENCH_ROOT, env=env)
+            if args.dry_run:
+                if proc.returncode != 0:
+                    failures.append((job_name, proc.returncode))
+                break
+            outcome = _inspect_job_outcome(run_jobs_dir / job_name)
+            if outcome == "done":
+                break
+            if attempt > args.max_retries:
+                failures.append((job_name, proc.returncode or 1))
 
     if not args.dry_run:
         report_dir = BENCH_ROOT / "reports" / tag

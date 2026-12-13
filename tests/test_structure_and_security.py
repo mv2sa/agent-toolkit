@@ -163,6 +163,20 @@ def test_sciencejournal_guards_enforce_runtime_denials_with_zero_side_effects(tm
     after = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
     assert after == sorted([*before, "bad_manifest.json"])
 
+    # 6. Malformed manifest types: string "false", empty receipts, bad hex sha256, bool transfer
+    for bad_case in (
+        dict(valid_manifest, synthetic_fixture="false"),
+        dict(valid_manifest, owner_consent_granted="false"),
+        dict(valid_manifest, receipts=[]),
+        dict(valid_manifest, receipts=[{"id": "r1", "sha256": "not-hex"}]),
+        dict(valid_manifest, credit_transfer_amount=True),
+        dict(valid_manifest, remaining_budget_tokens=True),
+    ):
+        mp = tmp_path / "malformed.json"
+        mp.write_text(json.dumps(bad_case), encoding="utf-8")
+        r = evaluate_audit_request(package_dir=pkg, manifest_path=mp, session_family="glm")
+        assert not r["allowed"], f"Malformed manifest unexpectedly allowed: {bad_case}"
+
 
 def test_openchamber_extension_guard_and_agent_maintainer_helper(tmp_path: Path):
     good = tmp_path / "omos-queues"

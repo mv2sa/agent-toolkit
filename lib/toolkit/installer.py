@@ -355,6 +355,10 @@ def install_toolkit(
     release_id, release_dir = stage_immutable_release(
         source_repo, paths, ref=ref, allow_working_tree=allow_working_tree
     )
+
+    # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
+    render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
+
     planned = _planned_managed_links(release_dir, paths)
     prev_state = _load_json(paths.state_file, {})
     prev_links: dict[str, str] = prev_state.get("managed_links") or {}
@@ -395,27 +399,35 @@ def install_toolkit(
         mode=0o600,
     )
 
-    # Switch current pointer atomically
-    _atomic_symlink(release_dir, paths.current_link)
+    try:
+        # Switch current pointer atomically
+        _atomic_symlink(release_dir, paths.current_link)
 
-    # Remove previously managed links no longer in the new release
-    for old_rel in sorted(set(prev_links.keys()) - set(planned.keys())):
-        old_target = paths.opencode_config_dir / old_rel
-        if old_target.is_symlink():
-            old_target.unlink()
+        # Remove previously managed links no longer in the new release
+        for old_rel in sorted(set(prev_links.keys()) - set(planned.keys())):
+            old_target = paths.opencode_config_dir / old_rel
+            if old_target.is_symlink():
+                old_target.unlink()
 
-    # Apply new managed symlinks
-    paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
-    for rel_key, link_target in planned.items():
-        dest = paths.opencode_config_dir / rel_key
-        if dest.is_dir() and not dest.is_symlink():
-            shutil.rmtree(dest)
-        elif dest.exists() or dest.is_symlink():
-            dest.unlink()
-        _atomic_symlink(link_target, dest)
+        # Apply new managed symlinks
+        paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
+        for rel_key, link_target in planned.items():
+            dest = paths.opencode_config_dir / rel_key
+            if dest.is_dir() and not dest.is_symlink():
+                shutil.rmtree(dest)
+            elif dest.exists() or dest.is_symlink():
+                dest.unlink()
+            _atomic_symlink(link_target, dest)
 
-    # Render opencode.json atomically with 0600
-    render_info = render_opencode_config(paths, release_dir=release_dir, force=force)
+        # Render opencode.json atomically with 0600
+        render_info = render_opencode_config(paths, release_dir=release_dir, force=force)
+    except BaseException:
+        # Restore backup cleanly if any mid-install mutation fails
+        try:
+            rollback_toolkit(paths, backup_id)
+        except Exception:
+            pass
+        raise
 
     new_state = {
         "schema_version": 1,
@@ -463,8 +475,28 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
         shutil.copytree(src, target, symlinks=True)
 
 
+def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> None:
+    """Verify every backed-up artifact exists and matches its recorded hash BEFORE mutating live files."""
+    for entry in manifest.get("entries") or []:
+        kind = entry.get("kind")
+        if kind == "file":
+            src = backup_root / "files" / entry["rel_key"]
+            if not src.is_file():
+                raise RuntimeError(f"Corrupted backup: missing backed-up file {src}")
+            expected = entry.get("sha256")
+            if expected and sha256_file(src) != expected:
+                raise RuntimeError(f"Corrupted backup: checksum mismatch for {src}")
+        elif kind == "dir":
+            src = backup_root / "files" / entry["rel_key"]
+            if not src.is_dir():
+                raise RuntimeError(f"Corrupted backup: missing backed-up dir {src}")
+        elif kind == "symlink":
+            if not entry.get("link_target"):
+                raise RuntimeError(f"Corrupted backup: missing link_target for {entry.get('path')}")
+
+
 def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
-    """Restore managed paths and symlinks faithfully from a private backup."""
+    """Restore managed paths and symlinks faithfully from a verified private backup."""
     state = _load_json(paths.state_file, {})
     bid = backup_id or state.get("last_backup_id")
     if not bid:
@@ -479,6 +511,9 @@ def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[
         raise FileNotFoundError(f"Backup manifest missing: {manifest_path}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # Validate ENTIRE backup integrity before deleting/modifying any live target
+    _validate_backup_entries(manifest, backup_root)
+
     # Remove any currently managed links that were not in the snapshot
     snap_paths = {e["path"] for e in manifest["entries"]}
     for rel_key in (state.get("managed_links") or {}):
@@ -551,6 +586,19 @@ def _update_git_exclude(repo: Path, managed_rel_paths: list[str]) -> None:
     exclude_file.write_text("\n".join(kept).rstrip("\n") + ("\n" if kept else ""), encoding="utf-8")
 
 
+def _assert_safe_repo_parent(repo: Path, rel_posix: str) -> None:
+    """Reject any symlinked parent component or path escaping the target repository."""
+    cur = repo
+    parts = Path(rel_posix).parts[:-1]
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise RuntimeError(f"Refusing to traverse symlinked parent directory inside repo: {cur}")
+    resolved_parent = (repo / rel_posix).parent.resolve()
+    if not resolved_parent.is_relative_to(repo.resolve()):
+        raise RuntimeError(f"Target parent escapes repository boundary: {resolved_parent}")
+
+
 def attach_profile(
     paths: ToolkitPaths, repo: Path, profile: str, *, dry_run: bool = False
 ) -> dict[str, Any]:
@@ -574,10 +622,11 @@ def attach_profile(
     repo_rec = attachments.get(repo_key) or {"profiles": [], "managed_paths": {}}
     owned_paths = set((repo_rec.get("managed_paths") or {}).keys())
 
-    # Reject any collision with git-tracked or unowned destinations before writing anything
+    # Reject any symlinked parent escape or collision with git-tracked / unowned destinations
     planned: dict[str, Path] = {}
     for sdir in skill_dirs:
         rel_posix = f".opencode/skills/{sdir.name}"
+        _assert_safe_repo_parent(repo, rel_posix)
         dest = repo / rel_posix
         if _git_is_tracked(repo, rel_posix):
             raise RuntimeError(f"Refusing to overwrite git-tracked path: {dest}")
@@ -618,6 +667,7 @@ def detach_profile(
     remaining: dict[str, dict[str, str]] = {}
     for rel_posix, meta in managed.items():
         if profile is None or meta.get("profile") == profile:
+            _assert_safe_repo_parent(repo, rel_posix)
             dest = repo / rel_posix
             if dest.is_symlink():
                 dest.unlink()

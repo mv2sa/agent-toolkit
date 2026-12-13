@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed Harbor benchmark analyzer with all-attempts $/pass and 95% CIs."""
+"""Fail-closed Harbor benchmark analyzer with schedule reconciliation, retry cost & 95% CIs."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import argparse
 import json
 import math
 import random
-import sys
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -102,6 +102,16 @@ def _classify_outcome(result_data: dict[str, Any]) -> tuple[str, float | None, s
     return "fail", 0.0, None
 
 
+def _agent_started(result_data: dict[str, Any]) -> bool:
+    ae = result_data.get("agent_execution")
+    if isinstance(ae, dict) and ae.get("started_at"):
+        return True
+    for sr in result_data.get("step_results") or []:
+        if isinstance(sr, dict) and isinstance(sr.get("agent_execution"), dict) and sr["agent_execution"].get("started_at"):
+            return True
+    return False
+
+
 def _duration_sec(result_data: dict[str, Any]) -> float | None:
     ae = result_data.get("agent_execution")
     if isinstance(ae, dict) and ae.get("started_at") and ae.get("finished_at"):
@@ -149,6 +159,9 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
     records: list[dict[str, Any]] = []
     integrity_errors: list[str] = []
 
+    if not trial_dirs:
+        integrity_errors.append("No trials found in supplied job path(s).")
+
     for tdir in trial_dirs:
         res = json.loads((tdir / "result.json").read_text(encoding="utf-8"))
         outcome, reward, exc_type = _classify_outcome(res)
@@ -160,8 +173,9 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
         metrics = _locate_trial_metrics(tdir)
         telemetry_ok = bool(metrics and metrics.get("present"))
         unpriced = list((metrics or {}).get("unpriced_models") or [])
+        started = _agent_started(res)
 
-        if not telemetry_ok and outcome != "infra":
+        if not telemetry_ok and (outcome != "infra" or started):
             integrity_errors.append(f"Missing telemetry for {arm}/{task_name} ({res.get('trial_name')})")
         if unpriced:
             integrity_errors.append(f"Unpriced model(s) {unpriced} in {arm}/{task_name}")
@@ -179,9 +193,21 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
                     f"Zero steps/tokens (steps={steps_n}, tokens={tok_sum}) on completed trial {arm}/{task_name}"
                 )
 
+        # Verify exported completed_turns matches executed steps on multi-step trials (guards stale metrics)
+        step_results = res.get("step_results") or []
+        if telemetry_ok and step_results:
+            exported_turns = int((metrics or {}).get("completed_turns") or 0)
+            executed_steps = sum(
+                1 for sr in step_results if isinstance(sr, dict) and (sr.get("agent_execution") or {}).get("started_at")
+            )
+            if exported_turns < executed_steps:
+                integrity_errors.append(
+                    f"Stale telemetry on {arm}/{task_name}: completed_turns={exported_turns} < executed_steps={executed_steps}"
+                )
+
         sub = (metrics or {}).get("subagents") or {}
         step_rewards: dict[str, float | None] = {}
-        for sr in res.get("step_results") or []:
+        for sr in step_results:
             if isinstance(sr, dict) and sr.get("step_name"):
                 svr = sr.get("verifier_result")
                 srew = (
@@ -193,6 +219,7 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
 
         records.append(
             {
+                "trial_dir": tdir.as_posix(),
                 "trial_name": res.get("trial_name"),
                 "task_name": task_name,
                 "arm": arm,
@@ -201,6 +228,7 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
                 "exception_type": exc_type,
                 "telemetry_ok": telemetry_ok,
                 "unpriced_models": unpriced,
+                "completed_turns": int((metrics or {}).get("completed_turns") or 0),
                 "duration_sec": _duration_sec(res),
                 "step_rewards": step_rewards,
                 "root_session_hashes": (metrics or {}).get("root_session_hashes") or [],
@@ -225,6 +253,38 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
             }
         )
 
+    # Reconcile against manifest.json schedule(s) by exact repeat slot count (deduplicating retries)
+    for p in job_paths:
+        mpath = p / "manifest.json"
+        if not mpath.is_file():
+            continue
+        try:
+            man = json.loads(mpath.read_text(encoding="utf-8"))
+        except Exception:
+            integrity_errors.append(f"Corrupted manifest.json in {p}")
+            continue
+        p_prefix = p.resolve().as_posix() + "/"
+        expected_slots: Counter[tuple[str, str]] = Counter()
+        for item in man.get("schedule") or []:
+            expected_slots[(str(item["task"]).split("/")[-1], str(item["arm"]))] += 1
+
+        # Deduplicate retries of the same repeat slot (r{rep}-{task}-{arm}-try{N} -> r{rep}-{task}-{arm})
+        observed_slots: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for r in records:
+            tdir_s = str(r.get("trial_dir") or "")
+            if not tdir_s.startswith(p_prefix):
+                continue
+            rel_first = tdir_s[len(p_prefix) :].split("/", 1)[0]
+            slot_key = re.sub(r"-try\d+$", "", rel_first)
+            observed_slots[(r["task_name"].split("/")[-1], r["arm"])].add(slot_key)
+
+        for pair, exp_n in sorted(expected_slots.items()):
+            got_n = len(observed_slots.get(pair, set()))
+            if got_n < exp_n:
+                integrity_errors.append(
+                    f"Scheduled trial slot(s) missing for task={pair[0]} arm={pair[1]}: observed {got_n}/{exp_n}"
+                )
+
     by_arm: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in records:
         by_arm[r["arm"]].append(r)
@@ -236,9 +296,10 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
         infra = [x for x in items if x["outcome"] == "infra"]
         n_scored = len(scored)
         n_pass = len(passes)
+        if n_scored == 0:
+            integrity_errors.append(f"Arm {arm!r} has 0 scored trials ({len(infra)} infra failures).")
         pass_rate = n_pass / n_scored if n_scored else 0.0
 
-        # Gating ratio: ALL attempts + billable retries divided by verified passes!
         total_billed_usd = sum(x["cost_usd"] for x in items)
         scored_cost_usd = sum(x["cost_usd"] for x in scored)
         all_attempts_cost_per_pass = (total_billed_usd / n_pass) if n_pass > 0 else None
