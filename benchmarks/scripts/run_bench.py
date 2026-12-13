@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -17,11 +18,11 @@ if str(BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(BENCH_ROOT))
 
 from adapters.opencode_bench import load_arms_config  # noqa: E402
-from scripts.analyze import INFRA_EXCEPTION_TYPES  # noqa: E402
+from scripts.analyze import classify_trial_outcome  # noqa: E402
 
 
 def _inspect_job_outcome(job_dir: Path) -> str:
-    """Return 'infra' if the job ended with a retryable infra exception, else 'done'."""
+    """Use shared analyzer classifier to determine whether an attempt ended in retryable infra error."""
     for res in job_dir.rglob("result.json"):
         try:
             d = json.loads(res.read_text(encoding="utf-8"))
@@ -29,17 +30,8 @@ def _inspect_job_outcome(job_dir: Path) -> str:
             continue
         if "trial_name" not in d:
             continue
-        exc = d.get("exception_info")
-        etype = exc.get("exception_type") if isinstance(exc, dict) else None
-        if not etype:
-            for sr in d.get("step_results") or []:
-                if isinstance(sr, dict) and isinstance(sr.get("exception_info"), dict):
-                    etype = sr["exception_info"].get("exception_type")
-                    if etype:
-                        break
-        if etype in INFRA_EXCEPTION_TYPES:
-            return "infra"
-        return "done"
+        outcome, _, _ = classify_trial_outcome(d)
+        return "infra" if outcome == "infra" else "done"
     return "infra"
 
 
@@ -131,6 +123,7 @@ def main() -> int:
     parser.add_argument("--auth-mode", default=None, choices=["host_export", "scoped_env", "mock"])
     parser.add_argument("--allow-host-credentials", action="store_true")
     parser.add_argument("--scoped-base-url", default=None)
+    parser.add_argument("--overwrite", action="store_true", help="Wipe existing tag directory before running")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -141,9 +134,11 @@ def main() -> int:
             parser.error(f"Unknown arm {a!r}")
         arm_cfg = cfg["arms"][a]
         eff_mode = args.auth_mode or arm_cfg.get("auth_mode") or "scoped_env"
-        if eff_mode == "scoped_env" and str(arm_cfg["model"]).startswith("scoped/"):
+        if eff_mode == "scoped_env":
             if not (args.scoped_base_url or arm_cfg.get("scoped_base_url") or os.environ.get("BENCH_SCOPED_BASE_URL")):
-                parser.error(f"Arm {a!r} requires --scoped-base-url or BENCH_SCOPED_BASE_URL")
+                parser.error(
+                    f"Arm {a!r} uses auth_mode='scoped_env' and requires --scoped-base-url or BENCH_SCOPED_BASE_URL"
+                )
 
     suite_cfg = cfg["suites"][args.suite]
     tasks = (
@@ -162,6 +157,13 @@ def main() -> int:
 
     tag = args.tag or f"{args.suite}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     run_jobs_dir = BENCH_ROOT / "jobs" / tag
+    if run_jobs_dir.exists() and any(run_jobs_dir.iterdir()):
+        if not args.overwrite:
+            parser.error(
+                f"Job directory already exists and is non-empty: {run_jobs_dir}. "
+                "Use a fresh --tag or pass --overwrite to clear stale attempts."
+            )
+        shutil.rmtree(run_jobs_dir)
     run_jobs_dir.mkdir(parents=True, exist_ok=True)
 
     rng = random.Random(args.seed)
@@ -170,8 +172,16 @@ def main() -> int:
         for task in tasks:
             order = list(selected_arms)
             rng.shuffle(order)
+            safe_task = task.replace("/", "_")
             for arm in order:
-                schedule.append({"repeat": rep, "task": task, "arm": arm})
+                schedule.append(
+                    {
+                        "repeat": rep,
+                        "task": task,
+                        "arm": arm,
+                        "slot_id": f"r{rep}-{safe_task}-{arm}",
+                    }
+                )
 
     manifest = {
         "tag": tag,

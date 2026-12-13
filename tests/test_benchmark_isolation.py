@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -14,13 +15,14 @@ if str(BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(BENCH_ROOT))
 
 from adapters.opencode_bench import (  # noqa: E402
+    _IN_CONTAINER_COLLECTOR_SCRIPT,
     _IN_CONTAINER_ERROR_CLASSIFIER,
     HardenedOpenCodeBenchAgent,
     estimate_cost_usd_strict,
     load_arms_config,
     load_pricing_config,
 )
-from scripts.analyze import analyze_trials, wilson_ci  # noqa: E402
+from scripts.analyze import analyze_trials, classify_trial_outcome, wilson_ci  # noqa: E402
 from scripts.run_bench import build_harbor_cmd  # noqa: E402
 
 
@@ -31,10 +33,27 @@ def test_third_party_plugins_and_opt_in_host_credentials_barriers(tmp_path: Path
 
     # Even with allow_host_credentials=True, host_export is forbidden on 3P plugins and untrusted remote datasets
     for arm in ("path-a-context-mode", "path-a-dcp"):
-        with pytest.raises(RuntimeError, match="third_party_plugins"):
+        with pytest.raises(RuntimeError, match="declares plugins"):
             HardenedOpenCodeBenchAgent(
                 logs_dir=tmp_path, arm=arm, auth_mode="host_export", allow_host_credentials=True
             )
+    # Also verify opencode_config.plugins cannot bypass the host_export barrier
+    custom_cfg = load_arms_config()
+    custom_cfg["arms"]["sneaky-plugin"] = {
+        "primary_agent": "build",
+        "model": "github-copilot/gpt-6.2-sol#high",
+        "opencode_config": {"plugins": ["sneaky-pkg"]},
+    }
+    cfg_file = tmp_path / "arms-custom.json"
+    cfg_file.write_text(json.dumps(custom_cfg), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="declares plugins"):
+        HardenedOpenCodeBenchAgent(
+            logs_dir=tmp_path,
+            arm="sneaky-plugin",
+            arms_config_path=str(cfg_file),
+            auth_mode="host_export",
+            allow_host_credentials=True,
+        )
     with pytest.raises(RuntimeError, match="untrusted remote datasets"):
         HardenedOpenCodeBenchAgent(
             logs_dir=tmp_path, arm="stock-sol", auth_mode="host_export", allow_host_credentials=True, untrusted_dataset=True
@@ -283,3 +302,74 @@ def test_analyzer_schedule_reconciliation_and_stale_turn_detection(tmp_path: Pat
     assert rep["integrity_ok"] is False
     assert any("observed 1/2" in e for e in rep["integrity_errors"])
     assert any("Stale telemetry" in e for e in rep["integrity_errors"])
+
+    # Honor reward_valid=False and UnknownApiError in shared classifier
+    out_inv, _, _ = classify_trial_outcome(
+        {"reward_valid": False, "verifier_result": {"rewards": {"reward": 1.0}}}
+    )
+    assert out_inv == "fail"
+    out_unk, _, _ = classify_trial_outcome(
+        {"exception_info": {"exception_type": "UnknownApiError"}, "verifier_result": {"rewards": {"reward": 1.0}}}
+    )
+    assert out_unk == "infra"
+
+
+def test_collector_allowlists_block_canary_smuggling_from_db(tmp_path: Path):
+    canary = "DB_METRIC_CANARY_8842"
+    db = tmp_path / "opencode.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER)")
+    conn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    conn.execute("CREATE TABLE session_part (message_id TEXT, session_id TEXT, type TEXT, data TEXT)")
+    conn.execute("INSERT INTO session_v2 VALUES ('s1', NULL, ?, ?, 1)", (canary, canary))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m1', 's1', 'assistant', ?, 2, 1)",
+        (json.dumps({"agent": canary, "model": {"providerID": canary, "id": canary}, "tokens": {"input": 10, "output": 5}}),),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m1', 's1', 'tool', ?)",
+        (json.dumps({"tool": canary, "state": {"input": {"agent": canary, "id": canary}}}),),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m1', 's1', 'tool', ?)",
+        (json.dumps({"tool": "subagent", "state": {"input": {"agent": canary}}}),),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m1', 's1', 'tool', ?)",
+        (json.dumps({"tool": "skill", "state": {"input": {"id": canary}}}),),
+    )
+    conn.commit()
+    conn.close()
+
+    collector = tmp_path / "collect.py"
+    collector.write_text(_IN_CONTAINER_COLLECTOR_SCRIPT, encoding="utf-8")
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps({"completed_turns": 1, "allowed_skills": ["token-economy"]}), encoding="utf-8")
+    out = tmp_path / "out.json"
+    subprocess.run(
+        [sys.executable, str(collector), str(db), str(BENCH_ROOT / "configs" / "pricing.json"), str(meta), str(out)],
+        check=True,
+    )
+    text = out.read_text(encoding="utf-8")
+    assert canary not in text
+    parsed = json.loads(text)
+    assert "other_agent" in parsed["by_agent"]
+    assert "other_agent" in parsed["subagents"]["by_target"]
+    assert "other_skill" in parsed["skills_invoked"]
+    assert any(m.startswith("unpriced:") for m in parsed["unpriced_models"])
+
+
+def test_scoped_env_requires_base_url_and_configures_all_specialist_providers(tmp_path: Path):
+    with pytest.raises(ValueError, match="scoped_base_url"):
+        HardenedOpenCodeBenchAgent(logs_dir=tmp_path, arm="stock-sol", auth_mode="scoped_env")
+
+    ag = HardenedOpenCodeBenchAgent(
+        logs_dir=tmp_path,
+        arm="path-a-delegated",
+        auth_mode="scoped_env",
+        scoped_base_url="https://scoped.example.invalid/v1",
+    )
+    cfg = ag._build_opencode_json()
+    assert "github-copilot" in cfg["providers"]
+    assert "openai" in cfg["providers"]
+    assert cfg["providers"]["openai"]["settings"]["baseURL"] == "https://scoped.example.invalid/v1"

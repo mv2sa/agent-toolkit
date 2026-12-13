@@ -21,6 +21,8 @@ INFRA_EXCEPTION_TYPES = {
     "ApiConnectionClosedError",
     "ApiResponseStalledError",
     "AgentAuthenticationError",
+    "UnknownApiError",
+    "ModelNotFoundError",
     "NetworkConnectionError",
     "EnvironmentStartTimeoutError",
     "EnvironmentBuildError",
@@ -74,16 +76,21 @@ def _find_trial_dirs(paths: list[Path]) -> list[Path]:
     return trials
 
 
-def _classify_outcome(result_data: dict[str, Any]) -> tuple[str, float | None, str | None]:
+def classify_trial_outcome(result_data: dict[str, Any]) -> tuple[str, float | None, str | None]:
+    """Shared strict trial outcome classifier honoring Harbor reward_valid & infra exceptions."""
     exc = result_data.get("exception_info")
     exc_type = exc.get("exception_type") if isinstance(exc, dict) else None
-    if not exc_type:
-        for sr in result_data.get("step_results") or []:
-            if isinstance(sr, dict) and isinstance(sr.get("exception_info"), dict):
-                se = sr["exception_info"].get("exception_type")
-                if se:
-                    exc_type = se
-                    break
+    reward_valid = result_data.get("reward_valid")
+    for sr in result_data.get("step_results") or []:
+        if not isinstance(sr, dict):
+            continue
+        if sr.get("reward_valid") is False:
+            reward_valid = False
+        if not exc_type and isinstance(sr.get("exception_info"), dict):
+            se = sr["exception_info"].get("exception_type")
+            if se:
+                exc_type = se
+
     vr = result_data.get("verifier_result")
     reward: float | None = None
     if isinstance(vr, dict) and isinstance(vr.get("rewards"), dict):
@@ -93,13 +100,19 @@ def _classify_outcome(result_data: dict[str, Any]) -> tuple[str, float | None, s
 
     if exc_type in INFRA_EXCEPTION_TYPES:
         return "infra", reward, exc_type
+    if reward_valid is False:
+        return ("timeout" if exc_type == "AgentTimeoutError" else "fail"), reward, exc_type
     if exc_type == "AgentTimeoutError":
         return ("pass" if reward is not None and reward >= 1.0 else "timeout"), reward, exc_type
+    if exc_type:
+        # Any non-timeout exception invalidates the trial even if a verifier wrote a reward
+        return "fail", reward, exc_type
     if reward is not None:
         return ("pass" if reward >= 1.0 else "fail"), reward, exc_type
-    if exc_type:
-        return "infra", None, exc_type
     return "fail", 0.0, None
+
+
+_classify_outcome = classify_trial_outcome
 
 
 def _agent_started(result_data: dict[str, Any]) -> bool:
@@ -253,7 +266,7 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
             }
         )
 
-    # Reconcile against manifest.json schedule(s) by exact repeat slot count (deduplicating retries)
+    # Reconcile against manifest.json schedule(s) by exact slot IDs (reject both missing & stale/extra slots)
     for p in job_paths:
         mpath = p / "manifest.json"
         if not mpath.is_file():
@@ -264,25 +277,35 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
             integrity_errors.append(f"Corrupted manifest.json in {p}")
             continue
         p_prefix = p.resolve().as_posix() + "/"
-        expected_slots: Counter[tuple[str, str]] = Counter()
+        expected_slot_ids: set[str] = set()
+        expected_counts: Counter[tuple[str, str]] = Counter()
         for item in man.get("schedule") or []:
-            expected_slots[(str(item["task"]).split("/")[-1], str(item["arm"]))] += 1
+            t_short = str(item["task"]).split("/")[-1]
+            arm_s = str(item["arm"])
+            expected_counts[(t_short, arm_s)] += 1
+            sid = item.get("slot_id") or f"r{item.get('repeat', 1)}-{str(item['task']).replace('/', '_')}-{arm_s}"
+            expected_slot_ids.add(sid)
 
-        # Deduplicate retries of the same repeat slot (r{rep}-{task}-{arm}-try{N} -> r{rep}-{task}-{arm})
-        observed_slots: dict[tuple[str, str], set[str]] = defaultdict(set)
+        observed_slot_ids: set[str] = set()
+        observed_by_pair: dict[tuple[str, str], set[str]] = defaultdict(set)
         for r in records:
             tdir_s = str(r.get("trial_dir") or "")
             if not tdir_s.startswith(p_prefix):
                 continue
             rel_first = tdir_s[len(p_prefix) :].split("/", 1)[0]
             slot_key = re.sub(r"-try\d+$", "", rel_first)
-            observed_slots[(r["task_name"].split("/")[-1], r["arm"])].add(slot_key)
+            observed_slot_ids.add(slot_key)
+            observed_by_pair[(r["task_name"].split("/")[-1], r["arm"])].add(slot_key)
 
-        for pair, exp_n in sorted(expected_slots.items()):
-            got_n = len(observed_slots.get(pair, set()))
-            if got_n < exp_n:
+        for sid in sorted(expected_slot_ids - observed_slot_ids):
+            integrity_errors.append(f"Scheduled slot missing from results: {sid}")
+        for sid in sorted(observed_slot_ids - expected_slot_ids):
+            integrity_errors.append(f"Unexpected/stale slot found outside manifest schedule: {sid}")
+        for pair, exp_n in sorted(expected_counts.items()):
+            got_n = len(observed_by_pair.get(pair, set()))
+            if got_n != exp_n:
                 integrity_errors.append(
-                    f"Scheduled trial slot(s) missing for task={pair[0]} arm={pair[1]}: observed {got_n}/{exp_n}"
+                    f"Scheduled trial slot count mismatch for task={pair[0]} arm={pair[1]}: observed {got_n}/{exp_n}"
                 )
 
     by_arm: dict[str, list[dict[str, Any]]] = defaultdict(list)

@@ -236,6 +236,45 @@ def ensure_bucket(bucket, key):
         }
     return bucket[key]
 
+ALLOWED_AGENTS = {
+    "build", "plan", "architect", "artist", "designer", "explorer",
+    "reviewer", "security-reviewer", "explore", "general", "compaction", "title",
+}
+ALLOWED_SUBAGENT_TARGETS = {
+    "architect", "artist", "designer", "explorer", "reviewer", "security-reviewer", "explore", "general",
+}
+ALLOWED_TOOLS = {
+    "read", "write", "edit", "shell", "bash", "glob", "grep", "subagent", "skill",
+    "question", "webfetch", "websearch", "todowrite", "todoread", "list", "patch",
+    "multiedit", "lsp", "batch", "execute",
+}
+ALLOWED_PROVIDERS = {"github-copilot", "openai", "opencode-go", "anthropic", "google", "scoped", "mock"}
+ALLOWED_VARIANTS = {"low", "medium", "high", "xhigh", "max"}
+allowed_skills = set(meta.get("allowed_skills") or []) | {"opencode", "report"}
+
+
+def sanitize_agent(raw):
+    s = str(raw or "").strip().lower()
+    return s if s in ALLOWED_AGENTS else "other_agent"
+
+
+def sanitize_model(raw_prov, raw_mid, raw_var):
+    bare = str(raw_mid or "").split("/")[-1].split("#")[0].strip()
+    if bare not in pricing:
+        digest = hashlib.sha256(f"{raw_prov}/{raw_mid}#{raw_var}".encode("utf-8")).hexdigest()[:8]
+        return f"unpriced:{digest}", None
+    prov = str(raw_prov or "").strip().lower()
+    if not prov and "/" in str(raw_mid or ""):
+        prov = str(raw_mid).split("/", 1)[0].strip().lower()
+    var = str(raw_var or "").strip().lower()
+    if not var and "#" in str(raw_mid or ""):
+        var = str(raw_mid).split("#", 1)[1].strip().lower()
+    key = f"{prov}/{bare}" if prov in ALLOWED_PROVIDERS else bare
+    if var in ALLOWED_VARIANTS:
+        key = f"{key}#{var}"
+    return key, pricing[bare]
+
+
 for row in conn.execute(
     "SELECT id, session_id, type, data FROM session_message ORDER BY time_created ASC, seq ASC"
 ):
@@ -255,36 +294,29 @@ for row in conn.execute(
     except Exception:
         data = {}
 
-    agent = str(data.get("agent") or data.get("agentID") or sess.get("agent") or "unknown")
+    agent = sanitize_agent(data.get("agent") or data.get("agentID") or sess.get("agent"))
     msg_agent[row["id"]] = agent
 
     model_obj = data.get("model")
+    raw_prov, raw_mid, raw_var = "", "", ""
     if isinstance(model_obj, dict):
-        prov = model_obj.get("providerID") or ""
-        mid = model_obj.get("id") or model_obj.get("modelID") or ""
-        var = model_obj.get("variant")
-        model_key = f"{prov}/{mid}" if prov and mid else (mid or "unknown")
-        if var:
-            model_key = f"{model_key}#{var}"
+        raw_prov = model_obj.get("providerID") or ""
+        raw_mid = model_obj.get("id") or model_obj.get("modelID") or ""
+        raw_var = model_obj.get("variant") or ""
     else:
-        prov = data.get("providerID") or ""
-        mid = data.get("modelID") or data.get("model") or ""
-        if prov and mid and "/" not in str(mid):
-            model_key = f"{prov}/{mid}"
-        elif mid:
-            model_key = str(mid)
-        else:
+        raw_prov = data.get("providerID") or ""
+        raw_mid = data.get("modelID") or data.get("model") or ""
+        if not raw_mid:
             sm = sess.get("model") or ""
             try:
                 smd = json.loads(sm) if isinstance(sm, str) and sm.startswith("{") else {}
-                if smd.get("providerID") and smd.get("id"):
-                    model_key = f"{smd['providerID']}/{smd['id']}"
-                    if smd.get("variant"):
-                        model_key += f"#{smd['variant']}"
-                else:
-                    model_key = str(sm) or "unknown"
+                raw_prov = smd.get("providerID") or ""
+                raw_mid = smd.get("id") or sm
+                raw_var = smd.get("variant") or ""
             except Exception:
-                model_key = str(sm) or "unknown"
+                raw_mid = str(sm)
+
+    model_key, rates = sanitize_model(raw_prov, raw_mid, raw_var)
 
     tok = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
     cache = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
@@ -294,8 +326,6 @@ for row in conn.execute(
     t_cread = int(cache.get("read") or tok.get("cacheRead") or 0)
     t_cwrite = int(cache.get("write") or tok.get("cacheWrite") or 0)
 
-    bare = model_key.split("/")[-1].split("#")[0]
-    rates = pricing.get(bare)
     if rates is None:
         unpriced.add(model_key)
         step_cost = 0.0
@@ -341,25 +371,28 @@ subagent_continued = 0
 skills_invoked = {}
 
 for row in conn.execute("SELECT message_id, session_id, data FROM session_part WHERE type = 'tool'"):
-    caller = msg_agent.get(row["message_id"]) or str(by_id.get(row["session_id"], {}).get("agent") or "unknown")
+    caller = msg_agent.get(row["message_id"]) or sanitize_agent(by_id.get(row["session_id"], {}).get("agent"))
     try:
         d = json.loads(row["data"] or "{}")
     except Exception:
         continue
-    tname = str(d.get("tool") or d.get("name") or "unknown")
+    raw_tname = str(d.get("tool") or d.get("name") or "").strip().lower()
+    tname = raw_tname if raw_tname in ALLOWED_TOOLS else "other_tool"
     tb = tools_by_caller.setdefault(caller, {})
     tb[tname] = tb.get(tname, 0) + 1
     state = d.get("state") if isinstance(d.get("state"), dict) else {}
     inp = state.get("input") if isinstance(state.get("input"), dict) else {}
     if tname == "subagent":
-        target = str(inp.get("agent") or "unknown")
+        raw_target = str(inp.get("agent") or "").strip().lower()
+        target = raw_target if raw_target in ALLOWED_SUBAGENT_TARGETS else "other_agent"
         subagent_by_target[target] = subagent_by_target.get(target, 0) + 1
         if inp.get("sessionID"):
             subagent_continued += 1
         else:
             subagent_new += 1
     elif tname == "skill":
-        sid = str(inp.get("id") or "unknown")
+        raw_sid = str(inp.get("id") or "").strip()
+        sid = raw_sid if raw_sid in allowed_skills else "other_skill"
         skills_invoked[sid] = skills_invoked.get(sid, 0) + 1
 
 conn.close()
@@ -552,13 +585,14 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
             self._arm["agent_model_overrides"] = overrides
         self._allow_host_creds = str(allow_host_credentials).lower() in {"1", "true", "yes"}
         self._untrusted_dataset = str(untrusted_dataset).lower() in {"1", "true", "yes"}
-        self._third_party_plugins = list(self._arm.get("third_party_plugins") or [])
+        cfg_plugins = list((self._arm.get("opencode_config") or {}).get("plugins") or [])
+        self._third_party_plugins = list(dict.fromkeys([*(self._arm.get("third_party_plugins") or []), *cfg_plugins]))
 
         # HARD SECURITY BARRIERS
         if self._auth_mode == "host_export":
             if self._third_party_plugins:
                 raise RuntimeError(
-                    f"Security policy violation: arm {arm!r} declares third_party_plugins "
+                    f"Security policy violation: arm {arm!r} declares plugins "
                     f"{self._third_party_plugins} and cannot run with auth_mode='host_export'."
                 )
             if self._untrusted_dataset:
@@ -574,11 +608,11 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
 
         self._scoped_api_key_env = scoped_api_key_env or self._arm.get("scoped_api_key_env") or "BENCH_SCOPED_API_KEY"
         self._scoped_base_url = scoped_base_url or self._arm.get("scoped_base_url") or os.environ.get("BENCH_SCOPED_BASE_URL")
-        if self._auth_mode == "scoped_env" and str(self._arm["model"]).startswith("scoped/"):
+        if self._auth_mode == "scoped_env":
             if not self._scoped_base_url:
                 raise ValueError(
-                    f"Arm {arm!r} uses scoped provider model {self._arm['model']!r} but no "
-                    "scoped_base_url / BENCH_SCOPED_BASE_URL was provided."
+                    f"Arm {arm!r} uses auth_mode='scoped_env' (model={self._arm['model']!r}) "
+                    "but no scoped_base_url / BENCH_SCOPED_BASE_URL was provided."
                 )
 
         raw_providers = auth_providers or self._arm.get("auth_providers") or self._cfg.get("default_auth_providers") or ["github-copilot"]
@@ -668,17 +702,39 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
                 }
             }
         elif self._auth_mode == "scoped_env" and self._scoped_base_url:
-            prov_name = str(self._arm["model"]).split("/")[0]
-            bare_model = str(self._arm["model"]).split("/")[-1].split("#")[0]
-            config.setdefault("providers", {})[prov_name] = {
-                "package": "@opencode/ai/providers/openai-compatible",
-                "name": f"Scoped Benchmark Provider ({prov_name})",
-                "settings": {
-                    "baseURL": self._scoped_base_url,
-                    "apiKey": "{env:BENCH_SCOPED_API_KEY}",
-                },
-                "models": {bare_model: {}},
-            }
+            # Configure scoped OpenAI-compatible provider for primary model AND any specialist providers
+            prov_models: dict[str, set[str]] = {}
+            all_model_specs = [str(self._arm["model"])]
+            agents_dir_rel = self._arm.get("agents_dir")
+            if agents_dir_rel:
+                for md in sorted((TOOLKIT_ROOT / agents_dir_rel).glob("*.md")):
+                    ov = (self._arm.get("agent_model_overrides") or {}).get(md.stem)
+                    if ov and ov.get("model"):
+                        all_model_specs.append(str(ov["model"]))
+                    else:
+                        for line in md.read_text(encoding="utf-8").splitlines():
+                            if line.startswith("model:"):
+                                all_model_specs.append(line.split(":", 1)[1].strip())
+                                break
+            for spec in all_model_specs:
+                if "/" in spec:
+                    p_name, rest = spec.split("/", 1)
+                else:
+                    p_name, rest = "scoped", spec
+                bare = rest.split("#", 1)[0].strip()
+                if bare:
+                    prov_models.setdefault(p_name.strip(), set()).add(bare)
+            providers_cfg = config.setdefault("providers", {})
+            for p_name, bare_set in sorted(prov_models.items()):
+                providers_cfg[p_name] = {
+                    "package": "@opencode/ai/providers/openai-compatible",
+                    "name": f"Scoped Benchmark Provider ({p_name})",
+                    "settings": {
+                        "baseURL": self._scoped_base_url,
+                        "apiKey": "{env:BENCH_SCOPED_API_KEY}",
+                    },
+                    "models": {m: {} for m in sorted(bare_set)},
+                }
         return config
 
     def _export_host_auth(self) -> str:
@@ -728,10 +784,14 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
             "tar -xzf /tmp/opencode-cli.tgz -C /tmp/oc-extract && "
             f"install -m 755 /tmp/oc-extract/package/bin/opencode {_BINARY_PATH} && "
             "rm -rf /tmp/oc-extract /tmp/opencode-cli.tgz && "
-            f"(id -u {_AGENT_USER} >/dev/null 2>&1 || "
-            f"(command -v useradd >/dev/null 2>&1 && useradd -u {_AGENT_UID} -m -s /bin/sh {_AGENT_USER}) || "
-            f"(command -v adduser >/dev/null 2>&1 && adduser -u {_AGENT_UID} -D -s /bin/sh {_AGENT_USER})) && "
-            f"chown -R {_AGENT_USER}:{_AGENT_USER} /opt/opencode-cache && chmod -R 755 /opt/opencode-cache && "
+            f"if id -u {_AGENT_USER} >/dev/null 2>&1; then "
+            f'  test "$(id -u {_AGENT_USER})" = "{_AGENT_UID}" || {{ echo "Pre-existing {_AGENT_USER} UID mismatch"; exit 1; }}; '
+            f"else "
+            f"  (command -v useradd >/dev/null 2>&1 && useradd -u {_AGENT_UID} -m -s /bin/sh {_AGENT_USER}) || "
+            f"  (command -v adduser >/dev/null 2>&1 && adduser -u {_AGENT_UID} -D -s /bin/sh {_AGENT_USER}); "
+            f"fi && "
+            f'test "$(id -u {_AGENT_USER})" = "{_AGENT_UID}" && '
+            f"chown -R {_AGENT_UID}:{_AGENT_UID} /opt/opencode-cache && chmod -R 755 /opt/opencode-cache && "
             "chown root:root /opt/bench-collector && chmod 700 /opt/bench-collector && "
             "(command -v git >/dev/null 2>&1 && git config --system --add safe.directory '*' || true) && "
             f'{_BINARY_PATH} --version | grep -qx "opencode v{self._opencode_version}"',
@@ -769,32 +829,73 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
         *,
         env: dict[str, str] | None = None,
     ) -> Any:
-        """Run agent workload strictly as unprivileged benchagent (never root)."""
-        return await environment.exec(command=command, env=env, user=_AGENT_USER)
+        """Run agent workload strictly as verified numeric UID/GID (never root)."""
+        return await environment.exec(command=command, env=env, user=f"{_AGENT_UID}:{_AGENT_UID}")
 
     @override
     async def configure(self, environment: BaseEnvironment) -> None:
         logs_dir_posix = self.environment_logs_dir.as_posix()
         await self.exec_as_root(
             environment,
+            "set -euo pipefail; "
             f"mkdir -p {_RUNTIME_ROOT}/xdg-config/opencode {_RUNTIME_ROOT}/xdg-data/opencode "
             f"{_RUNTIME_ROOT}/xdg-state/opencode {_RUNTIME_ROOT}/logs {shlex.quote(logs_dir_posix)} && "
-            f"chown -R {_AGENT_USER}:{_AGENT_USER} {_RUNTIME_ROOT} && chmod -R 700 {_RUNTIME_ROOT} && "
+            f"chown -R {_AGENT_UID}:{_AGENT_UID} {_RUNTIME_ROOT} && chmod -R 700 {_RUNTIME_ROOT} && "
+            f'logs_uid=$(python3 -c "import os; print(os.stat({logs_dir_posix!r}).st_uid)") && '
+            f'test "$logs_uid" != "{_AGENT_UID}" && '
             f"chmod 755 {shlex.quote(logs_dir_posix)} && "
-            f'wd="$(pwd)"; if [ "$wd" != "/" ] && [ -d "$wd" ]; then chown -R {_AGENT_USER}:{_AGENT_USER} "$wd"; fi && '
-            f"(test -d /workspace && chown -R {_AGENT_USER}:{_AGENT_USER} /workspace || true)",
+            f"(test -d /workspace && ! test -L /workspace && chown -R {_AGENT_UID}:{_AGENT_UID} /workspace || true)",
         )
+
+    async def _reap_unprivileged_processes(self, environment: BaseEnvironment) -> None:
+        """Stop and reap any lingering processes owned by _AGENT_UID before collecting metrics."""
+        reap_py = (
+            "import os, signal, time\n"
+            f"target_uid = {_AGENT_UID}\n"
+            "for sig in (signal.SIGTERM, signal.SIGKILL):\n"
+            "    found = False\n"
+            "    for entry in os.listdir('/proc'):\n"
+            "        if not entry.isdigit(): continue\n"
+            "        try:\n"
+            "            st = os.stat(f'/proc/{entry}')\n"
+            "            if st.st_uid == target_uid:\n"
+            "                os.kill(int(entry), sig)\n"
+            "                found = True\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "    if not found: break\n"
+            "    time.sleep(0.2)\n"
+        )
+        res = await self.exec_as_root(environment, f"python3 -c {shlex.quote(reap_py)}")
+        if res.return_code != 0:
+            raise RuntimeError("Failed to reap unprivileged container processes")
 
     async def _import_transient_host_auth(
         self, environment: BaseEnvironment, env: dict[str, str]
     ) -> None:
+        # Refuse host_export if the task workspace embeds project-local OpenCode plugins
+        plug_check = await self.exec_as_root(
+            environment,
+            "python3 -c 'import os, pathlib, re, sys\n"
+            "ws = pathlib.Path(\"/workspace\")\n"
+            "if (ws / \".opencode\" / \"plugins\").exists(): sys.exit(2)\n"
+            "for name in (\"opencode.json\", \"opencode.jsonc\", \".opencode/opencode.json\", \".opencode/opencode.jsonc\"):\n"
+            "    p = ws / name\n"
+            "    if p.is_file() and re.search(r\"\\\"plugins\\\"\", p.read_text(errors=\"ignore\")): sys.exit(2)\n"
+            "sys.exit(0)'",
+        )
+        if plug_check.return_code != 0:
+            raise RuntimeError(
+                "Security policy violation: task workspace declares project-local OpenCode plugins; "
+                "refusing auth_mode='host_export'."
+            )
         auth_json = self._export_host_auth()
         remote_auth = f"/tmp/oc-auth-{uuid.uuid4().hex}.json"
         await self._upload_config_text(
             environment, content=auth_json, remote_path=remote_auth, filename="auth.json"
         )
         await self.exec_as_root(
-            environment, f"chown {_AGENT_USER}:{_AGENT_USER} {shlex.quote(remote_auth)} && chmod 600 {shlex.quote(remote_auth)}"
+            environment, f"chown {_AGENT_UID}:{_AGENT_UID} {shlex.quote(remote_auth)} && chmod 600 {shlex.quote(remote_auth)}"
         )
         try:
             await self._exec_unprivileged(
@@ -806,16 +907,18 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
     async def _scrub_container_credentials(self, environment: BaseEnvironment) -> None:
         """Delete credential rows from container SQLite before returning control to verifier."""
         db_path = f"{_RUNTIME_ROOT}/xdg-data/opencode/opencode.db"
-        await self.exec_as_root(
-            environment,
-            f"python3 -c 'import sqlite3, os; p={db_path!r}\n"
+        scrub_py = (
+            f"import sqlite3, os\np={db_path!r}\n"
             "if os.path.isfile(p):\n"
-            "  c=sqlite3.connect(p)\n"
-            "  for t in (\"credential\", \"env_secret\"):\n"
-            "    try: c.execute(f\"DELETE FROM {t}\")\n"
-            "    except Exception: pass\n"
-            "  c.commit(); c.close()' 2>/dev/null || true",
+            "    c=sqlite3.connect(p)\n"
+            "    tables={r[0] for r in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\")}\n"
+            "    for t in ('credential', 'env_secret'):\n"
+            "        if t in tables: c.execute(f'DELETE FROM {t}')\n"
+            "    c.commit(); c.close()\n"
         )
+        res = await self.exec_as_root(environment, f"python3 -c {shlex.quote(scrub_py)}")
+        if res.return_code != 0:
+            raise RuntimeError("Failed to scrub container SQLite credentials")
 
     async def _ensure_runtime_prepared(self, environment: BaseEnvironment) -> dict[str, str]:
         env = self._runtime_env()
@@ -897,9 +1000,9 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
                         )
                         await environment.upload_file(f, rpath)
 
-        # Ensure runtime config/data/state belong exclusively to unprivileged benchagent
+        # Ensure runtime config/data/state belong exclusively to numeric _AGENT_UID
         await self.exec_as_root(
-            environment, f"chown -R {_AGENT_USER}:{_AGENT_USER} {_RUNTIME_ROOT} && chmod -R u+rwX,go-rwx {_RUNTIME_ROOT}"
+            environment, f"chown -R {_AGENT_UID}:{_AGENT_UID} {_RUNTIME_ROOT} && chmod -R u+rwX,go-rwx {_RUNTIME_ROOT}"
         )
 
         if self._auth_mode == "host_export":
@@ -932,6 +1035,7 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
     async def _collect_aggregate_metrics_in_container(
         self, environment: BaseEnvironment
     ) -> None:
+        allowed_skills = sorted(Path(p).name for p in (self._arm.get("skill_paths") or []))
         meta = {
             "arm": self._arm_name,
             "arm_label": self._arm.get("label", self._arm_name),
@@ -939,6 +1043,7 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
             "model": self._arm["model"],
             "auth_mode": self._auth_mode,
             "third_party_plugins": self._third_party_plugins,
+            "allowed_skills": allowed_skills,
             "completed_turns": self._turn_index,
             "turn_timings": self._turn_timings,
             "error_classes": self._error_classes,
@@ -953,12 +1058,14 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
         out_path = (self.environment_logs_dir / "trial-metrics.json").as_posix()
         db_path = f"{_RUNTIME_ROOT}/xdg-data/opencode/opencode.db"
         try:
-            await self.exec_as_root(
+            res = await self.exec_as_root(
                 environment,
                 f"python3 {_COLLECTOR_PATH} {shlex.quote(db_path)} "
                 f"/opt/bench-collector/pricing.json {shlex.quote(meta_path)} {shlex.quote(out_path)} && "
                 f"chmod 444 {shlex.quote(out_path)}",
             )
+            if res.return_code != 0:
+                raise RuntimeError("In-container metrics collector exited non-zero")
         finally:
             await self.exec_as_root(environment, f"rm -f {shlex.quote(meta_path)}")
 
@@ -997,7 +1104,7 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
         stale_metrics = (self.environment_logs_dir / "trial-metrics.json").as_posix()
         await self.exec_as_root(
             environment,
-            f"rm -f {shlex.quote(stale_metrics)} && chown {_AGENT_USER}:{_AGENT_USER} {shlex.quote(instr_path)} && chmod 600 {shlex.quote(instr_path)}",
+            f"rm -f {shlex.quote(stale_metrics)} && chown {_AGENT_UID}:{_AGENT_UID} {shlex.quote(instr_path)} && chmod 600 {shlex.quote(instr_path)}",
         )
 
         t0 = time.monotonic()
@@ -1024,43 +1131,54 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
             raise
         finally:
             elapsed = round(time.monotonic() - t0, 2)
+            finalize_error: Exception | None = None
 
             async def _finalize() -> None:
                 nonlocal classified_error
-                await self.exec_as_root(environment, f"rm -f {shlex.quote(instr_path)}")
-                probe = await self.exec_as_root(
-                    environment, f"python3 {_ERROR_CLASSIFIER_PATH} {shlex.quote(turn_log)}"
-                )
-                summary = json.loads((probe.stdout or "{}").strip() or "{}")
-                if summary.get("sid"):
-                    self._native_session_id = summary["sid"]
-                if summary.get("error_class"):
-                    classified_error = str(summary["error_class"])
-                    self._error_classes.append(classified_error)
-                elif run_rc_failed:
-                    classified_error = "NonZeroAgentExitCodeError"
-                    self._error_classes.append(classified_error)
+                try:
+                    # 1. Stop and reap any lingering unprivileged workload processes BEFORE collecting
+                    await self._reap_unprivileged_processes(environment)
+                    await self.exec_as_root(environment, f"rm -f {shlex.quote(instr_path)}")
+                    probe = await self.exec_as_root(
+                        environment, f"python3 {_ERROR_CLASSIFIER_PATH} {shlex.quote(turn_log)}"
+                    )
+                    summary = json.loads((probe.stdout or "{}").strip() or "{}")
+                    if summary.get("sid"):
+                        self._native_session_id = summary["sid"]
+                    if summary.get("error_class"):
+                        classified_error = str(summary["error_class"])
+                        self._error_classes.append(classified_error)
+                    elif run_rc_failed:
+                        classified_error = "NonZeroAgentExitCodeError"
+                        self._error_classes.append(classified_error)
 
-                self._turn_timings.append(
-                    {
-                        "turn": self._turn_index,
-                        "resumed": bool(self._resume),
-                        "elapsed_sec": elapsed,
-                        "events": int(summary.get("events") or 0),
-                        "cancelled": cancelled,
-                    }
-                )
-                await self._collect_aggregate_metrics_in_container(environment)
-                # Scrub raw turn logs AND container SQLite credential rows before verifier runs!
-                await self.exec_as_root(
-                    environment, f"rm -f {shlex.quote(turn_log)} {shlex.quote(stderr_log)}"
-                )
-                await self._scrub_container_credentials(environment)
+                    self._turn_timings.append(
+                        {
+                            "turn": self._turn_index,
+                            "resumed": bool(self._resume),
+                            "elapsed_sec": elapsed,
+                            "events": int(summary.get("events") or 0),
+                            "cancelled": cancelled,
+                        }
+                    )
+                    await self._collect_aggregate_metrics_in_container(environment)
+                finally:
+                    # 2. INDEPENDENT scrubbing finally: ALWAYS remove raw logs & scrub SQLite credentials
+                    # even if error classification or metrics collection fails!
+                    await self.exec_as_root(
+                        environment, f"rm -f {shlex.quote(turn_log)} {shlex.quote(stderr_log)} {shlex.quote(instr_path)}"
+                    )
+                    await self._scrub_container_credentials(environment)
 
             try:
                 await asyncio.shield(_finalize())
-            except Exception:
-                pass
+            except Exception as exc:
+                finalize_error = exc
+
+        if finalize_error is not None and not cancelled:
+            raise RuntimeError(
+                f"Benchmark turn finalization/scrubbing failed on arm {self._arm_name}: {type(finalize_error).__name__}"
+            ) from finalize_error
 
         if classified_error is not None:
             exc_cls = _ERROR_CLASS_MAP.get(classified_error, NonZeroAgentExitCodeError)

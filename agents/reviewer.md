@@ -14,11 +14,6 @@ permission:
     "git log*": allow
     "git show*": allow
     "git ls-files*": allow
-    "git -C * status*": allow
-    "git -C * diff*": allow
-    "git -C * log*": allow
-    "git -C * show*": allow
-    "git -C * ls-files*": allow
 ---
 Review the current diff (`git status`, `git diff`) and targeted reads of changed files. Skip unrelated full-repo scans.
 

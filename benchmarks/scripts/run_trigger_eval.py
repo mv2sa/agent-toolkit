@@ -153,6 +153,8 @@ def run_single_trigger_case(case: dict[str, Any], *, model: str, auth_json: str)
             timeout=90,
         )
         invoked: list[str] = []
+        had_error = False
+        had_completion = False
         for line in proc.stdout.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -161,7 +163,12 @@ def run_single_trigger_case(case: dict[str, Any], *, model: str, auth_json: str)
                 ev = json.loads(line)
             except Exception:
                 continue
-            if ev.get("type") == "tool_use":
+            etype = ev.get("type")
+            if etype == "error":
+                had_error = True
+            elif etype in ("step_finish", "text"):
+                had_completion = True
+            elif etype == "tool_use":
                 part = ev.get("part") or {}
                 if part.get("tool") == "skill":
                     sid = (part.get("state") or {}).get("input", {}).get("id")
@@ -169,19 +176,27 @@ def run_single_trigger_case(case: dict[str, Any], *, model: str, auth_json: str)
                         invoked.append(str(sid))
 
         expected = case["expected"]
-        if expected is not None:
-            passed = expected in invoked
-            kind = "positive"
-        else:
-            passed = len(invoked) == 0
-            kind = "negative"
+        kind = "positive" if expected is not None else "negative"
+        if proc.returncode != 0 or had_error or not had_completion:
+            return {
+                "id": case["id"],
+                "kind": kind,
+                "profile": case["profile"],
+                "expected": expected,
+                "invoked": invoked,
+                "status": "error",
+                "passed": None,
+                "rc": proc.returncode,
+            }
 
+        passed = (expected in invoked) if expected is not None else (len(invoked) == 0)
         return {
             "id": case["id"],
             "kind": kind,
             "profile": case["profile"],
             "expected": expected,
             "invoked": invoked,
+            "status": "pass" if passed else "fail",
             "passed": passed,
             "rc": proc.returncode,
         }
@@ -201,11 +216,12 @@ def main() -> int:
     for idx, case in enumerate(TRIGGER_CASES, 1):
         r = run_single_trigger_case(case, model=args.model, auth_json=auth_json)
         results.append(r)
-        mark = "PASS" if r["passed"] else "FAIL"
+        mark = r["status"].upper()
         print(f"[{idx:02d}/{len(TRIGGER_CASES)}] {r['id']} ({r['kind']:8s}) exp={str(r['expected']):28s} got={r['invoked']} -> {mark}", flush=True)
 
-    pos = [r for r in results if r["kind"] == "positive"]
-    neg = [r for r in results if r["kind"] == "negative"]
+    errors = [r for r in results if r["status"] == "error"]
+    pos = [r for r in results if r["kind"] == "positive" and r["status"] != "error"]
+    neg = [r for r in results if r["kind"] == "negative" and r["status"] != "error"]
     tp = sum(1 for r in pos if r["passed"])
     fp = sum(1 for r in neg if not r["passed"])
     tpr = tp / len(pos) if pos else 0.0
@@ -222,8 +238,9 @@ def main() -> int:
         "negative_fp": fp,
         "unwanted_activation_rate": round(fpr, 4),
         "unwanted_wilson_95ci": wilson_ci(fp, len(neg)),
+        "infra_errors": len(errors),
         "goals": {"activation_min": 0.90, "unwanted_max": 0.10},
-        "goals_met": tpr >= 0.90 and fpr <= 0.10,
+        "goals_met": len(errors) == 0 and len(pos) > 0 and len(neg) > 0 and tpr >= 0.90 and fpr <= 0.10,
         "cases": results,
     }
 
@@ -235,16 +252,17 @@ def main() -> int:
         f"- **Model:** `{args.model}`",
         f"- **Activation (TPR):** {tp}/{len(pos)} ({tpr*100:.1f}%) — 95% Wilson CI: {summary['activation_wilson_95ci']} (Goal: >=90%)",
         f"- **Unwanted Activation (FPR):** {fp}/{len(neg)} ({fpr*100:.1f}%) — 95% Wilson CI: {summary['unwanted_wilson_95ci']} (Goal: <=10%)",
+        f"- **Infra/Inference Errors (excluded from denominator):** {len(errors)}",
         f"- **Goals Met:** `{summary['goals_met']}`",
         "",
         "| ID | Kind | Profile | Expected | Invoked | Result |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     for r in results:
-        md.append(f"| {r['id']} | {r['kind']} | {r['profile']} | {r['expected'] or '—'} | {', '.join(r['invoked']) or '—'} | {'PASS' if r['passed'] else 'FAIL'} |")
+        md.append(f"| {r['id']} | {r['kind']} | {r['profile']} | {r['expected'] or '—'} | {', '.join(r['invoked']) or '—'} | {r['status'].upper()} |")
     (args.out_dir / "report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    print(f"\nActivation: {tp}/{len(pos)} ({tpr*100:.1f}%) | Unwanted: {fp}/{len(neg)} ({fpr*100:.1f}%)")
-    return 0
+    print(f"\nActivation: {tp}/{len(pos)} ({tpr*100:.1f}%) | Unwanted: {fp}/{len(neg)} ({fpr*100:.1f}%) | Errors: {len(errors)}")
+    return 0 if len(errors) == 0 else 2
 
 
 if __name__ == "__main__":

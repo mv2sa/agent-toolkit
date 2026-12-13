@@ -283,3 +283,43 @@ def test_attach_and_detach_reject_symlinked_parent_escape(tmp_path: Path):
     with pytest.raises(RuntimeError, match="symlinked parent"):
         detach_profile(paths, clean_repo, profile="science")
 
+
+def test_install_rolls_back_on_state_write_failure_and_rollback_validates_dir_trees(tmp_path: Path, monkeypatch):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    # Create an existing directory under ~/.config/opencode/skills/token-economy so backup snapshots a dir tree
+    pre_skill = paths.opencode_config_dir / "skills" / "token-economy"
+    pre_skill.mkdir(parents=True)
+    (pre_skill / "SKILL.md").write_text("original-skill\n", encoding="utf-8")
+
+    res1 = install_toolkit(src_repo, paths, ref="v0.1.0")
+    first_release = paths.current_link.resolve()
+
+    # Corrupt nested file inside the backed-up directory -> rollback must abort BEFORE touching live install!
+    bfile = paths.backups_dir / res1["backup_id"] / "files" / "skills" / "token-economy" / "SKILL.md"
+    bfile.write_text("TAMPERED\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="directory file tree mismatch"):
+        rollback_toolkit(paths, res1["backup_id"])
+    assert paths.current_link.resolve() == first_release
+
+    # Commit v0.2.0 and inject failure on final state_file write -> must roll back current & opencode.json!
+    (src_repo / "global" / "AGENTS.md").write_text("# v0.2.0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=src_repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "v0.2.0"], cwd=src_repo, check=True)
+    subprocess.run(["git", "tag", "v0.2.0"], cwd=src_repo, check=True)
+
+    import lib.toolkit.installer as inst_mod
+    real_save = inst_mod._save_json_private
+
+    def failing_save(path: Path, data: dict):
+        if path == paths.state_file:
+            raise OSError("simulated disk full during state publication")
+        return real_save(path, data)
+
+    monkeypatch.setattr(inst_mod, "_save_json_private", failing_save)
+    with pytest.raises(OSError, match="simulated disk full"):
+        install_toolkit(src_repo, paths, ref="v0.2.0")
+    assert paths.current_link.resolve() == first_release
+    assert json.loads(paths.state_file.read_text(encoding="utf-8"))["release_id"] == res1["release_id"]
+

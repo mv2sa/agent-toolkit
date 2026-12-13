@@ -247,10 +247,23 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
         dst.parent.mkdir(parents=True, exist_ok=True)
         # Preserve nested symlinks rather than traversing arbitrary link targets
         shutil.copytree(target, dst, symlinks=True)
+        tree_files: dict[str, str] = {}
+        tree_symlinks: dict[str, str] = {}
+        for root_s, dirs, files in os.walk(dst, followlinks=False):
+            root_p = Path(root_s)
+            for name in sorted(dirs) + sorted(files):
+                p = root_p / name
+                rel = p.relative_to(dst).as_posix()
+                if p.is_symlink():
+                    tree_symlinks[rel] = os.readlink(p)
+                elif p.is_file():
+                    tree_files[rel] = sha256_file(p)
         return {
             "path": str(target),
             "rel_key": rel_key,
             "kind": "dir",
+            "tree_files": tree_files,
+            "tree_symlinks": tree_symlinks,
         }
     return {"path": str(target), "rel_key": rel_key, "kind": "absent"}
 
@@ -282,6 +295,7 @@ def render_opencode_config(
     release_dir: Path | None = None,
     dry_run: bool = False,
     force: bool = False,
+    write_state: bool = True,
 ) -> dict[str, Any]:
     """Deterministically merge base.jsonc + machine.local.jsonc -> atomic 0600 opencode.json."""
     rel = release_dir or paths.current_link.resolve()
@@ -316,12 +330,13 @@ def render_opencode_config(
         }
 
     new_hash = atomic_write_private(dest, rendered_text, mode=0o600)
-    state["rendered_config"] = {
-        "path": str(dest),
-        "sha256": new_hash,
-        "overlay": str(overlay_path) if overlay_path.is_file() else None,
-    }
-    _save_json_private(paths.state_file, state)
+    if write_state:
+        state["rendered_config"] = {
+            "path": str(dest),
+            "sha256": new_hash,
+            "overlay": str(overlay_path) if overlay_path.is_file() else None,
+        }
+        _save_json_private(paths.state_file, state)
     return {
         "dest": str(dest),
         "sha256": new_hash,
@@ -419,30 +434,33 @@ def install_toolkit(
                 dest.unlink()
             _atomic_symlink(link_target, dest)
 
-        # Render opencode.json atomically with 0600
-        render_info = render_opencode_config(paths, release_dir=release_dir, force=force)
+        # Render opencode.json atomically with 0600 (defer state write to final transaction step)
+        render_info = render_opencode_config(
+            paths, release_dir=release_dir, force=force, write_state=False
+        )
+
+        new_state = {
+            "schema_version": 1,
+            "release_id": release_id,
+            "release_dir": str(release_dir),
+            "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "last_backup_id": backup_id,
+            "managed_links": {k: str(v) for k, v in planned.items()},
+            "rendered_config": {
+                "path": render_info["dest"],
+                "sha256": render_info["sha256"],
+                "overlay": render_info["overlay_used"],
+            },
+        }
+        _save_json_private(paths.state_file, new_state)
     except BaseException:
-        # Restore backup cleanly if any mid-install mutation fails
+        # Restore backup cleanly if any mid-install mutation or final state publication fails
         try:
             rollback_toolkit(paths, backup_id)
         except Exception:
             pass
         raise
 
-    new_state = {
-        "schema_version": 1,
-        "release_id": release_id,
-        "release_dir": str(release_dir),
-        "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "last_backup_id": backup_id,
-        "managed_links": {k: str(v) for k, v in planned.items()},
-        "rendered_config": {
-            "path": render_info["dest"],
-            "sha256": render_info["sha256"],
-            "overlay": render_info["overlay_used"],
-        },
-    }
-    _save_json_private(paths.state_file, new_state)
     return {
         "release_id": release_id,
         "release_dir": str(release_dir),
@@ -455,28 +473,50 @@ def install_toolkit(
 def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
     target = Path(entry["path"])
     kind = entry["kind"]
-    if target.is_symlink() or target.is_file():
-        target.unlink()
-    elif target.is_dir():
-        shutil.rmtree(target)
 
     if kind == "absent":
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
         return
+
     target.parent.mkdir(parents=True, exist_ok=True)
     if kind == "symlink":
-        os.symlink(entry["link_target"], str(target))
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        _atomic_symlink(Path(entry["link_target"]), target)
     elif kind == "file":
         src = backup_root / "files" / entry["rel_key"]
-        shutil.copy2(src, target)
-        if "mode" in entry:
-            os.chmod(target, int(entry["mode"]))
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        fd, tmp_name = tempfile.mkstemp(prefix=".restore-", dir=str(target.parent))
+        os.close(fd)
+        try:
+            shutil.copy2(src, tmp_name)
+            if "mode" in entry:
+                os.chmod(tmp_name, int(entry["mode"]))
+            os.replace(tmp_name, target)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
     elif kind == "dir":
         src = backup_root / "files" / entry["rel_key"]
-        shutil.copytree(src, target, symlinks=True)
+        # Stage the full directory copy beside target BEFORE touching live path
+        stage = Path(tempfile.mkdtemp(prefix=".restore-dir-", dir=str(target.parent))) / "tree"
+        try:
+            shutil.copytree(src, stage, symlinks=True)
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            elif target.is_dir():
+                shutil.rmtree(target)
+            os.replace(stage, target)
+        finally:
+            shutil.rmtree(stage.parent, ignore_errors=True)
 
 
 def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> None:
-    """Verify every backed-up artifact exists and matches its recorded hash BEFORE mutating live files."""
+    """Verify every backed-up file, symlink, and full directory tree BEFORE mutating live files."""
     for entry in manifest.get("entries") or []:
         kind = entry.get("kind")
         if kind == "file":
@@ -490,6 +530,25 @@ def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> Non
             src = backup_root / "files" / entry["rel_key"]
             if not src.is_dir():
                 raise RuntimeError(f"Corrupted backup: missing backed-up dir {src}")
+            expected_files = entry.get("tree_files")
+            expected_links = entry.get("tree_symlinks")
+            if expected_files is None or expected_links is None:
+                raise RuntimeError(f"Corrupted backup: missing recursive tree checksums for {src}")
+            actual_files: dict[str, str] = {}
+            actual_links: dict[str, str] = {}
+            for root_s, dirs, files in os.walk(src, followlinks=False):
+                root_p = Path(root_s)
+                for name in sorted(dirs) + sorted(files):
+                    p = root_p / name
+                    rel = p.relative_to(src).as_posix()
+                    if p.is_symlink():
+                        actual_links[rel] = os.readlink(p)
+                    elif p.is_file():
+                        actual_files[rel] = sha256_file(p)
+            if actual_files != expected_files:
+                raise RuntimeError(f"Corrupted backup: directory file tree mismatch for {src}")
+            if actual_links != expected_links:
+                raise RuntimeError(f"Corrupted backup: directory symlink tree mismatch for {src}")
         elif kind == "symlink":
             if not entry.get("link_target"):
                 raise RuntimeError(f"Corrupted backup: missing link_target for {entry.get('path')}")
