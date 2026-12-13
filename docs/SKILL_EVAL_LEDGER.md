@@ -7,7 +7,7 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 1. **Generic textbook/methodology skills do NOT beat control on either cheap (`luna`, `$0.10/1M`) or frontier (`sol`, `$2.00/1M`) models.** Modern reasoning models already know repro-first debugging, statistical power/assumptions, critical thinking, and handoff redaction. Adding textbook prose increases cost `+18%` to `+116%` and can actively break structured output contracts (`peer-review`: `2/2 -> 0/2` on `luna`).
 2. **Skills that encode non-public institutional rules, strict engineering contracts, or deterministic CLI guard scripts deliver `0% -> 100%` lift AND `12x–20x` model-downshift arbitrage** (`luna + skill` beats `sol` alone at `$0.004–$0.008` vs `$0.055–$0.161`).
 
-## Kept Skills (7 Total — 3 Global Core = `+299` Standing Tokens, 4 Per-Repo Profiles = `0` Global Tokens)
+## Kept Skills (7 Total — 3 Global Core = `+296` Standing Tokens, 4 Per-Repo Profiles = `0` Global Tokens; `35/35` Non-Nudged Exact Recall, `0/35` FPR)
 
 | Skill | Scope | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Kept |
 | --- | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 | `@explorer` | **KEEP** | `github-copilot/gpt-6-luna#high` (`steps: 8`) | Frontier-root heavy recon (`>15` files / `>100 KB` logs); faster on `a4` (`42s` vs `44s`) with structured 3-part handoff. |
 | `@artist` | **KEEP (explicit-only)** | `github-copilot/gemini-4-neon#high` (`steps: 18`) | Quality-first explicit visual specialist; hosts isolated `blender_*` MCP at **0 standing tokens on `build`**. |
 | `@designer` | **REJECTED (CI-blocked)** | `gemini-4-neon#high` | `+134%` Sol cost (`$0.498` vs `$0.213`, up to `$0.694`) on `a5` WCAG/ARIA/responsive dashboard with `0` pass-rate lift; redundant with Sol. |
-| `@scientist` | **DEFERRED (Issue #2)** | `openai/gpt-6.3-astra#high` | `6/6` standalone on `sci-1..3`, but `sol-direct` also solved `sci-1` via exact integer scaling; deferred in [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) pending real Lean 4 + Mathlib workstation benchmarks. |
+| `@scientist` | **DEFERRED / NOT SHIPPED (Issue #2)** | `github-copilot/gpt-6.2-sol#high` | Real Lean 4 `v4.33.1` + Mathlib (32 kernel-verified trials, 4 non-lookup theorems): `sol-direct` **8/8 (`$0.138`/pass, `77s`, `11.4` steps)** beat `scientist-sol` (`8/8`, `$0.152`, `101s`, `19.4` steps), `sol-only-scientist-sol` (`8/8`, `$0.228`, `105s`), and `scientist-neon` (`8/8`, `$0.269`, `112s`). Recommend closing [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) unless paired with an isolated Lean MCP (`lean-beam-mcp`) that beats `sol-direct`. |
 
 ## Permanently Rejected Skills (Do Not Re-Add Without New Control-Beating Evidence)
 

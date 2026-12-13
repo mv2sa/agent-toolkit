@@ -2,6 +2,14 @@
 
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
+## [1.2.1] - 2026-12-13
+### Fixed
+- **`bin/toolkit attach --profile` dynamic profile support:** Removed stale hardcoded `choices=["science", "extensions"]` so `vector` (`clean-vector-svg`), `blender` (`blender-modeling`), and future profiles under `skills/profiles/` attach cleanly; added path-traversal validation in `lib/toolkit/installer.py` and CLI regression coverage in `tests/test_toolkit_cli.py`.
+
+### Added
+- **All-7-skills non-nudged trigger eval (`benchmarks/reports/v1.2-trigger-eval-all7/report.md`):** Verified **35/35 (100.0%)** natural recall, **35/35 (100.0%)** exact single-custom-skill match, **0/35 (0.0%)** hard-negative FPR, and `0` errors across all 3 core + 4 profile skills (`+296` global core standing tokens).
+- **Real Lean 4 `v4.33.1` + Mathlib workstation `@scientist` benchmark (`benchmarks/scripts/run_lean4_scientist_eval.py`, `benchmarks/reports/round3-lean4-scientist/report.md`, [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2)):** 32 kernel-verified trials (`#print axioms ⊆ {propext, Classical.choice, Quot.sound}`, zero web access) across 4 non-Mathlib-lookup theorems (`lean-1`–`lean-4`). `sol-direct` (`build` on `gpt-6.2-sol#high`) won every metric (`8/8`, `$0.138`/pass, `77s`, `11.4` steps) over `scientist-sol` (`8/8`, `$0.152`, `101s`, `19.4` steps), `sol-only-scientist-sol` (`8/8`, `$0.228`, `105s`, `27.1` steps), and `scientist-neon` (`8/8`, `$0.269`, `112s`); `@scientist` remains unshipped.
+
 ## [1.2.0] - 2026-12-13
 ### Added
 - **Per-repo profile `skills/profiles/blender/blender-modeling/`** (headless `bpy`/`bmesh` pipeline + deterministic `scripts/verify_blend_mesh.py` + isolated stdio `scripts/blender_mcp_server.py`): proved **0 standing MCP token tax on `build`** (`10,982` vs `10,985`) via V2 `blender_*: deny` global + `allow` on `@artist`, and lifted `c1-blender-enclosure` **`1/2 -> 2/2`** on both `luna` (`$0.030`/pass) and `sol` (`$0.341`/pass, `-56%` cost, `-39%` faster).

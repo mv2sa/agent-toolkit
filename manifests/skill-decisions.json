@@ -206,7 +206,9 @@
       "id": "scientist",
       "status": "deferred_open_issue",
       "issue": "https://github.com/mv2sa/agent-toolkit/issues/2",
-      "rationale": "Scored 6/6 standalone on synthetic sci-1..sci-3, but sol-direct also solved sci-1 via exact integer scaling (SCALE=10**13). Deferred in Issue #2 pending real Lean 4 + Mathlib workstation benchmarks."
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "sol_result": "Real Lean 4 v4.33.1 + Mathlib (4 non-lookup theorems, k=2, 32 trials): sol-direct 8/8 ($0.138/pass, 77s, 11.4 steps) BEAT scientist-sol 8/8 ($0.152, 101s, 19.4 steps, +10% cost/+31% time), sol-only-scientist-sol 8/8 ($0.228, 105s, 27.1 steps, +65% cost), and scientist-neon 8/8 ($0.269, 112s, +95% cost).",
+      "rationale": "On real Lean 4 v4.33.1 + Mathlib kernel-verified proofs, build on gpt-6.2-sol#high beat prompt-wrapped @scientist on every cost/latency/step metric (and fixed self-spawn via subagent(scientist): deny). Recommend closing Issue #2 as not-shipped unless paired with an isolated Lean 4 MCP (e.g. lean-beam-mcp) proven to beat sol-direct on harder open proofs."
     }
   ]
 }

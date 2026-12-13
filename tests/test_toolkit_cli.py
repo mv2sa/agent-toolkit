@@ -322,3 +322,41 @@ def test_install_rolls_back_on_state_write_failure_and_rollback_validates_dir_tr
     assert paths.current_link.resolve() == first_release
     assert json.loads(paths.state_file.read_text(encoding="utf-8"))["release_id"] == res1["release_id"]
 
+
+def test_cli_attach_supports_all_profiles_and_rejects_traversal(tmp_path: Path):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    install_toolkit(src_repo, paths, ref="v0.1.0")
+
+    cli = REPO_ROOT / "bin" / "toolkit"
+    vec_repo = tmp_path / "vec-repo"
+    vec_repo.mkdir()
+    p_vec = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "attach", "--profile", "vector", str(vec_repo)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert ".opencode/skills/clean-vector-svg" in json.loads(p_vec.stdout)["attached"]
+
+    bl_repo = tmp_path / "bl-repo"
+    bl_repo.mkdir()
+    p_bl = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "attach", "--profile", "blender", str(bl_repo)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert ".opencode/skills/blender-modeling" in json.loads(p_bl.stdout)["attached"]
+
+    for bad_profile in ("nonexistent", "../core", "a/b"):
+        bad = subprocess.run(
+            [sys.executable, str(cli), "--home", str(fake_home), "attach", "--profile", bad_profile, str(bl_repo)],
+            capture_output=True,
+            text=True,
+        )
+        assert bad.returncode == 2
+        assert "Unknown skill profile" in bad.stderr
+
+

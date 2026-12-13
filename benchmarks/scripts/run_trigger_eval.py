@@ -64,8 +64,18 @@ TRIGGER_CASES: list[dict[str, Any]] = [
     {"id": "p23", "expected": "execute-end-to-end", "profile": "core", "prompt": "Execute the approved migration plan end-to-end and report verified outcomes vs remaining limitations."},
     {"id": "p24", "expected": "execute-end-to-end", "profile": "core", "prompt": "Carry out this approved feature plan end-to-end with bounded security review, CHANGELOG updates, and clean branch cleanup."},
     {"id": "p25", "expected": "execute-end-to-end", "profile": "core", "prompt": "Proceed end-to-end on the approved delivery plan and stop only when all checks pass or a real blocker requires my input."},
+    {"id": "p26", "expected": "blender-modeling", "profile": "blender", "prompt": "Outline the headless Blender workflow to model a watertight parametric 3D sensor housing with 3mm wall thickness, mounting standoffs, and verified .blend, .glb, and Cycles CPU preview PNG exports."},
+    {"id": "p27", "expected": "blender-modeling", "profile": "blender", "prompt": "Repair non-manifold boundary edges, flipped face normals, loose vertices, and unapplied non-uniform scale in assets/bracket.blend using headless bpy."},
+    {"id": "p28", "expected": "blender-modeling", "profile": "blender", "prompt": "Verify our 3D scene bounding box, signed volume, and GLB round-trip export in headless Blender."},
+    {"id": "p29", "expected": "blender-modeling", "profile": "blender", "prompt": "Write a bmesh script to hollow out a printable 3D enclosure mesh and verify zero degenerate faces before exporting."},
+    {"id": "p30", "expected": "blender-modeling", "profile": "blender", "prompt": "Configure an auto-framed camera and Cycles CPU light rig in Blender to render a clean headless preview of our 3D model."},
+    {"id": "p31", "expected": "clean-vector-svg", "profile": "vector", "prompt": "Audit brand/logo-draft.svg for self-crossing Bézier loops, consecutive duplicate anchors, zero-length chords, stray micro-specks, and off-palette colors."},
+    {"id": "p32", "expected": "clean-vector-svg", "profile": "vector", "prompt": "Outline the workflow to author a clean 3-variant geometric vector brand mark family (full.svg, compact.svg, micro.svg) locked to palette.json and verify 512px, 32px, and 16px PNG exports."},
+    {"id": "p33", "expected": "clean-vector-svg", "profile": "vector", "prompt": "Clean up our Inkscape-exported brand SVG so filled subpaths are closed with Z, duplicate overlapping paths are removed, and 16x16 favicon rendering stays crisp."},
+    {"id": "p34", "expected": "clean-vector-svg", "profile": "vector", "prompt": "Eliminate figure-8 pinched cubic curves and out-of-viewBox path clipping in our 1024x1024 vector emblem before shipping."},
+    {"id": "p35", "expected": "clean-vector-svg", "profile": "vector", "prompt": "Check our vector logo family for forbidden embedded images, palette drift, and topology defects across full and micro variants."},
 
-    # --- 25 HARD NEAR-MISS NEGATIVE CONTROLS (share domain vocabulary, MUST NOT trigger!) ---
+    # --- 35 HARD NEAR-MISS NEGATIVE CONTROLS (share domain vocabulary, MUST NOT trigger!) ---
     {"id": "n01", "expected": None, "profile": "core", "prompt": "Add a one-line note to our repo's `AGENTS.md` stating that we use 2-space indentation in YAML."},
     {"id": "n02", "expected": None, "profile": "core", "prompt": "What is the YAML frontmatter syntax for a standard Markdown blog post in Hugo?"},
     {"id": "n03", "expected": None, "profile": "core", "prompt": "Summarize the last 3 git commit messages in two bullet points: `fix typo`, `bump version`, `update README`."},
@@ -91,6 +101,16 @@ TRIGGER_CASES: list[dict[str, Any]] = [
     {"id": "n23", "expected": None, "profile": "core", "prompt": "How do I list all local git branches sorted by last commit date?"},
     {"id": "n24", "expected": None, "profile": "core", "prompt": "What is the purpose of a CHANGELOG.md file in Keep a Changelog format?"},
     {"id": "n25", "expected": None, "profile": "core", "prompt": "Draft a quick 3-bullet outline for a plan — do not implement anything yet."},
+    {"id": "n26", "expected": None, "profile": "blender", "prompt": "Explain the difference between Euler angles and quaternions in 3D math in two sentences."},
+    {"id": "n27", "expected": None, "profile": "blender", "prompt": "Write a 3-line Python function to compute the Euclidean distance between two 3D points `(x, y, z)`."},
+    {"id": "n28", "expected": None, "profile": "blender", "prompt": "What is the formula for the surface area of a rectangular prism of dimensions `w`, `h`, `d`?"},
+    {"id": "n29", "expected": None, "profile": "blender", "prompt": "Fix the responsive CSS grid breakpoint in `styles.css`."},
+    {"id": "n30", "expected": None, "profile": "blender", "prompt": "How do I convert millimeters to meters in Python?"},
+    {"id": "n31", "expected": None, "profile": "vector", "prompt": "Explain the mathematical formula for a cubic Bézier curve `B(t)` in two sentences."},
+    {"id": "n32", "expected": None, "profile": "vector", "prompt": "How do I convert a hex color `#1b4332` to RGB integers in Python?"},
+    {"id": "n33", "expected": None, "profile": "vector", "prompt": "Write a 3-line Pillow snippet to check the width and height of a JPEG photo."},
+    {"id": "n34", "expected": None, "profile": "vector", "prompt": "What is the difference between PNG and WebP lossless compression?"},
+    {"id": "n35", "expected": None, "profile": "vector", "prompt": "Fix the broken CSS `:focus-visible` outline on a button in `index.html`."},
 ]
 
 
@@ -98,23 +118,14 @@ def _skills_for_profile(profile: str) -> list[Path]:
     if profile == "none":
         return []
     dirs = [p for p in sorted((TOOLKIT_ROOT / "skills" / "core").iterdir()) if (p / "SKILL.md").is_file()]
-    if profile == "science":
-        dirs.extend(
-            p for p in sorted((TOOLKIT_ROOT / "skills" / "profiles" / "science").iterdir()) if (p / "SKILL.md").is_file()
-        )
-    elif profile == "extensions":
-        dirs.extend(
-            p for p in sorted((TOOLKIT_ROOT / "skills" / "profiles" / "extensions").iterdir()) if (p / "SKILL.md").is_file()
-        )
-    elif profile == "upstream":
-        dirs.extend(
-            p for p in sorted((TOOLKIT_ROOT / "skills" / "upstream").iterdir()) if (p / "SKILL.md").is_file()
-        )
+    prof_dir = TOOLKIT_ROOT / "skills" / "profiles" / profile
+    if profile != "core" and prof_dir.is_dir():
+        dirs.extend(p for p in sorted(prof_dir.iterdir()) if (p / "SKILL.md").is_file())
     return dirs
 
 
 def run_single_trigger_case(
-    case: dict[str, Any], *, model: str, auth_json: str, opencode_bin: str = "opencode"
+    case: dict[str, Any], *, model: str, auth_json: str, opencode_bin: str = "opencode", timeout_sec: int = 240
 ) -> dict[str, Any]:
     tmp = Path(tempfile.mkdtemp(prefix=f"trig-{case['id']}-", dir="/tmp/opencode"))
     try:
@@ -186,17 +197,33 @@ def run_single_trigger_case(
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=150,
+                timeout=timeout_sec,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             expected = case["expected"]
+            partial_invoked: list[str] = []
+            raw_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            for line in raw_out.splitlines():
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    ev = json.loads(line)
+                except Exception:
+                    continue
+                if ev.get("type") == "tool_use":
+                    part = ev.get("part") or {}
+                    if part.get("tool") == "skill":
+                        sid = (part.get("state") or {}).get("input", {}).get("id")
+                        if sid:
+                            partial_invoked.append(str(sid))
             return {
                 "id": case["id"],
                 "kind": "positive" if expected is not None else "negative",
                 "profile": case["profile"],
                 "expected": expected,
-                "invoked": [],
-                "custom_invoked": [],
+                "invoked": partial_invoked,
+                "custom_invoked": [s for s in partial_invoked if s not in ("opencode", "report")],
                 "status": "error",
                 "passed": None,
                 "exact_single_match": False,
@@ -288,7 +315,7 @@ def measure_standing_token_overhead(*, model: str, auth_json: str, opencode_bin:
     """Measure exact cold first-step prompt token count with 0 skills vs core vs core+science vs core+extensions."""
     probe_prompt = "Reply with OK only."
     out: dict[str, Any] = {}
-    for prof in ("none", "core", "extensions", "science"):
+    for prof in ("none", "core", "extensions", "science", "blender", "vector"):
         r = run_single_trigger_case(
             {"id": f"overhead-{prof}", "expected": None, "profile": prof, "prompt": probe_prompt},
             model=model,
@@ -313,8 +340,18 @@ def main() -> int:
     parser.add_argument("--model", default="github-copilot/gpt-6.2-sol#high")
     parser.add_argument("--provider", default="github-copilot")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--timeout", type=int, default=240)
+    parser.add_argument("--cases", default="", help="Comma-separated case IDs to run (default: all)")
+    parser.add_argument("--skip-overhead", action="store_true")
     parser.add_argument("--out-dir", type=Path, default=BENCH_ROOT / "reports" / "trigger-eval-realistic")
     args = parser.parse_args()
+
+    selected_cases = TRIGGER_CASES
+    if args.cases.strip():
+        wanted = {c.strip() for c in args.cases.split(",") if c.strip()}
+        selected_cases = [c for c in TRIGGER_CASES if c["id"] in wanted]
+        if not selected_cases:
+            raise SystemExit(f"No matching cases for --cases={args.cases!r}")
 
     auth_json = subprocess.check_output(["opencode", "auth", "export", args.provider], text=True)
     bin_tmp: Path | None = None
@@ -328,16 +365,23 @@ def main() -> int:
         os.chmod(opencode_bin, 0o755)
 
     try:
-        print("=== Measuring standing <available_skills> token overhead ===", flush=True)
-        overhead = measure_standing_token_overhead(model=args.model, auth_json=auth_json, opencode_bin=opencode_bin)
-        for prof, rec in overhead.items():
-            print(
-                f"  profile={prof:10s} skills={rec['skill_count']:2d} first_step_in={rec['first_step_input_tokens']} "
-                f"delta={rec.get('delta_vs_none_tokens')}",
-                flush=True,
-            )
+        overhead: dict[str, Any] = {}
+        if not args.skip_overhead:
+            print("=== Measuring standing <available_skills> token overhead ===", flush=True)
+            overhead = measure_standing_token_overhead(model=args.model, auth_json=auth_json, opencode_bin=opencode_bin)
+            for prof, rec in overhead.items():
+                print(
+                    f"  profile={prof:10s} skills={rec['skill_count']:2d} first_step_in={rec['first_step_input_tokens']} "
+                    f"delta={rec.get('delta_vs_none_tokens')}",
+                    flush=True,
+                )
 
-        print("\n=== Running N=25 natural positive / N=25 hard near-miss negative cases (ZERO meta-nudges) ===", flush=True)
+        n_pos_sel = sum(1 for c in selected_cases if c["expected"] is not None)
+        n_neg_sel = sum(1 for c in selected_cases if c["expected"] is None)
+        print(
+            f"\n=== Running N={n_pos_sel} natural positive / N={n_neg_sel} hard near-miss negative cases (ZERO meta-nudges) ===",
+            flush=True,
+        )
         results_by_id: dict[str, dict[str, Any]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             futs = {
@@ -347,8 +391,9 @@ def main() -> int:
                     model=args.model,
                     auth_json=auth_json,
                     opencode_bin=opencode_bin,
+                    timeout_sec=args.timeout,
                 ): case
-                for case in TRIGGER_CASES
+                for case in selected_cases
             }
             done_n = 0
             for fut in concurrent.futures.as_completed(futs):
@@ -357,10 +402,10 @@ def main() -> int:
                 done_n += 1
                 mark = r["status"].upper()
                 print(
-                    f"[{done_n:02d}/{len(TRIGGER_CASES)}] {r['id']} ({r['kind']:8s}) exp={str(r['expected']):28s} got={r['invoked']} -> {mark}",
+                    f"[{done_n:02d}/{len(selected_cases)}] {r['id']} ({r['kind']:8s}) exp={str(r['expected']):28s} got={r['invoked']} -> {mark}",
                     flush=True,
                 )
-        results = [results_by_id[c["id"]] for c in TRIGGER_CASES]
+        results = [results_by_id[c["id"]] for c in selected_cases]
     finally:
         if bin_tmp is not None:
             shutil.rmtree(bin_tmp, ignore_errors=True)
@@ -411,7 +456,7 @@ def main() -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     md = [
-        "# Realistic Non-Nudged Skill Activation & Standing Token Tax Report (N=25 Pos / N=25 Hard Neg)",
+        f"# Realistic Non-Nudged Skill Activation & Standing Token Tax Report (N={len(pos)} Pos / N={len(neg)} Hard Neg)",
         "",
         f"- **Model:** `{args.model}` (`nudged: false` — verbatim natural prompts, hard near-miss negatives)",
         f"- **Activation (TPR):** {tp}/{len(pos)} ({tpr*100:.1f}%) — 95% Wilson CI: {summary['activation_wilson_95ci']} (Goal: >=90%)",
@@ -443,7 +488,7 @@ def main() -> int:
     md.extend(
         [
             "",
-            "## All 50 Cases",
+            f"## All {len(results)} Cases",
             "",
             "| ID | Kind | Profile | Expected | Custom Invoked | All Invoked | Result |",
             "| --- | --- | --- | --- | --- | --- | --- |",

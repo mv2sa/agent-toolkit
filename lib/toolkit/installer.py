@@ -669,9 +669,17 @@ def attach_profile(
         raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
 
     release_dir = paths.current_link.resolve()
-    profile_dir = release_dir / "skills" / "profiles" / profile
-    if not profile_dir.is_dir():
-        raise ValueError(f"Unknown skill profile {profile!r} (expected {profile_dir})")
+    profiles_root = (release_dir / "skills" / "profiles").resolve()
+    available = (
+        sorted(p.name for p in profiles_root.iterdir() if p.is_dir())
+        if profiles_root.is_dir()
+        else []
+    )
+    if not profile or "/" in profile or "\\" in profile or profile in (".", ".."):
+        raise ValueError(f"Unknown skill profile {profile!r} (available: {', '.join(available) or 'none'})")
+    profile_dir = (profiles_root / profile).resolve()
+    if profile_dir.parent != profiles_root or not profile_dir.is_dir():
+        raise ValueError(f"Unknown skill profile {profile!r} (available: {', '.join(available) or 'none'})")
 
     skill_dirs = sorted(
         p for p in profile_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()

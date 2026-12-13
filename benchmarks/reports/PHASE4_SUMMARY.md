@@ -1,13 +1,30 @@
-# Phase 4 & Round 2 Empirical Benchmark Summary (`v1.2.0`)
+# Phase 4, Round 2 & Round 3 Empirical Benchmark Summary (`v1.2.1`)
 
 **Date:** 2026-12-13  
-**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate)  
-**Total Live First-Party Evaluations:** **609** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents + `@scientist` evaluation, and non-nudged activation checks  
+**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate) + workstation Lean 4 `v4.33.1` / Mathlib kernel verifier  
+**Total Live First-Party Evaluations:** **711** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents, Round 3 real Lean 4 + Mathlib `@scientist` benchmarks, and non-nudged activation checks across all 7 kept skills  
 **Infra Errors:** **0** | **Forbidden Artifact Leaks (`*.db*`, `*.jsonl`, `*.stderr*`, `*auth*`):** **0**
 
 ---
 
-## 0. Creative 3D/Vector (`c1`–`c4`) & Round 2 Final Cut (`v1.2.0`, 94 Live Evaluations)
+## 0. Round 3: All-7-Skills Trigger Eval & Real Lean 4 `v4.33.1` + Mathlib `@scientist` Benchmark (`v1.2.1`, 102 Live Evaluations)
+
+- **All-7-Skills Non-Nudged Activation ([`v1.2-trigger-eval-all7/report.md`](v1.2-trigger-eval-all7/report.md), `N=35` natural positives / `N=35` hard near-miss negatives, zero meta-nudges):**
+  - **Natural Activation (TPR):** **35/35 (100.0%)** — `5/5` on every core and profile skill including `blender-modeling` and `clean-vector-svg`.
+  - **Exact Single-Custom-Skill Match:** **35/35 (100.0%)** (zero cross-skill co-activation).
+  - **Hard Near-Miss Negative FPR:** **0/35 (0.0%)** | **Infra Errors:** **0**.
+  - **Standing `<available_skills>` Token Tax:** `+296` globally (3 core skills), `+393` (`extensions`), `+403` (`science`), `+412` (`blender`), `+416` (`vector`).
+- **Real Lean 4 `v4.33.1` + Mathlib Workstation Benchmark for `@scientist` ([`round3-lean4-scientist/report.md`](round3-lean4-scientist/report.md), [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2), 32 kernel-verified trials, zero web access, `#print axioms ⊆ {propext, Classical.choice, Quot.sound}`):**
+  - **Tasks (`k=2` each):** `lean-1-pell-diophantine`, `lean-2-erdos-straus-reduction`, `lean-3-heron-quadratic-convergence`, `lean-4-schur-polynomial-primes`.
+  - **`sol-direct` (`build` on `gpt-6.2-sol#high`):** **8/8 (100.0%)**, **`$0.138`/pass**, **`77s` avg**, **`11.4` avg steps**, `0.00` kids — **won every metric**.
+  - **`scientist-sol` (standalone `@scientist` on `gpt-6.2-sol#high`, `subagent(scientist): deny`):** **8/8 (100.0%)**, `$0.152`/pass (`+10%`), `101s` (`+31%`), `19.4` steps (`+70%`), `0.00` kids (self-spawn fixed).
+  - **`sol-only-scientist-sol` (`build` → `@scientist` on `gpt-6.2-sol#high`):** **8/8 (100.0%)**, `$0.228`/pass (`+65%`), `105s` (`+36%`), `27.1` steps (`+138%`), `1.00` kids.
+  - **`scientist-neon` (standalone `@scientist` on `gemini-4-neon#high`):** **8/8 (100.0%)**, `$0.269`/pass (`+95%`), `112s` (`+45%`), `8.6` steps, `0.00` kids.
+  - **Verdict:** Same-model prompt-wrapped `@scientist` on `gpt-6.2-sol#high` does NOT beat `build` (`sol-direct`) on real Lean 4 + Mathlib proofs; do NOT ship `agents/scientist.md` unless backed by an isolated tool boundary (e.g. `lean-beam-mcp`) proven to lift pass rate on harder open conjectures.
+
+---
+
+## 0A. Creative 3D/Vector (`c1`–`c4`) & Round 2 Final Cut (`v1.2.0`, 94 Live Evaluations)
 
 - **Zero standing MCP token tax on `build` (`creative-mcp-isolation/summary.json`):** Baseline `10,985` tokens -> unisolated `blender` MCP `11,315` (`+330`) -> **isolated (`blender_*: deny` global, `allow` on `@artist`) `10,982` (`0` standing tax on `build`)**.
 - **`blender-modeling` (`c1`, `c2` — KEEP per-repo profile):** Lifted `c1-blender-enclosure` `1/2 -> 2/2` on BOTH `luna` (`$0.030`/pass) and `sol` (`$0.341`/pass, **-56% cost**, **-39% faster** `292s` vs `481s`).

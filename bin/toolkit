@@ -42,7 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ren.add_argument("--force", action="store_true")
 
     p_att = sub.add_parser("attach", help="Attach a domain skill profile to a specific repo")
-    p_att.add_argument("--profile", required=True, choices=["science", "extensions"])
+    p_att.add_argument(
+        "--profile",
+        required=True,
+        help="Skill profile name under skills/profiles/ (e.g. science, extensions, blender, vector)",
+    )
     p_att.add_argument("repo", type=Path)
     p_att.add_argument("--dry-run", action="store_true")
 
@@ -78,7 +82,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "render":
         res = render_opencode_config(paths, dry_run=args.dry_run, force=args.force)
     elif args.cmd == "attach":
-        res = attach_profile(paths, args.repo, args.profile, dry_run=args.dry_run)
+        try:
+            res = attach_profile(paths, args.repo, args.profile, dry_run=args.dry_run)
+        except ValueError as exc:
+            parser.error(str(exc))
     elif args.cmd == "detach":
         res = detach_profile(paths, args.repo, profile=args.profile)
     elif args.cmd == "doctor":

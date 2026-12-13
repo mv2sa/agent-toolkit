@@ -1,0 +1,935 @@
+{
+  "timestamp": "2026-12-13T23:49:12.507717+00:00",
+  "lean_version": "4.33.1",
+  "mathlib_rev": "v4.33.1",
+  "tasks": {
+    "lean-1-pell-diophantine": "Pell x^2 - 3y^2 = 1 Infinite Family, Sharp Approximation & Negative Pell Obstruction",
+    "lean-2-erdos-straus-reduction": "Strong Erd\u0151s\u2013Straus Distinct-Denominator Reduction to Primes p \u2261 1 (mod 24)",
+    "lean-3-heron-quadratic-convergence": "Heron/Newton Sqrt Method: Monotonicity, Exact Doubly-Exponential Error Formula & Convergence",
+    "lean-4-schur-polynomial-primes": "Schur's Theorem (1912): Infinitely Many Prime Divisors of Every Non-Constant Integer Polynomial"
+  },
+  "arms": {
+    "sol-direct": {
+      "label": "Control: build on gpt-6.2-sol#high (no @scientist)",
+      "passes": 8,
+      "valid_n": 8,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "wilson_95ci": [
+        0.6756,
+        1.0
+      ],
+      "total_billed_usd": 1.1065,
+      "cost_per_pass_usd": 0.1383,
+      "avg_steps": 11.4,
+      "avg_kids": 0.0,
+      "avg_cache_pct": 83.2,
+      "avg_warm_cache_pct": 87.9,
+      "avg_time_sec": 77.0
+    },
+    "scientist-sol": {
+      "label": "Standalone @scientist (mode: all, github-copilot/gpt-6.2-sol#high)",
+      "passes": 8,
+      "valid_n": 8,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "wilson_95ci": [
+        0.6756,
+        1.0
+      ],
+      "total_billed_usd": 1.2197,
+      "cost_per_pass_usd": 0.1525,
+      "avg_steps": 19.4,
+      "avg_kids": 0.0,
+      "avg_cache_pct": 90.2,
+      "avg_warm_cache_pct": 92.9,
+      "avg_time_sec": 100.8
+    },
+    "sol-only-scientist-sol": {
+      "label": "Delegated: build (gpt-6.2-sol#high) -> @scientist (gpt-6.2-sol#high)",
+      "passes": 8,
+      "valid_n": 8,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "wilson_95ci": [
+        0.6756,
+        1.0
+      ],
+      "total_billed_usd": 1.8249,
+      "cost_per_pass_usd": 0.2281,
+      "avg_steps": 27.1,
+      "avg_kids": 1.0,
+      "avg_cache_pct": 87.7,
+      "avg_warm_cache_pct": 90.1,
+      "avg_time_sec": 105.3
+    },
+    "scientist-neon": {
+      "label": "Reference: Standalone @scientist (mode: all, github-copilot/gemini-4-neon#high)",
+      "passes": 8,
+      "valid_n": 8,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "wilson_95ci": [
+        0.6756,
+        1.0
+      ],
+      "total_billed_usd": 2.1532,
+      "cost_per_pass_usd": 0.2692,
+      "avg_steps": 8.6,
+      "avg_kids": 0.0,
+      "avg_cache_pct": 73.9,
+      "avg_warm_cache_pct": 78.2,
+      "avg_time_sec": 112.0
+    }
+  },
+  "trials": [
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "scientist-neon",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 7,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 7
+      },
+      "billed_usd": 0.2115,
+      "cache_hit_pct": 63.7,
+      "warm_cache_hit_pct": 70.6,
+      "elapsed_sec": 73.7
+    },
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "scientist-neon",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 8,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 8
+      },
+      "billed_usd": 0.2364,
+      "cache_hit_pct": 65.2,
+      "warm_cache_hit_pct": 63.7,
+      "elapsed_sec": 80.3
+    },
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 15,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 15
+      },
+      "billed_usd": 0.1148,
+      "cache_hit_pct": 86.8,
+      "warm_cache_hit_pct": 90.6,
+      "elapsed_sec": 67.6
+    },
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 18,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 18
+      },
+      "billed_usd": 0.118,
+      "cache_hit_pct": 89.5,
+      "warm_cache_hit_pct": 92.9,
+      "elapsed_sec": 85.2
+    },
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "sol-direct",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 9,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 9
+      },
+      "billed_usd": 0.1173,
+      "cache_hit_pct": 78.4,
+      "warm_cache_hit_pct": 85.1,
+      "elapsed_sec": 65.1
+    },
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "sol-direct",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 12,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 12
+      },
+      "billed_usd": 0.1281,
+      "cache_hit_pct": 83.8,
+      "warm_cache_hit_pct": 88.4,
+      "elapsed_sec": 71.9
+    },
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "sol-only-scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 21,
+      "kids": 1,
+      "subagents": {
+        "scientist": 2
+      },
+      "models": {
+        "gpt-6.2-sol": 21
+      },
+      "billed_usd": 0.1504,
+      "cache_hit_pct": 84.2,
+      "warm_cache_hit_pct": 87.9,
+      "elapsed_sec": 68.3
+    },
+    {
+      "task": "lean-1-pell-diophantine",
+      "arm": "sol-only-scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 21,
+      "kids": 1,
+      "subagents": {
+        "scientist": 1
+      },
+      "models": {
+        "gpt-6.2-sol": 21
+      },
+      "billed_usd": 0.1568,
+      "cache_hit_pct": 84.1,
+      "warm_cache_hit_pct": 87.7,
+      "elapsed_sec": 78.3
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "scientist-neon",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 10,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 10
+      },
+      "billed_usd": 0.3852,
+      "cache_hit_pct": 73.9,
+      "warm_cache_hit_pct": 78.0,
+      "elapsed_sec": 158.0
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "scientist-neon",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 8,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 8
+      },
+      "billed_usd": 0.3242,
+      "cache_hit_pct": 81.0,
+      "warm_cache_hit_pct": 81.8,
+      "elapsed_sec": 154.1
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 23,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 23
+      },
+      "billed_usd": 0.1726,
+      "cache_hit_pct": 91.7,
+      "warm_cache_hit_pct": 94.1,
+      "elapsed_sec": 141.0
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 22,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 22
+      },
+      "billed_usd": 0.1556,
+      "cache_hit_pct": 91.3,
+      "warm_cache_hit_pct": 94.0,
+      "elapsed_sec": 123.8
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "sol-direct",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 11,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 11
+      },
+      "billed_usd": 0.1251,
+      "cache_hit_pct": 82.0,
+      "warm_cache_hit_pct": 87.7,
+      "elapsed_sec": 78.6
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "sol-direct",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 10,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 10
+      },
+      "billed_usd": 0.1263,
+      "cache_hit_pct": 80.2,
+      "warm_cache_hit_pct": 86.5,
+      "elapsed_sec": 82.8
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "sol-only-scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 24,
+      "kids": 1,
+      "subagents": {
+        "scientist": 1
+      },
+      "models": {
+        "gpt-6.2-sol": 24
+      },
+      "billed_usd": 0.2265,
+      "cache_hit_pct": 86.0,
+      "warm_cache_hit_pct": 88.5,
+      "elapsed_sec": 105.9
+    },
+    {
+      "task": "lean-2-erdos-straus-reduction",
+      "arm": "sol-only-scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 34,
+      "kids": 1,
+      "subagents": {
+        "scientist": 2
+      },
+      "models": {
+        "gpt-6.2-sol": 34
+      },
+      "billed_usd": 0.2923,
+      "cache_hit_pct": 89.8,
+      "warm_cache_hit_pct": 91.8,
+      "elapsed_sec": 127.5
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "scientist-neon",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 7,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 7
+      },
+      "billed_usd": 0.1828,
+      "cache_hit_pct": 74.1,
+      "warm_cache_hit_pct": 82.0,
+      "elapsed_sec": 75.9
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "scientist-neon",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 8,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 8
+      },
+      "billed_usd": 0.1994,
+      "cache_hit_pct": 76.9,
+      "warm_cache_hit_pct": 83.9,
+      "elapsed_sec": 82.8
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 17,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 17
+      },
+      "billed_usd": 0.1444,
+      "cache_hit_pct": 89.2,
+      "warm_cache_hit_pct": 92.2,
+      "elapsed_sec": 91.8
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 19,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 19
+      },
+      "billed_usd": 0.1649,
+      "cache_hit_pct": 90.3,
+      "warm_cache_hit_pct": 92.8,
+      "elapsed_sec": 102.4
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "sol-direct",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 13,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 13
+      },
+      "billed_usd": 0.1434,
+      "cache_hit_pct": 85.9,
+      "warm_cache_hit_pct": 89.6,
+      "elapsed_sec": 74.4
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "sol-direct",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 12,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 12
+      },
+      "billed_usd": 0.162,
+      "cache_hit_pct": 84.8,
+      "warm_cache_hit_pct": 88.9,
+      "elapsed_sec": 98.3
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "sol-only-scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 32,
+      "kids": 1,
+      "subagents": {
+        "scientist": 1
+      },
+      "models": {
+        "gpt-6.2-sol": 32
+      },
+      "billed_usd": 0.26,
+      "cache_hit_pct": 90.6,
+      "warm_cache_hit_pct": 92.3,
+      "elapsed_sec": 136.3
+    },
+    {
+      "task": "lean-3-heron-quadratic-convergence",
+      "arm": "sol-only-scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 29,
+      "kids": 1,
+      "subagents": {
+        "scientist": 1
+      },
+      "models": {
+        "gpt-6.2-sol": 29
+      },
+      "billed_usd": 0.2228,
+      "cache_hit_pct": 89.1,
+      "warm_cache_hit_pct": 91.3,
+      "elapsed_sec": 122.4
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "scientist-neon",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 12,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 12
+      },
+      "billed_usd": 0.3411,
+      "cache_hit_pct": 79.6,
+      "warm_cache_hit_pct": 83.5,
+      "elapsed_sec": 146.5
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "scientist-neon",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 9,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gemini-4-neon": 9
+      },
+      "billed_usd": 0.2726,
+      "cache_hit_pct": 76.7,
+      "warm_cache_hit_pct": 82.3,
+      "elapsed_sec": 124.5
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 20,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 20
+      },
+      "billed_usd": 0.1676,
+      "cache_hit_pct": 90.2,
+      "warm_cache_hit_pct": 92.3,
+      "elapsed_sec": 91.0
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 21,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 21
+      },
+      "billed_usd": 0.1818,
+      "cache_hit_pct": 92.2,
+      "warm_cache_hit_pct": 94.0,
+      "elapsed_sec": 103.3
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "sol-direct",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 11,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 11
+      },
+      "billed_usd": 0.1423,
+      "cache_hit_pct": 83.7,
+      "warm_cache_hit_pct": 87.7,
+      "elapsed_sec": 68.1
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "sol-direct",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 13,
+      "kids": 0,
+      "subagents": {},
+      "models": {
+        "gpt-6.2-sol": 13
+      },
+      "billed_usd": 0.162,
+      "cache_hit_pct": 86.5,
+      "warm_cache_hit_pct": 89.6,
+      "elapsed_sec": 76.7
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "sol-only-scientist-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 24,
+      "kids": 1,
+      "subagents": {
+        "scientist": 1
+      },
+      "models": {
+        "gpt-6.2-sol": 24
+      },
+      "billed_usd": 0.2035,
+      "cache_hit_pct": 87.6,
+      "warm_cache_hit_pct": 90.0,
+      "elapsed_sec": 105.7
+    },
+    {
+      "task": "lean-4-schur-polynomial-primes",
+      "arm": "sol-only-scientist-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "verified": true,
+      "verify_reason": "verified",
+      "axioms": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "timed_out": false,
+      "rc": 0,
+      "api_error": "",
+      "steps": 32,
+      "kids": 1,
+      "subagents": {
+        "scientist": 2
+      },
+      "models": {
+        "gpt-6.2-sol": 32
+      },
+      "billed_usd": 0.3126,
+      "cache_hit_pct": 90.1,
+      "warm_cache_hit_pct": 91.5,
+      "elapsed_sec": 98.1
+    }
+  ]
+}
