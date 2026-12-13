@@ -21,8 +21,8 @@ Run `python3 scripts/summarize_telemetry.py <telemetry.json>` (or pipe `bin/tool
 5. **Model routing & lean outputs:** Start bounded deterministic work directly on a 10–20x cheaper model (`gpt-6-luna#high`) before escalating to frontier (`gpt-6.2-sol#high`); read targeted line ranges (`offset`/`limit`) and filter verbose test logs (`pytest -q`, `--tb=short`).
 
 ## Proposal Contract
-Every proposed prompt or model-routing change MUST specify:
-- **Observed metric** (exact numbers & window from redacted telemetry / benchmark report)
-- **Isolated hypothesis** (change either prompt OR model route, never both in one experiment)
+Every proposed prompt, model-routing, or **new specialist agent** change MUST go through an approved proposal issue (`.github/ISSUE_TEMPLATE/new-agent-proposal.yml` for new agents, per `CONTRIBUTING.md`) and specify:
+- **Observed metric / gap** (exact numbers & window from redacted telemetry / benchmark report)
+- **Clear success criteria & isolated hypothesis** (change either prompt OR model route, never both in one experiment)
 - **Exact minimal diff** (`global/AGENTS.md` or `agents/<name>.md`)
-- **Matched verification plan** (control vs. treatment arm, sample size, and rollback criteria)
+- **Concrete benchmark targets** (control vs. treatment arms, `k>=2–3` repeats, 0 false-positive spawns on routine edits, and rollback/rejection criteria)

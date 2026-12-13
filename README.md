@@ -50,4 +50,4 @@ uv run python scripts/fetch_runtime_cache.py
 uv run python scripts/run_bench.py --suite mock-smoke --arms mock-path-a --max-retries 0 --strict
 ```
 
-See `CHANGELOG.md`, `manifests/upstream.lock.json`, and `THIRD_PARTY_NOTICES.md` for release history and upstream attributions.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), `CHANGELOG.md`, `docs/SKILL_EVAL_LEDGER.md`, `manifests/upstream.lock.json`, and `THIRD_PARTY_NOTICES.md` for proposal governance, release history, rejected-skill ledger, and upstream attributions.

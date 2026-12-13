@@ -1,0 +1,59 @@
+name: New Agent Proposal
+description: Propose a new OpenCode V2 specialist subagent with clear success criteria and benchmark targets
+title: "[Agent Proposal]: @<agent-id>"
+labels: ["agent-proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every new specialist agent in `mv2sa/agent-toolkit` must be proposed via an issue with explicit trust boundaries, success criteria, and matched benchmark targets before merging.
+        Remember: direct execution in `build` is the default — delegated implementation writers typically add +35–94% middle-manager cost without pass-rate lift.
+
+  - type: input
+    id: agent_id
+    attributes:
+      label: Proposed Agent ID (lowercase kebab-case)
+      placeholder: e.g., perf-profiler
+    validations:
+      required: true
+
+  - type: input
+    id: model_route
+    attributes:
+      label: Proposed Model Route & Permission Profile
+      placeholder: "e.g., github-copilot/gpt-6-luna#high (read-only: edit/write/patch deny)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: gap
+    attributes:
+      label: Observed Specialist Gap & Trigger Policy
+      description: Explain why native `plan`/`build` plus the existing 6 specialists (`@architect`, `@reviewer`, `@security-reviewer`, `@designer`, `@artist`, `@explorer`) cannot handle this cleanly, and state the exact bounded invocation rule for `global/AGENTS.md`.
+    validations:
+      required: true
+
+  - type: textarea
+    id: success_criteria
+    attributes:
+      label: Clear Success Criteria
+      description: Objective quality, latency, false-positive restraint, and permission-boundary criteria.
+      placeholder: |
+        - Activates reliably on target domain tasks (>=90%)
+        - 0 false-positive invocations on routine single-file edits (`s2-clean-diff-fp`)
+        - Read-only / least-privilege tool policy enforced and tested in `tests/test_structure_and_security.py`
+    validations:
+      required: true
+
+  - type: textarea
+    id: benchmark_targets
+    attributes:
+      label: Concrete Benchmark Targets (Matched Ablation)
+      description: Specify exact Harbor tasks, control vs treatment arms (`path-a-direct` / current `path-a-delegated` vs `path-a-delegated + @<agent>`), and ship/reject thresholds.
+      placeholder: |
+        - **Target task(s) & repeats:** `<task-ids>` (k>=2–3 matched interleaved repeats)
+        - **Primary gate:** Higher pass rate than `path-a-delegated` (and `path-a-direct`) OR meaningfully lower `all_attempts_cost_per_pass_usd` / wall-clock latency at equal pass rate
+        - **Non-regression gate:** 0 false-positive spawns on `s2-clean-diff-fp`, warm cache hit >=88%, bounded call cap enforced
+        - **Prompt-vs-model check:** Isolate prompt value from model upgrade where applicable
+    validations:
+      required: true

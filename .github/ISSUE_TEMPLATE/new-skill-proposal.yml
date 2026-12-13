@@ -1,0 +1,76 @@
+name: New Skill Proposal
+description: Propose a new reusable OpenCode V2 skill with clear success criteria and Luna/Sol benchmark targets
+title: "[Skill Proposal]: <skill-id>"
+labels: ["skill-proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every new skill in `mv2sa/agent-toolkit` must be proposed via an issue with objective success criteria and benchmark targets before merging.
+        First check [`docs/SKILL_EVAL_LEDGER.md`](https://github.com/mv2sa/agent-toolkit/blob/main/docs/SKILL_EVAL_LEDGER.md) and `manifests/skill-decisions.json` — generic textbook/methodology skills are rejected unless proven to beat control.
+
+  - type: input
+    id: skill_id
+    attributes:
+      label: Proposed Skill ID (lowercase kebab-case)
+      placeholder: e.g., db-migration-check
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Target Scope
+      description: Prefer per-repo profile attachment unless universally needed across unrelated repos (global core budget <= 5).
+      options:
+        - "skills/profiles/extensions/<id> (per-repo attach, 0 global tokens)"
+        - "skills/profiles/science/<id> (per-repo attach, 0 global tokens)"
+        - "skills/profiles/<new-domain>/<id> (per-repo attach, 0 global tokens)"
+        - "skills/core/<id> (global — justify standing token cost)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Observed Problem & Institutional / Contract Gap
+      description: Cite the concrete recurring session failures, non-public institutional rules, or deterministic checks that a base model cannot reliably infer alone.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: prechecks
+    attributes:
+      label: Pre-Proposal Checks
+      options:
+        - label: Checked `manifests/skill-decisions.json` — does NOT duplicate a permanently rejected skill (or provides new counter-evidence)
+          required: true
+        - label: Not a one-off fix, project-only convention (belongs in project `AGENTS.md`), or native OpenCode V2 / OpenChamber tool
+          required: true
+        - label: Includes or plans a deterministic `scripts/` validator/helper where constraints can be checked mechanically
+          required: false
+
+  - type: textarea
+    id: success_criteria
+    attributes:
+      label: Clear Success Criteria
+      description: Define exact, objective, synonym-tolerant pass/fail conditions (zero wording-rubric tricks, zero prompt giveaways).
+      placeholder: |
+        - Control without skill fails (<100%) on no-hint realistic tasks
+        - Skill achieves >=90% pass rate on no-hint tasks with zero side-effect/security violations
+        - Standing <available_skills> token overhead <= 120 tokens
+    validations:
+      required: true
+
+  - type: textarea
+    id: benchmark_targets
+    attributes:
+      label: Concrete Benchmark Targets (Luna & Sol 2x2 + Non-Nudged Activation)
+      description: Specify the exact Harbor task(s), arms (`luna` + `sol` x `control` vs `skill`), and quantitative ship gates.
+      placeholder: |
+        - **No-hint outcome task(s):** `<task-id>` (describe objective verifier)
+        - **Outcome target (`gpt-6-luna#high` & `gpt-6.2-sol#high`, k>=2):** Must strictly beat control on pass rate OR cut `all_attempts_cost_per_pass` without pass-rate regression (ideally enabling Luna+skill arbitrage vs Sol control)
+        - **Non-nudged activation target (`N>=20` natural pos / `N>=20` hard near-miss neg):** Recall >=90%, exact single-skill >=95%, hard-neg FPR <=10%
+        - **Rejection rule:** If skill fails to beat control on both Luna and Sol after at most 1 polish round, reject and record permanently in `manifests/skill-decisions.json`.
+    validations:
+      required: true

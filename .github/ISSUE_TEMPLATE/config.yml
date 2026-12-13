@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Skill Evaluation & Rejection Ledger
+    url: https://github.com/mv2sa/agent-toolkit/blob/main/docs/SKILL_EVAL_LEDGER.md
+    about: Check permanently rejected skills and empirical Luna/Sol results before proposing a new skill.
+  - name: Contribution & Benchmark Governance
+    url: https://github.com/mv2sa/agent-toolkit/blob/main/CONTRIBUTING.md
+    about: Required end-of-run proposal flow, issue gates, and benchmark targets for new agents and skills.

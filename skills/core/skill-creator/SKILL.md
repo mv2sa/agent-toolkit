@@ -11,8 +11,8 @@ Distilled from Anthropic's `skill-creator` (Apache-2.0) and Superpowers `writing
 - **Create a skill** when a workflow is non-obvious, repeats across sessions/repos, benefits from structured gates or deterministic helper scripts, and has clear positive/negative trigger boundaries.
 - **Do not create a skill** for one-off fixes, trivial commands, project-only conventions (put those in project `AGENTS.md`), or capabilities already built natively into OpenCode V2 / OpenChamber.
 
-## Authoring Loop (RED -> GREEN -> REFACTOR)
-1. **Check overlap first:** Inspect existing core and profile skills plus native OpenCode V2/OpenChamber tools. Never create a duplicate skill.
+## Authoring Loop (ISSUE -> RED -> GREEN -> REFACTOR)
+1. **Check ledger & require a proposal issue:** Inspect `manifests/skill-decisions.json` (never re-introduce a rejected skill without new counter-evidence), existing core/profile skills, and native OpenCode V2/OpenChamber tools. Before adding a skill to `mv2sa/agent-toolkit`, ensure there is an approved GitHub proposal issue (`.github/ISSUE_TEMPLATE/new-skill-proposal.yml`) with explicit success criteria and `luna`/`sol` benchmark targets (see `CONTRIBUTING.md`).
 2. **Establish baseline (RED):** Observe or document the concrete failure mode without the skill (rationalization, skipped check, unsafe action, or wasted tokens).
 3. **Define scope & contract:**
    - **Placement:** `skills/core/<name>/` (global, strict budget `<=5` total) OR `skills/profiles/<profile>/<name>/` (per-repo attach only so unrelated repos pay zero standing `<available_skills>` token tax).

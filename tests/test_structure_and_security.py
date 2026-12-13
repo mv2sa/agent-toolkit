@@ -224,3 +224,22 @@ def test_openchamber_extension_guard_and_agent_maintainer_helper(tmp_path: Path)
         }
     )
     assert agg["ok"] and len(agg["flags"]) >= 3
+
+
+def test_agent_and_skill_proposal_governance_templates():
+    contrib = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").lower()
+    assert "gh issue create" in contrib and "success criteria" in contrib and "benchmark targets" in contrib
+    assert "end of the run" in contrib or "end-of-run" in contrib
+
+    agents_md = (REPO_ROOT / "global" / "AGENTS.md").read_text(encoding="utf-8").lower()
+    assert "github issue" in agents_md and "success criteria" in agents_md and "benchmark targets" in agents_md
+    assert "end of the run" in agents_md
+
+    tmpl_dir = REPO_ROOT / ".github" / "ISSUE_TEMPLATE"
+    for fname in ("new-skill-proposal.yml", "new-agent-proposal.yml", "config.yml"):
+        p = tmpl_dir / fname
+        assert p.is_file(), f"Missing issue template: {p}"
+        txt = p.read_text(encoding="utf-8")
+        if fname != "config.yml":
+            low = txt.lower()
+            assert "success_criteria" in low and "benchmark_targets" in low, f"Template {fname} missing required gates"

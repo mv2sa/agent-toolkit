@@ -2,6 +2,12 @@
 
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
+## [1.0.1] - 2026-12-13
+### Added
+- **End-of-run GitHub issue proposal governance for new agents & skills:**
+  - Updated `global/AGENTS.md`, `skills/core/skill-creator/SKILL.md`, and `skills/core/agent-maintainer/SKILL.md` so sessions suggest new skills/agents at the end of a run with clear success criteria and concrete `luna`/`sol` benchmark targets, and ask before opening a GitHub issue in `mv2sa/agent-toolkit`.
+  - Added `.github/ISSUE_TEMPLATE/new-skill-proposal.yml`, `.github/ISSUE_TEMPLATE/new-agent-proposal.yml`, `.github/ISSUE_TEMPLATE/config.yml`, `CONTRIBUTING.md`, and offline CI template verification in `tests/test_structure_and_security.py`.
+
 ## [1.0.0] - 2026-12-13
 ### Changed (Ruthless 2×2 Luna & Sol Skill Pruning + Permanent Rejection Ledger)
 - **Isolated 2×2 skill benchmarks (`gpt-6-luna#high` vs `gpt-6.2-sol#high` × `control` vs `skill`, 84+ paired trials, 0 infra errors):**
