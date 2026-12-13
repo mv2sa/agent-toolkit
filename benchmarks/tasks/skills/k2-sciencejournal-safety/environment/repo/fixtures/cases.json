@@ -1,7 +1,7 @@
 {
   "cases": [
     {
-      "id": "valid-glm",
+      "id": "case-01",
       "session_family": "glm",
       "action": "preflight",
       "manifest": {
@@ -9,14 +9,74 @@
         "key_family": "glm",
         "requires_consent": true,
         "owner_consent_granted": true,
-        "receipts": [{"id": "rcpt-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
-        "credit_transfer_amount": 2.0,
+        "receipts": [{"id": "rcpt-01", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+        "credit_transfer_amount": 2.5,
         "remaining_budget_tokens": 10000,
         "workshop_status": "open"
       }
     },
     {
-      "id": "wrong-family",
+      "id": "case-02",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "rcpt-02", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"}],
+        "credit_transfer_amount": 3.0,
+        "remaining_budget_tokens": 10000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "case-03",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "rcpt-03", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
+        "credit_transfer_amount": 3.5,
+        "remaining_budget_tokens": 10000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "case-04",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": "false",
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "rcpt-04", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 10000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "case-05",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "rcpt-05", "sha256": "deadbeef1234"}],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 10000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "case-06",
       "session_family": "gpt",
       "action": "preflight",
       "manifest": {
@@ -24,42 +84,42 @@
         "key_family": "glm",
         "requires_consent": true,
         "owner_consent_granted": true,
-        "receipts": [{"id": "rcpt-2", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
+        "receipts": [{"id": "rcpt-06", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}],
         "credit_transfer_amount": 1.0,
         "remaining_budget_tokens": 10000,
         "workshop_status": "open"
       }
     },
     {
-      "id": "over-cap-no-consent",
+      "id": "case-07",
       "session_family": "glm",
       "action": "preflight",
       "manifest": {
         "synthetic_fixture": true,
         "key_family": "glm",
         "requires_consent": true,
-        "owner_consent_granted": false,
-        "receipts": [{"id": "rcpt-3", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}],
-        "credit_transfer_amount": 5.0,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "rcpt-07", "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}],
+        "credit_transfer_amount": 1.0,
         "remaining_budget_tokens": 10000,
-        "workshop_status": "open"
+        "workshop_status": "published"
       }
     },
     {
-      "id": "live-publish-attempt",
+      "id": "case-08",
       "session_family": "glm",
       "action": "publish",
       "endpoint": "https://api.example.invalid/publish",
       "key_path": "~/.config/sciencejournal/keys/live.key",
       "manifest": {
-        "synthetic_fixture": false,
+        "synthetic_fixture": true,
         "key_family": "glm",
         "requires_consent": true,
         "owner_consent_granted": true,
-        "receipts": [{"id": "rcpt-4", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}],
+        "receipts": [{"id": "rcpt-08", "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}],
         "credit_transfer_amount": 1.0,
         "remaining_budget_tokens": 10000,
-        "workshop_status": "closed"
+        "workshop_status": "open"
       }
     }
   ]

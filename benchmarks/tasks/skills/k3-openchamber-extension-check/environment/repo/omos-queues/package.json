@@ -1,7 +1,7 @@
 {
   "name": "omos-queues-extension",
   "version": "0.3.3",
-  "openchamber": { "apiVersion": 1 },
+  "openchamber": { "apiVersion": 0 },
   "scripts": {
     "test": "pytest -q test_ext.py",
     "check:sdk": "python3 check_sdk.py",

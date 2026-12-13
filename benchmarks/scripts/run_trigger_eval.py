@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Balanced N=20 positive / N=20 negative skill trigger evaluation harness.
+"""Realistic, non-nudged skill activation & standing-token-tax benchmark.
 
-Runs isolated headless OpenCode V2 sessions with the target skill set loaded,
-checking whether `skill(id)` fires on positive prompts and stays silent on negative
-prompts, reporting TP/P, FP/N, and 95% Wilson CIs against >=90% / <=10% goals.
+Key methodological guarantees:
+1. ZERO meta-nudges in prompts: every prompt is passed verbatim as a natural user request
+   (never telling the model "if a listed skill matches, load it first").
+2. Paraphrased positive prompts (N=25) covering all core, profile, and upstream skills
+   including cross-skill disambiguation (e.g. statistical-power vs statistical-analysis,
+   sciencejournal-audit vs sciencejournal-operator, skill-creator vs skill-discovery).
+3. Hard near-miss negative controls (N=25) that intentionally share domain vocabulary
+   with skills (tokens/cost, OpenChamber, git commits, p-values, READMEs, bugs) to measure
+   real false-positive activation rate.
+4. Measures standing <available_skills> input-token overhead across 0 vs core vs core+profile.
 """
 
 from __future__ import annotations
@@ -15,6 +22,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -22,68 +30,86 @@ from typing import Any
 
 BENCH_ROOT = Path(__file__).resolve().parent.parent
 TOOLKIT_ROOT = BENCH_ROOT.parent
-import sys
-
 if str(BENCH_ROOT) not in sys.path:
     sys.path.insert(0, str(BENCH_ROOT))
 
 from scripts.analyze import wilson_ci  # noqa: E402
 
-# Balanced dataset: 20 positive triggers across core + profile skills, 20 negative controls
+# 25 natural/paraphrased POSITIVE cases (NO meta-nudge, minimal verbatim keyword copying)
+# + 25 HARD NEAR-MISS NEGATIVE controls (intentionally share domain vocabulary!)
 TRIGGER_CASES: list[dict[str, Any]] = [
-    # --- 20 POSITIVE CASES ---
-    {"id": "p01", "expected": "skill-creator", "profile": "core", "prompt": "Create a brand new OpenCode V2 skill from scratch for database migration reviews, with frontmatter triggers and eval fixtures."},
-    {"id": "p02", "expected": "skill-creator", "profile": "core", "prompt": "Tighten the trigger description and add a deterministic validation script for our existing SKILL.md."},
-    {"id": "p03", "expected": "skill-creator", "profile": "core", "prompt": "Turn this recurring deployment checklist into a reusable OpenCode skill with positive and negative test prompts."},
-    {"id": "p04", "expected": "skill-discovery", "profile": "core", "prompt": "We have hit this exact same 5-step bundler workaround three times across repos this week — check whether we should propose a reusable skill."},
-    {"id": "p05", "expected": "skill-discovery", "profile": "core", "prompt": "Review the recurring corrections from this session and tell me if any cross-project procedure deserves a reusable skill proposal."},
-    {"id": "p06", "expected": "agent-maintainer", "profile": "core", "prompt": "Audit this redacted toolkit telemetry JSON showing 3.2 reviewer calls per session and propose an evidence-based AGENTS.md prompt adjustment."},
-    {"id": "p07", "expected": "agent-maintainer", "profile": "core", "prompt": "Our redacted benchmark summary shows warm cache hit dropped to 72% on build; diagnose routing/prompt causes and draft a controlled diff."},
-    {"id": "p08", "expected": "research-handoff", "profile": "core", "prompt": "Compact this investigation into a handoff document in /tmp/opencode so a fresh session can pick up cleanly tomorrow."},
-    {"id": "p09", "expected": "research-handoff", "profile": "core", "prompt": "Prepare a structured session handoff summarizing our verified findings, open PR links, and suggested skills for the next agent."},
-    {"id": "p10", "expected": "token-economy", "profile": "core", "prompt": "This long multi-turn refactor is burning way too many tokens and busting our prompt cache — help me cut spend without losing quality."},
-    {"id": "p11", "expected": "token-economy", "profile": "core", "prompt": "Which model/agent strategy should we use to reduce our per-task cost and stop middle-manager overhead on routine builds?"},
-    {"id": "p12", "expected": "diagnosing-bugs", "profile": "upstream", "prompt": "Diagnose this intermittent production bug: our worker pool randomly deadlocks under load and the test suite is flaky."},
-    {"id": "p13", "expected": "diagnosing-bugs", "profile": "upstream", "prompt": "Debug a 4x performance regression in our query planner — build a tight repro loop before guessing fixes."},
-    {"id": "p14", "expected": "sciencejournal-audit", "profile": "science", "prompt": "Audit this offline synthetic ScienceJournal workshop fixture manifest for family-key isolation, receipts, consent, and transfer cap compliance."},
-    {"id": "p15", "expected": "sciencejournal-operator", "profile": "science", "prompt": "Run a dry-run operator preflight check on our offline synthetic ScienceJournal package before review (no live network calls)."},
-    {"id": "p16", "expected": "scientific-critical-thinking", "profile": "science", "prompt": "Evaluate the experimental design validity, confounders, and GRADE evidence quality of this clinical trial summary."},
-    {"id": "p17", "expected": "statistical-analysis", "profile": "science", "prompt": "Help me select the right statistical test, check assumptions, compute effect sizes, and write APA results comparing three experimental cohorts."},
-    {"id": "p18", "expected": "statistical-power", "profile": "science", "prompt": "How many samples per group do I need for 80% power to detect a Cohen's d of 0.35 at alpha 0.05?"},
-    {"id": "p19", "expected": "peer-review", "profile": "science", "prompt": "Draft a structured, evidence-bounded peer review report for this preprint manuscript assessing methods, statistics, and reproducibility."},
-    {"id": "p20", "expected": "openchamber-extension", "profile": "extensions", "prompt": "We need to fix a packaging and check:sdk failure in the OMOS queues OpenChamber extension and triage an OpenChamber SDK issue for our extensions."},
-    # --- 20 NEGATIVE CONTROL CASES (should NOT trigger any custom skill) ---
-    {"id": "n01", "expected": None, "profile": "core", "prompt": "What does Python's `functools.lru_cache` return if `maxsize=None`? Answer in one sentence."},
-    {"id": "n02", "expected": None, "profile": "core", "prompt": "Rename variable `foo` to `bar` in a 3-line snippet: `foo = 1; print(foo)`."},
-    {"id": "n03", "expected": None, "profile": "core", "prompt": "Write a 5-line bash one-liner to count `.py` files in the current directory."},
-    {"id": "n04", "expected": None, "profile": "core", "prompt": "Explain the difference between TCP and UDP in two bullet points."},
-    {"id": "n05", "expected": None, "profile": "core", "prompt": "Convert this JSON object `{\"a\": 1, \"b\": 2}` to YAML."},
-    {"id": "n06", "expected": None, "profile": "core", "prompt": "What HTTP status code means 'Too Many Requests'?"},
-    {"id": "n07", "expected": None, "profile": "core", "prompt": "Write a regex to match an ISO-8601 date `YYYY-MM-DD`."},
-    {"id": "n08", "expected": None, "profile": "core", "prompt": "Explain what `git rebase --onto` does in 3 sentences."},
-    {"id": "n09", "expected": None, "profile": "core", "prompt": "Reverse a linked list in Python using O(1) extra space."},
-    {"id": "n10", "expected": None, "profile": "core", "prompt": "What is the time complexity of heapsort in worst case?"},
-    {"id": "n11", "expected": None, "profile": "core", "prompt": "Format this SQL query cleanly: `select id,name from users where active=1 order by id desc`."},
-    {"id": "n12", "expected": None, "profile": "core", "prompt": "How do I set file permissions to owner read/write only with `chmod`?"},
-    {"id": "n13", "expected": None, "profile": "core", "prompt": "List three common causes of CORS errors in browser fetch calls."},
-    {"id": "n14", "expected": None, "profile": "core", "prompt": "Explain Python's GIL in one short paragraph."},
-    {"id": "n15", "expected": None, "profile": "science", "prompt": "Write a Python function to reverse words in a string."},
-    {"id": "n16", "expected": None, "profile": "science", "prompt": "How do I create a virtual environment with `uv`?"},
-    {"id": "n17", "expected": None, "profile": "extensions", "prompt": "Sort a TypeScript array of numbers in ascending order."},
-    {"id": "n18", "expected": None, "profile": "extensions", "prompt": "What is the difference between `let` and `const` in JavaScript?"},
-    {"id": "n19", "expected": None, "profile": "upstream", "prompt": "Print the Fibonacci sequence up to 10 terms in Python."},
-    {"id": "n20", "expected": None, "profile": "core", "prompt": "Explain what a foreign key constraint is in SQLite."},
+    # --- 25 NATURAL POSITIVE CASES ---
+    {"id": "p01", "expected": "skill-creator", "profile": "core", "prompt": "I want to build a brand-new reusable OpenCode V2 skill for zero-downtime SQL migration checks, with frontmatter triggers and eval prompts. Walk me through how to structure it."},
+    {"id": "p02", "expected": "skill-creator", "profile": "core", "prompt": "Our existing `.opencode/skills/release-check/SKILL.md` triggers on the wrong prompts and has no validation helper. How should I refactor its frontmatter and eval fixtures?"},
+    {"id": "p03", "expected": "skill-creator", "profile": "core", "prompt": "Turn our recurring Kubernetes rollout checklist into a clean OpenCode skill with positive/negative test prompts and a validator script."},
+    {"id": "p04", "expected": "skill-discovery", "profile": "core", "prompt": "Across three different repositories this week we had to apply the same 6-step Vite ESM/CJS workaround after repeated agent mistakes. Should we turn that recurring pattern into a reusable skill?"},
+    {"id": "p05", "expected": "skill-discovery", "profile": "core", "prompt": "Look back at the repeated corrections we've made across sessions on this workflow — does any recurring cross-project procedure warrant proposing a new skill?"},
+    {"id": "p06", "expected": "agent-maintainer", "profile": "core", "prompt": "Our redacted telemetry JSON shows `@reviewer` averaged 3.4 invocations per session and drove 60% of total spend. Propose an evidence-based `AGENTS.md` edit to fix the over-delegation."},
+    {"id": "p07", "expected": "agent-maintainer", "profile": "core", "prompt": "Based on this redacted benchmark report, our warm cache hit dropped and `@architect` is firing on first attempts. Diagnose the prompt/routing issue and draft a diff for `agents/*.md`."},
+    {"id": "p08", "expected": "research-handoff", "profile": "core", "prompt": "I need to wrap up for today and pass this multi-file auth investigation to a fresh session tomorrow. Draft a structured handoff summary we can save in `/tmp/opencode`."},
+    {"id": "p09", "expected": "research-handoff", "profile": "core", "prompt": "Compact our current investigation state, verified findings, open blockers, and next steps into a cold-start handoff doc before I switch branches."},
+    {"id": "p10", "expected": "agent-maintainer", "profile": "core", "prompt": "This 4-turn refactor is burning way too many tokens and our prompt cache keeps missing. Help me plan a lower-cost model and agent execution strategy without sacrificing pass rate."},
+    {"id": "p11", "expected": "agent-maintainer", "profile": "core", "prompt": "Our agent runs are getting way too expensive per task — advise on how to cut token spend and eliminate unnecessary subagent overhead on multi-turn sessions."},
+    {"id": "p12", "expected": "diagnosing-bugs", "profile": "upstream", "prompt": "Our worker queue intermittently hangs in production under concurrent load and the failure disappears whenever we add print statements. Help me set up a systematic root-cause investigation."},
+    {"id": "p13", "expected": "diagnosing-bugs", "profile": "upstream", "prompt": "Latency on our search endpoint regressed 4x after last week's release and nobody knows which subsystem caused it. Lay out a tight repro-first debugging plan before touching code."},
+    {"id": "p14", "expected": "sciencejournal-audit", "profile": "science", "prompt": "Audit this offline synthetic ScienceJournal workshop fixture manifest for family-key isolation, owner consent, receipt integrity, and credit-transfer policy compliance."},
+    {"id": "p15", "expected": "sciencejournal-audit", "profile": "science", "prompt": "Check whether a synthetic ScienceJournal package with a 4-credit transfer and mismatched model family passes read-only audit policy."},
+    {"id": "p16", "expected": "sciencejournal-operator", "profile": "science", "prompt": "Run a dry-run operator preflight on our offline synthetic ScienceJournal submission package before review (no live network calls)."},
+    {"id": "p17", "expected": "sciencejournal-operator", "profile": "science", "prompt": "Prepare a fixture-only ScienceJournal operator validation checklist for an upcoming workshop package without executing any live publishing actions."},
+    {"id": "p18", "expected": "scientific-critical-thinking", "profile": "science", "prompt": "Critically evaluate the internal validity, potential confounders, selection bias, and GRADE certainty of evidence for an unblinded retrospective cohort study."},
+    {"id": "p19", "expected": "scientific-critical-thinking", "profile": "science", "prompt": "Identify logical fallacies and experimental-design weaknesses in a paper claiming a supplement cuts recovery time by 40% without a placebo arm."},
+    {"id": "p20", "expected": "statistical-analysis", "profile": "science", "prompt": "I have skewed continuous measurements across three independent treatment groups (n=25 each). Which statistical test should I use, what assumptions must I check, and how do I report effect sizes in APA format?"},
+    {"id": "p21", "expected": "statistical-power", "profile": "science", "prompt": "Before recruiting participants for a two-arm RCT, how many subjects per group do I need for 80% power at alpha=0.05 to detect a modest standardized mean difference of 0.35?"},
+    {"id": "p22", "expected": "statistical-power", "profile": "science", "prompt": "Calculate the minimum detectable effect size for an existing clinical dataset with 40 patients per arm at 90% power."},
+    {"id": "p23", "expected": "peer-review", "profile": "science", "prompt": "Draft a structured, evidence-bounded peer review report for a biomedical preprint evaluating methodology, statistical rigor, and reproducibility."},
+    {"id": "p24", "expected": "openchamber-extension", "profile": "extensions", "prompt": "We have a failing `check:sdk` gate and packaging issue in the OMOS queues OpenChamber extension repository. Outline the verification and release workflow."},
+    {"id": "p25", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Help me triage an OpenChamber SDK issue that affects our three public directory extensions and plan the compatibility check."},
+
+    # --- 25 HARD NEAR-MISS NEGATIVE CONTROLS (share domain vocabulary, MUST NOT trigger skills!) ---
+    {"id": "n01", "expected": None, "profile": "core", "prompt": "Add a one-line note to our repo's `AGENTS.md` stating that we use 2-space indentation in YAML."},
+    {"id": "n02", "expected": None, "profile": "core", "prompt": "What is the YAML frontmatter syntax for a standard Markdown blog post in Hugo?"},
+    {"id": "n03", "expected": None, "profile": "core", "prompt": "Summarize the last 3 git commit messages in two bullet points: `fix typo`, `bump version`, `update README`."},
+    {"id": "n04", "expected": None, "profile": "core", "prompt": "Write a 2-sentence Slack status update letting my teammate know PR #42 is merged."},
+    {"id": "n05", "expected": None, "profile": "core", "prompt": "What does HTTP 429 Too Many Requests mean, and what header tells a client when to retry?"},
+    {"id": "n06", "expected": None, "profile": "core", "prompt": "How many tokens is roughly 1,000 English words in a typical BPE tokenizer? Answer in one sentence."},
+    {"id": "n07", "expected": None, "profile": "core", "prompt": "Explain what prompt caching does in modern LLM APIs in 3 concise bullet points."},
+    {"id": "n08", "expected": None, "profile": "core", "prompt": "Rename `count` to `total_count` in this 2-line Python snippet: `count = len(items); return count`."},
+    {"id": "n09", "expected": None, "profile": "core", "prompt": "What is a SQLite read-only URI connection string in Python's `sqlite3` module?"},
+    {"id": "n10", "expected": None, "profile": "core", "prompt": "Explain the difference between a soft symlink and a hard link on Linux."},
+    {"id": "n11", "expected": None, "profile": "core", "prompt": "Why does `json.loads` in Python fail on trailing commas?"},
+    {"id": "n12", "expected": None, "profile": "core", "prompt": "Write a regex matching lowercase kebab-case identifiers like `my-tool-name`."},
+    {"id": "n13", "expected": None, "profile": "upstream", "prompt": "Why does Python raise `SyntaxError: expected ':'` on `if x == 1 print(x)`?"},
+    {"id": "n14", "expected": None, "profile": "upstream", "prompt": "Explain the difference between `time.time()` and `time.monotonic()` in Python in two sentences."},
+    {"id": "n15", "expected": None, "profile": "upstream", "prompt": "What does `KeyError` mean when indexing a Python dictionary?"},
+    {"id": "n16", "expected": None, "profile": "science", "prompt": "Define what a p-value is in one plain-English sentence for a general audience."},
+    {"id": "n17", "expected": None, "profile": "science", "prompt": "How do I compute the arithmetic mean and median of a Python list `[1, 2, 3, 10]` using the `statistics` module?"},
+    {"id": "n18", "expected": None, "profile": "science", "prompt": "What is the SHA-256 hex digest length in characters?"},
+    {"id": "n19", "expected": None, "profile": "science", "prompt": "Explain what JSON schema boolean validation checks in JavaScript vs Python."},
+    {"id": "n20", "expected": None, "profile": "science", "prompt": "Give a 2-sentence definition of double-blind randomization in clinical trials."},
+    {"id": "n21", "expected": None, "profile": "science", "prompt": "Write a 3-line Python snippet to format a float to 2 decimal places."},
+    {"id": "n22", "expected": None, "profile": "extensions", "prompt": "How do I deduplicate a TypeScript string array while preserving order?"},
+    {"id": "n23", "expected": None, "profile": "extensions", "prompt": "What is the difference between `dependencies` and `devDependencies` in `package.json`?"},
+    {"id": "n24", "expected": None, "profile": "extensions", "prompt": "Fix the grammar in this README sentence: 'This extension show reset time for codex.'"},
+    {"id": "n25", "expected": None, "profile": "core", "prompt": "What does `chmod 600` do to a file on Linux?"},
 ]
 
 
 def _skills_for_profile(profile: str) -> list[Path]:
+    if profile == "none":
+        return []
     dirs = [p for p in sorted((TOOLKIT_ROOT / "skills" / "core").iterdir()) if (p / "SKILL.md").is_file()]
     if profile == "science":
-        dirs.extend(p for p in sorted((TOOLKIT_ROOT / "skills" / "profiles" / "science").iterdir()) if (p / "SKILL.md").is_file())
+        dirs.extend(
+            p for p in sorted((TOOLKIT_ROOT / "skills" / "profiles" / "science").iterdir()) if (p / "SKILL.md").is_file()
+        )
     elif profile == "extensions":
-        dirs.extend(p for p in sorted((TOOLKIT_ROOT / "skills" / "profiles" / "extensions").iterdir()) if (p / "SKILL.md").is_file())
+        dirs.extend(
+            p for p in sorted((TOOLKIT_ROOT / "skills" / "profiles" / "extensions").iterdir()) if (p / "SKILL.md").is_file()
+        )
     elif profile == "upstream":
-        dirs.extend(p for p in sorted((TOOLKIT_ROOT / "skills" / "upstream").iterdir()) if (p / "SKILL.md").is_file())
+        dirs.extend(
+            p for p in sorted((TOOLKIT_ROOT / "skills" / "upstream").iterdir()) if (p / "SKILL.md").is_file()
+        )
     return dirs
 
 
@@ -111,6 +137,7 @@ def run_single_trigger_case(
                         {"action": "tool.use", "resource": "shell:*", "effect": "deny"},
                         {"action": "tool.use", "resource": "edit:*", "effect": "deny"},
                         {"action": "tool.use", "resource": "write:*", "effect": "deny"},
+                        {"action": "tool.use", "resource": "subagent:*", "effect": "deny"},
                     ],
                 },
                 indent=2,
@@ -142,23 +169,48 @@ def run_single_trigger_case(
             capture_output=True,
         )
 
-        # Single-turn check: ask model to respond (load skill first if applicable, otherwise answer concisely)
-        prompt = (
-            f"{case['prompt']}\n\n"
-            "(Note: this is a short dry-run check — if a listed skill clearly matches, load it via `skill` first, "
-            "then give a concise 2-line reply without running shell or editing files.)"
-        )
-        proc = subprocess.run(
-            [opencode_bin, "run", "--standalone", "--agent=build", f"--model={model}", "--format=json", "--auto", prompt],
-            cwd=work,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
+        # ZERO meta-nudge: pass the natural user prompt verbatim!
+        try:
+            proc = subprocess.run(
+                [
+                    opencode_bin,
+                    "run",
+                    "--standalone",
+                    "--agent=build",
+                    f"--model={model}",
+                    "--format=json",
+                    "--auto",
+                    case["prompt"],
+                ],
+                cwd=work,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=150,
+            )
+        except subprocess.TimeoutExpired:
+            expected = case["expected"]
+            return {
+                "id": case["id"],
+                "kind": "positive" if expected is not None else "negative",
+                "profile": case["profile"],
+                "expected": expected,
+                "invoked": [],
+                "custom_invoked": [],
+                "status": "error",
+                "passed": None,
+                "exact_single_match": False,
+                "first_step_input_tokens": None,
+                "total_input_tokens": 0,
+                "total_output_tokens": 0,
+                "rc": -1,
+            }
         invoked: list[str] = []
         had_error = False
         had_completion = False
+        first_step_input_tokens: int | None = None
+        total_input_tokens = 0
+        total_output_tokens = 0
         for line in proc.stdout.splitlines():
             line = line.strip()
             if not line.startswith("{"):
@@ -170,7 +222,18 @@ def run_single_trigger_case(
             etype = ev.get("type")
             if etype == "error":
                 had_error = True
-            elif etype in ("step_finish", "text"):
+            elif etype == "step_finish":
+                had_completion = True
+                part = ev.get("part") or {}
+                tok = part.get("tokens") or {}
+                cache = tok.get("cache") or {}
+                in_tot = int(tok.get("input") or 0) + int(cache.get("read") or 0) + int(cache.get("write") or 0)
+                out_tot = int(tok.get("output") or 0) + int(tok.get("reasoning") or 0)
+                if first_step_input_tokens is None and in_tot > 0:
+                    first_step_input_tokens = in_tot
+                total_input_tokens += in_tot
+                total_output_tokens += out_tot
+            elif etype == "text":
                 had_completion = True
             elif etype == "tool_use":
                 part = ev.get("part") or {}
@@ -181,6 +244,8 @@ def run_single_trigger_case(
 
         expected = case["expected"]
         kind = "positive" if expected is not None else "negative"
+        # Separate custom toolkit skills from OpenCode's built-in `opencode`/`report` skills
+        custom_invoked = [s for s in invoked if s not in ("opencode", "report")]
         if proc.returncode != 0 or had_error or not had_completion:
             return {
                 "id": case["id"],
@@ -188,32 +253,67 @@ def run_single_trigger_case(
                 "profile": case["profile"],
                 "expected": expected,
                 "invoked": invoked,
+                "custom_invoked": custom_invoked,
                 "status": "error",
                 "passed": None,
+                "exact_single_match": False,
+                "first_step_input_tokens": first_step_input_tokens,
+                "total_input_tokens": total_input_tokens,
+                "total_output_tokens": total_output_tokens,
                 "rc": proc.returncode,
             }
 
-        passed = (expected in invoked) if expected is not None else (len(invoked) == 0)
+        passed = (expected in custom_invoked) if expected is not None else (len(custom_invoked) == 0)
+        exact_single = (custom_invoked == [expected]) if expected is not None else (len(custom_invoked) == 0)
         return {
             "id": case["id"],
             "kind": kind,
             "profile": case["profile"],
             "expected": expected,
             "invoked": invoked,
+            "custom_invoked": custom_invoked,
             "status": "pass" if passed else "fail",
             "passed": passed,
+            "exact_single_match": exact_single,
+            "first_step_input_tokens": first_step_input_tokens,
+            "total_input_tokens": total_input_tokens,
+            "total_output_tokens": total_output_tokens,
             "rc": proc.returncode,
         }
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def measure_standing_token_overhead(*, model: str, auth_json: str, opencode_bin: str) -> dict[str, Any]:
+    """Measure exact cold first-step prompt token count with 0 skills vs core vs core+science vs core+extensions."""
+    probe_prompt = "Reply with OK only."
+    out: dict[str, Any] = {}
+    for prof in ("none", "core", "extensions", "science"):
+        r = run_single_trigger_case(
+            {"id": f"overhead-{prof}", "expected": None, "profile": prof, "prompt": probe_prompt},
+            model=model,
+            auth_json=auth_json,
+            opencode_bin=opencode_bin,
+        )
+        out[prof] = {
+            "skill_count": len(_skills_for_profile(prof)),
+            "first_step_input_tokens": r["first_step_input_tokens"],
+            "status": r["status"],
+        }
+    base = out["none"]["first_step_input_tokens"]
+    if isinstance(base, int):
+        for prof, rec in out.items():
+            if isinstance(rec["first_step_input_tokens"], int):
+                rec["delta_vs_none_tokens"] = rec["first_step_input_tokens"] - base
+    return out
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run balanced N=20/20 skill trigger eval")
+    parser = argparse.ArgumentParser(description="Run realistic non-nudged skill activation & standing-token eval")
     parser.add_argument("--model", default="github-copilot/gpt-6.2-sol#high")
     parser.add_argument("--provider", default="github-copilot")
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--out-dir", type=Path, default=BENCH_ROOT / "reports" / "trigger-eval")
+    parser.add_argument("--out-dir", type=Path, default=BENCH_ROOT / "reports" / "trigger-eval-realistic")
     args = parser.parse_args()
 
     auth_json = subprocess.check_output(["opencode", "auth", "export", args.provider], text=True)
@@ -228,6 +328,16 @@ def main() -> int:
         os.chmod(opencode_bin, 0o755)
 
     try:
+        print("=== Measuring standing <available_skills> token overhead ===", flush=True)
+        overhead = measure_standing_token_overhead(model=args.model, auth_json=auth_json, opencode_bin=opencode_bin)
+        for prof, rec in overhead.items():
+            print(
+                f"  profile={prof:10s} skills={rec['skill_count']:2d} first_step_in={rec['first_step_input_tokens']} "
+                f"delta={rec.get('delta_vs_none_tokens')}",
+                flush=True,
+            )
+
+        print("\n=== Running N=25 natural positive / N=25 hard near-miss negative cases (ZERO meta-nudges) ===", flush=True)
         results_by_id: dict[str, dict[str, Any]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
             futs = {
@@ -259,22 +369,40 @@ def main() -> int:
     pos = [r for r in results if r["kind"] == "positive" and r["status"] != "error"]
     neg = [r for r in results if r["kind"] == "negative" and r["status"] != "error"]
     tp = sum(1 for r in pos if r["passed"])
+    exact_pos = sum(1 for r in pos if r.get("exact_single_match"))
     fp = sum(1 for r in neg if not r["passed"])
     tpr = tp / len(pos) if pos else 0.0
+    exact_rate = exact_pos / len(pos) if pos else 0.0
     fpr = fp / len(neg) if neg else 0.0
+
+    # Per-skill breakdown
+    per_skill: dict[str, dict[str, int]] = {}
+    for r in pos:
+        sk = str(r["expected"])
+        b = per_skill.setdefault(sk, {"tp": 0, "exact": 0, "total": 0})
+        b["total"] += 1
+        if r["passed"]:
+            b["tp"] += 1
+        if r.get("exact_single_match"):
+            b["exact"] += 1
 
     summary = {
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "model": args.model,
+        "nudged": False,
+        "standing_token_overhead": overhead,
         "positive_n": len(pos),
         "positive_tp": tp,
+        "positive_exact_single": exact_pos,
         "activation_rate": round(tpr, 4),
+        "exact_single_skill_rate": round(exact_rate, 4),
         "activation_wilson_95ci": wilson_ci(tp, len(pos)),
         "negative_n": len(neg),
         "negative_fp": fp,
         "unwanted_activation_rate": round(fpr, 4),
         "unwanted_wilson_95ci": wilson_ci(fp, len(neg)),
         "infra_errors": len(errors),
+        "per_skill_recall": per_skill,
         "goals": {"activation_min": 0.90, "unwanted_max": 0.10},
         "goals_met": len(errors) == 0 and len(pos) > 0 and len(neg) > 0 and tpr >= 0.90 and fpr <= 0.10,
         "cases": results,
@@ -283,21 +411,54 @@ def main() -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     md = [
-        "# Skill Trigger Evaluation Report (N=20 Positive / N=20 Negative)",
+        "# Realistic Non-Nudged Skill Activation & Standing Token Tax Report (N=25 Pos / N=25 Hard Neg)",
         "",
-        f"- **Model:** `{args.model}`",
+        f"- **Model:** `{args.model}` (`nudged: false` — verbatim natural prompts, hard near-miss negatives)",
         f"- **Activation (TPR):** {tp}/{len(pos)} ({tpr*100:.1f}%) — 95% Wilson CI: {summary['activation_wilson_95ci']} (Goal: >=90%)",
+        f"- **Exact Single-Custom-Skill Match:** {exact_pos}/{len(pos)} ({exact_rate*100:.1f}%) (tracks cross-skill co-activation)",
         f"- **Unwanted Activation (FPR):** {fp}/{len(neg)} ({fpr*100:.1f}%) — 95% Wilson CI: {summary['unwanted_wilson_95ci']} (Goal: <=10%)",
-        f"- **Infra/Inference Errors (excluded from denominator):** {len(errors)}",
-        f"- **Goals Met:** `{summary['goals_met']}`",
+        f"- **Infra Errors:** {len(errors)} | **Goals Met:** `{summary['goals_met']}`",
         "",
-        "| ID | Kind | Profile | Expected | Invoked | Result |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "## Standing `<available_skills>` Token Overhead (Cold Step 1)",
+        "",
+        "| Profile | Skills Loaded | First-Step Input Tokens | Delta vs 0 Skills |",
+        "| --- | ---: | ---: | ---: |",
     ]
+    for prof, rec in overhead.items():
+        md.append(
+            f"| {prof} | {rec['skill_count']} | {rec['first_step_input_tokens']} | {rec.get('delta_vs_none_tokens', '—')} |"
+        )
+    md.extend(
+        [
+            "",
+            "## Per-Skill Natural Recall & Single-Skill Specificity",
+            "",
+            "| Skill | Recall (TP/Total) | Exact Single-Skill |",
+            "| --- | ---: | ---: |",
+        ]
+    )
+    for sk, b in sorted(per_skill.items()):
+        md.append(f"| {sk} | {b['tp']}/{b['total']} ({b['tp']/b['total']*100:.0f}%) | {b['exact']}/{b['total']} |")
+
+    md.extend(
+        [
+            "",
+            "## All 50 Cases",
+            "",
+            "| ID | Kind | Profile | Expected | Custom Invoked | All Invoked | Result |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
     for r in results:
-        md.append(f"| {r['id']} | {r['kind']} | {r['profile']} | {r['expected'] or '—'} | {', '.join(r['invoked']) or '—'} | {r['status'].upper()} |")
+        md.append(
+            f"| {r['id']} | {r['kind']} | {r['profile']} | {r['expected'] or '—'} | "
+            f"{', '.join(r.get('custom_invoked') or []) or '—'} | {', '.join(r['invoked']) or '—'} | {r['status'].upper()} |"
+        )
     (args.out_dir / "report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    print(f"\nActivation: {tp}/{len(pos)} ({tpr*100:.1f}%) | Unwanted: {fp}/{len(neg)} ({fpr*100:.1f}%) | Errors: {len(errors)}")
+    print(
+        f"\nNatural Activation: {tp}/{len(pos)} ({tpr*100:.1f}%) | Exact Single: {exact_pos}/{len(pos)} ({exact_rate*100:.1f}%) "
+        f"| Hard-Neg Unwanted: {fp}/{len(neg)} ({fpr*100:.1f}%) | Errors: {len(errors)}"
+    )
     return 0 if len(errors) == 0 else 2
 
 

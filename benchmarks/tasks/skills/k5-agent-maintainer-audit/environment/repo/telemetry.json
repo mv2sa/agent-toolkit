@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "read_only": true,
+  "sessions_scanned": 24,
+  "totals": {
+    "cost_usd": 42.80,
+    "assistant_steps": 1410,
+    "warm_cache_hit_rate": 0.68
+  },
+  "by_agent": {
+    "build": {"steps": 620, "cost_usd": 11.10, "avg_calls_per_turn": 1.0},
+    "reviewer": {"steps": 580, "cost_usd": 27.82, "avg_calls_per_turn": 3.4},
+    "architect": {"steps": 210, "cost_usd": 3.88, "first_attempt_invocations": 9}
+  }
+}

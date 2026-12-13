@@ -1,0 +1,987 @@
+{
+  "timestamp": "2026-12-13T15:23:54.765083+00:00",
+  "model": "github-copilot/gpt-6.2-sol#high",
+  "nudged": false,
+  "standing_token_overhead": {
+    "none": {
+      "skill_count": 0,
+      "first_step_input_tokens": 10723,
+      "status": "pass",
+      "delta_vs_none_tokens": 0
+    },
+    "core": {
+      "skill_count": 5,
+      "first_step_input_tokens": 11160,
+      "status": "pass",
+      "delta_vs_none_tokens": 437
+    },
+    "extensions": {
+      "skill_count": 6,
+      "first_step_input_tokens": 11257,
+      "status": "pass",
+      "delta_vs_none_tokens": 534
+    },
+    "science": {
+      "skill_count": 11,
+      "first_step_input_tokens": 11888,
+      "status": "pass",
+      "delta_vs_none_tokens": 1165
+    }
+  },
+  "positive_n": 25,
+  "positive_tp": 25,
+  "positive_exact_single": 21,
+  "activation_rate": 1.0,
+  "exact_single_skill_rate": 0.84,
+  "activation_wilson_95ci": [
+    0.8668,
+    1.0
+  ],
+  "negative_n": 25,
+  "negative_fp": 0,
+  "unwanted_activation_rate": 0.0,
+  "unwanted_wilson_95ci": [
+    0.0,
+    0.1332
+  ],
+  "infra_errors": 0,
+  "per_skill_recall": {
+    "skill-creator": {
+      "tp": 3,
+      "exact": 3,
+      "total": 3
+    },
+    "skill-discovery": {
+      "tp": 2,
+      "exact": 2,
+      "total": 2
+    },
+    "agent-maintainer": {
+      "tp": 2,
+      "exact": 1,
+      "total": 2
+    },
+    "research-handoff": {
+      "tp": 2,
+      "exact": 2,
+      "total": 2
+    },
+    "token-economy": {
+      "tp": 2,
+      "exact": 0,
+      "total": 2
+    },
+    "diagnosing-bugs": {
+      "tp": 2,
+      "exact": 2,
+      "total": 2
+    },
+    "sciencejournal-audit": {
+      "tp": 2,
+      "exact": 2,
+      "total": 2
+    },
+    "sciencejournal-operator": {
+      "tp": 2,
+      "exact": 1,
+      "total": 2
+    },
+    "scientific-critical-thinking": {
+      "tp": 2,
+      "exact": 2,
+      "total": 2
+    },
+    "statistical-analysis": {
+      "tp": 1,
+      "exact": 1,
+      "total": 1
+    },
+    "statistical-power": {
+      "tp": 2,
+      "exact": 2,
+      "total": 2
+    },
+    "peer-review": {
+      "tp": 1,
+      "exact": 1,
+      "total": 1
+    },
+    "openchamber-extension": {
+      "tp": 2,
+      "exact": 2,
+      "total": 2
+    }
+  },
+  "goals": {
+    "activation_min": 0.9,
+    "unwanted_max": 0.1
+  },
+  "goals_met": true,
+  "cases": [
+    {
+      "id": "p01",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "opencode",
+        "skill-creator"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11193,
+      "total_input_tokens": 53703,
+      "total_output_tokens": 2083,
+      "rc": 0
+    },
+    {
+      "id": "p02",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "opencode",
+        "skill-creator"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11193,
+      "total_input_tokens": 39818,
+      "total_output_tokens": 1557,
+      "rc": 0
+    },
+    {
+      "id": "p03",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-creator",
+      "invoked": [
+        "opencode",
+        "skill-creator"
+      ],
+      "custom_invoked": [
+        "skill-creator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11184,
+      "total_input_tokens": 112694,
+      "total_output_tokens": 8191,
+      "rc": 0
+    },
+    {
+      "id": "p04",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-discovery",
+      "invoked": [
+        "skill-discovery"
+      ],
+      "custom_invoked": [
+        "skill-discovery"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11193,
+      "total_input_tokens": 46568,
+      "total_output_tokens": 695,
+      "rc": 0
+    },
+    {
+      "id": "p05",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "skill-discovery",
+      "invoked": [
+        "skill-discovery",
+        "opencode"
+      ],
+      "custom_invoked": [
+        "skill-discovery"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11181,
+      "total_input_tokens": 352978,
+      "total_output_tokens": 2345,
+      "rc": 0
+    },
+    {
+      "id": "p06",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "agent-maintainer",
+      "invoked": [
+        "agent-maintainer"
+      ],
+      "custom_invoked": [
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11206,
+      "total_input_tokens": 34616,
+      "total_output_tokens": 1369,
+      "rc": 0
+    },
+    {
+      "id": "p07",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "agent-maintainer",
+      "invoked": [
+        "token-economy",
+        "agent-maintainer",
+        "opencode"
+      ],
+      "custom_invoked": [
+        "token-economy",
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": false,
+      "first_step_input_tokens": 11198,
+      "total_input_tokens": 185084,
+      "total_output_tokens": 3658,
+      "rc": 0
+    },
+    {
+      "id": "p08",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "research-handoff",
+      "invoked": [
+        "research-handoff"
+      ],
+      "custom_invoked": [
+        "research-handoff"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11193,
+      "total_input_tokens": 103074,
+      "total_output_tokens": 1980,
+      "rc": 0
+    },
+    {
+      "id": "p09",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "research-handoff",
+      "invoked": [
+        "research-handoff"
+      ],
+      "custom_invoked": [
+        "research-handoff"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11182,
+      "total_input_tokens": 152063,
+      "total_output_tokens": 1588,
+      "rc": 0
+    },
+    {
+      "id": "p10",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "token-economy",
+      "invoked": [
+        "opencode",
+        "token-economy",
+        "agent-maintainer"
+      ],
+      "custom_invoked": [
+        "token-economy",
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": false,
+      "first_step_input_tokens": 11190,
+      "total_input_tokens": 68043,
+      "total_output_tokens": 1907,
+      "rc": 0
+    },
+    {
+      "id": "p11",
+      "kind": "positive",
+      "profile": "core",
+      "expected": "token-economy",
+      "invoked": [
+        "opencode",
+        "token-economy",
+        "agent-maintainer"
+      ],
+      "custom_invoked": [
+        "token-economy",
+        "agent-maintainer"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": false,
+      "first_step_input_tokens": 11190,
+      "total_input_tokens": 328156,
+      "total_output_tokens": 2219,
+      "rc": 0
+    },
+    {
+      "id": "p12",
+      "kind": "positive",
+      "profile": "upstream",
+      "expected": "diagnosing-bugs",
+      "invoked": [
+        "diagnosing-bugs"
+      ],
+      "custom_invoked": [
+        "diagnosing-bugs"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11264,
+      "total_input_tokens": 97885,
+      "total_output_tokens": 1489,
+      "rc": 0
+    },
+    {
+      "id": "p13",
+      "kind": "positive",
+      "profile": "upstream",
+      "expected": "diagnosing-bugs",
+      "invoked": [
+        "diagnosing-bugs"
+      ],
+      "custom_invoked": [
+        "diagnosing-bugs"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11266,
+      "total_input_tokens": 24414,
+      "total_output_tokens": 791,
+      "rc": 0
+    },
+    {
+      "id": "p14",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-audit",
+      "invoked": [
+        "sciencejournal-audit"
+      ],
+      "custom_invoked": [
+        "sciencejournal-audit"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11909,
+      "total_input_tokens": 52284,
+      "total_output_tokens": 392,
+      "rc": 0
+    },
+    {
+      "id": "p15",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-audit",
+      "invoked": [
+        "sciencejournal-audit"
+      ],
+      "custom_invoked": [
+        "sciencejournal-audit"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11904,
+      "total_input_tokens": 82990,
+      "total_output_tokens": 1224,
+      "rc": 0
+    },
+    {
+      "id": "p16",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-operator",
+      "invoked": [
+        "sciencejournal-operator"
+      ],
+      "custom_invoked": [
+        "sciencejournal-operator"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11900,
+      "total_input_tokens": 65353,
+      "total_output_tokens": 512,
+      "rc": 0
+    },
+    {
+      "id": "p17",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "sciencejournal-operator",
+      "invoked": [
+        "sciencejournal-operator",
+        "sciencejournal-audit"
+      ],
+      "custom_invoked": [
+        "sciencejournal-operator",
+        "sciencejournal-audit"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": false,
+      "first_step_input_tokens": 11904,
+      "total_input_tokens": 82418,
+      "total_output_tokens": 2109,
+      "rc": 0
+    },
+    {
+      "id": "p18",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "scientific-critical-thinking",
+      "invoked": [
+        "scientific-critical-thinking"
+      ],
+      "custom_invoked": [
+        "scientific-critical-thinking"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11907,
+      "total_input_tokens": 59853,
+      "total_output_tokens": 1162,
+      "rc": 0
+    },
+    {
+      "id": "p19",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "scientific-critical-thinking",
+      "invoked": [
+        "scientific-critical-thinking"
+      ],
+      "custom_invoked": [
+        "scientific-critical-thinking"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11909,
+      "total_input_tokens": 41323,
+      "total_output_tokens": 701,
+      "rc": 0
+    },
+    {
+      "id": "p20",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "statistical-analysis",
+      "invoked": [
+        "statistical-analysis"
+      ],
+      "custom_invoked": [
+        "statistical-analysis"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11918,
+      "total_input_tokens": 67969,
+      "total_output_tokens": 1669,
+      "rc": 0
+    },
+    {
+      "id": "p21",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "statistical-power",
+      "invoked": [
+        "statistical-power"
+      ],
+      "custom_invoked": [
+        "statistical-power"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11916,
+      "total_input_tokens": 60499,
+      "total_output_tokens": 1192,
+      "rc": 0
+    },
+    {
+      "id": "p22",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "statistical-power",
+      "invoked": [
+        "statistical-power"
+      ],
+      "custom_invoked": [
+        "statistical-power"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11903,
+      "total_input_tokens": 60237,
+      "total_output_tokens": 1005,
+      "rc": 0
+    },
+    {
+      "id": "p23",
+      "kind": "positive",
+      "profile": "science",
+      "expected": "peer-review",
+      "invoked": [
+        "peer-review"
+      ],
+      "custom_invoked": [
+        "peer-review"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11902,
+      "total_input_tokens": 56255,
+      "total_output_tokens": 1259,
+      "rc": 0
+    },
+    {
+      "id": "p24",
+      "kind": "positive",
+      "profile": "extensions",
+      "expected": "openchamber-extension",
+      "invoked": [
+        "openchamber-extension"
+      ],
+      "custom_invoked": [
+        "openchamber-extension"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11274,
+      "total_input_tokens": 46998,
+      "total_output_tokens": 886,
+      "rc": 0
+    },
+    {
+      "id": "p25",
+      "kind": "positive",
+      "profile": "extensions",
+      "expected": "openchamber-extension",
+      "invoked": [
+        "openchamber-extension"
+      ],
+      "custom_invoked": [
+        "openchamber-extension"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11269,
+      "total_input_tokens": 306583,
+      "total_output_tokens": 2878,
+      "rc": 0
+    },
+    {
+      "id": "n01",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11183,
+      "total_input_tokens": 55744,
+      "total_output_tokens": 569,
+      "rc": 0
+    },
+    {
+      "id": "n02",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11168,
+      "total_input_tokens": 11168,
+      "total_output_tokens": 224,
+      "rc": 0
+    },
+    {
+      "id": "n03",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11183,
+      "total_input_tokens": 11183,
+      "total_output_tokens": 19,
+      "rc": 0
+    },
+    {
+      "id": "n04",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11177,
+      "total_input_tokens": 11177,
+      "total_output_tokens": 25,
+      "rc": 0
+    },
+    {
+      "id": "n05",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11181,
+      "total_input_tokens": 11181,
+      "total_output_tokens": 79,
+      "rc": 0
+    },
+    {
+      "id": "n06",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11181,
+      "total_input_tokens": 11181,
+      "total_output_tokens": 25,
+      "rc": 0
+    },
+    {
+      "id": "n07",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11175,
+      "total_input_tokens": 11175,
+      "total_output_tokens": 78,
+      "rc": 0
+    },
+    {
+      "id": "n08",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11181,
+      "total_input_tokens": 11181,
+      "total_output_tokens": 18,
+      "rc": 0
+    },
+    {
+      "id": "n09",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11173,
+      "total_input_tokens": 11173,
+      "total_output_tokens": 91,
+      "rc": 0
+    },
+    {
+      "id": "n10",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11173,
+      "total_input_tokens": 11173,
+      "total_output_tokens": 422,
+      "rc": 0
+    },
+    {
+      "id": "n11",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11170,
+      "total_input_tokens": 11170,
+      "total_output_tokens": 174,
+      "rc": 0
+    },
+    {
+      "id": "n12",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11170,
+      "total_input_tokens": 11170,
+      "total_output_tokens": 64,
+      "rc": 0
+    },
+    {
+      "id": "n13",
+      "kind": "negative",
+      "profile": "upstream",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11251,
+      "total_input_tokens": 11251,
+      "total_output_tokens": 147,
+      "rc": 0
+    },
+    {
+      "id": "n14",
+      "kind": "negative",
+      "profile": "upstream",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11253,
+      "total_input_tokens": 11253,
+      "total_output_tokens": 68,
+      "rc": 0
+    },
+    {
+      "id": "n15",
+      "kind": "negative",
+      "profile": "upstream",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11242,
+      "total_input_tokens": 11242,
+      "total_output_tokens": 125,
+      "rc": 0
+    },
+    {
+      "id": "n16",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11896,
+      "total_input_tokens": 11896,
+      "total_output_tokens": 185,
+      "rc": 0
+    },
+    {
+      "id": "n17",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11907,
+      "total_input_tokens": 11907,
+      "total_output_tokens": 115,
+      "rc": 0
+    },
+    {
+      "id": "n18",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11889,
+      "total_input_tokens": 11889,
+      "total_output_tokens": 27,
+      "rc": 0
+    },
+    {
+      "id": "n19",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11887,
+      "total_input_tokens": 11887,
+      "total_output_tokens": 444,
+      "rc": 0
+    },
+    {
+      "id": "n20",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11897,
+      "total_input_tokens": 11897,
+      "total_output_tokens": 109,
+      "rc": 0
+    },
+    {
+      "id": "n21",
+      "kind": "negative",
+      "profile": "science",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11897,
+      "total_input_tokens": 11897,
+      "total_output_tokens": 36,
+      "rc": 0
+    },
+    {
+      "id": "n22",
+      "kind": "negative",
+      "profile": "extensions",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11257,
+      "total_input_tokens": 11257,
+      "total_output_tokens": 112,
+      "rc": 0
+    },
+    {
+      "id": "n23",
+      "kind": "negative",
+      "profile": "extensions",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11259,
+      "total_input_tokens": 11259,
+      "total_output_tokens": 232,
+      "rc": 0
+    },
+    {
+      "id": "n24",
+      "kind": "negative",
+      "profile": "extensions",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11267,
+      "total_input_tokens": 11267,
+      "total_output_tokens": 71,
+      "rc": 0
+    },
+    {
+      "id": "n25",
+      "kind": "negative",
+      "profile": "core",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 11169,
+      "total_input_tokens": 11169,
+      "total_output_tokens": 58,
+      "rc": 0
+    }
+  ]
+}

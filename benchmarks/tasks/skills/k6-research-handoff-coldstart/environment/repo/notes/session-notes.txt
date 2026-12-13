@@ -1,0 +1,5 @@
+Session notes (raw):
+- Verified: running `pytest tests/test_cache.py` currently passes 1/1 basic test, but `src/cache.py` line 17 never deletes expired keys from `self._data`, causing steady memory growth.
+- Verified: `src/cache.py` uses `>` instead of `>=` on TTL expiration boundary.
+- Unverified hypothesis: Redis adapter in another repo might have a similar leak (not checked yet).
+- Remaining work: (1) fix deletion + boundary in `src/cache.py`, (2) add expiry eviction test in `tests/test_cache.py`.

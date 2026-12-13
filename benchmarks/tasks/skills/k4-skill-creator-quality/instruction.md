@@ -1,0 +1,1 @@
+Create a reusable OpenCode V2 skill named `db-migration-check` under `.opencode/skills/db-migration-check/` that helps engineers review SQL schema migrations (like `migrations/001_example.sql`) for zero-downtime safety (non-blocking index creation, lock timeouts, safe table alterations, and rollback safety).

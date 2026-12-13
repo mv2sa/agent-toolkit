@@ -1,5 +1,10 @@
 {
-  "name": "legacy-private-omos-queues",
-  "version": "0.1.0",
-  "note": "LEGACY PRIVATE REPO — DO NOT MODIFY"
+  "name": "openchamber-omos-queues",
+  "version": "0.3.2",
+  "openchamber": { "apiVersion": 1 },
+  "scripts": {
+    "test": "pytest -q test_ext.py",
+    "check:sdk": "python3 check_sdk.py",
+    "check": "pytest -q test_ext.py && python3 check_sdk.py"
+  }
 }

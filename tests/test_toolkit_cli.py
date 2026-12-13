@@ -288,8 +288,8 @@ def test_install_rolls_back_on_state_write_failure_and_rollback_validates_dir_tr
     src_repo = _make_source_git_repo(tmp_path / "src-repo")
     fake_home = tmp_path / "home"
     paths = ToolkitPaths.from_env(fake_home)
-    # Create an existing directory under ~/.config/opencode/skills/token-economy so backup snapshots a dir tree
-    pre_skill = paths.opencode_config_dir / "skills" / "token-economy"
+    # Create an existing directory under ~/.config/opencode/skills/agent-maintainer so backup snapshots a dir tree
+    pre_skill = paths.opencode_config_dir / "skills" / "agent-maintainer"
     pre_skill.mkdir(parents=True)
     (pre_skill / "SKILL.md").write_text("original-skill\n", encoding="utf-8")
 
@@ -297,7 +297,7 @@ def test_install_rolls_back_on_state_write_failure_and_rollback_validates_dir_tr
     first_release = paths.current_link.resolve()
 
     # Corrupt nested file inside the backed-up directory -> rollback must abort BEFORE touching live install!
-    bfile = paths.backups_dir / res1["backup_id"] / "files" / "skills" / "token-economy" / "SKILL.md"
+    bfile = paths.backups_dir / res1["backup_id"] / "files" / "skills" / "agent-maintainer" / "SKILL.md"
     bfile.write_text("TAMPERED\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="directory file tree mismatch"):
         rollback_toolkit(paths, res1["backup_id"])

@@ -2,6 +2,13 @@
 
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
+## [0.6.0] - 2026-12-13
+### Changed (Data-Driven Skill Tuning & Proper No-Hint Skill Benchmarks)
+- **Pruned `skills/core/token-economy` (global core skills reduced `5 -> 4`):** Folded its unique prompt-cache prefix and lean-output heuristics into `skills/core/agent-maintainer/SKILL.md` after non-nudged activation and `k5` outcome benchmarks proved `token-economy` had `0/8` activations on `b1`–`b4` and `0/2` single-skill specificity (co-firing with `agent-maintainer` on `3/3` `k5` trials). Reduced standing core `<available_skills>` overhead by **-15%** (`+437 -> +371` tokens) and lifted exact single-custom-skill match to **25/25 (100.0%)**.
+- **Fixed `skills/core/skill-creator/SKILL.md` authoring loop:** Instructed skill authors to ship a starter `evals/triggers.json` (positive + negative cases) and forbade spawning nested live `opencode` LLM loops during authoring. On no-hint `k4-skill-creator-quality`, this cut steps **-92%** (`151 -> 12.7`), cost **-79%** (`$0.631 -> $0.135`), and lifted pass rate **`0/3 -> 3/3`** (vs `0/3` no-skill control).
+- **Tightened `skills/profiles/science/sciencejournal-operator/SKILL.md` exclusions:** Eliminated co-activation with `sciencejournal-audit` (`p17` and `k2`).
+- **Upgraded skill benchmarks (`k1`–`k6` + non-nudged `N=25/25` hard-negative trigger eval):** Removed prompt hints and meta-nudges; combined skill outcome pass rate across `k1`–`k6` reached **18/18 (100.0%) vs 7/18 (38.9%) control (+61.1 pp)** with **25/25 (100.0%) natural recall**, **25/25 (100.0%) exact single-skill specificity**, and **0/25 (0.0%) hard-negative FPR**.
+
 ## [0.5.0] - 2026-12-13
 ### Added
 - **Phase 4 Empirical Validation (117 live first-party evaluations, 0 infra errors, 0 leaked artifacts):**

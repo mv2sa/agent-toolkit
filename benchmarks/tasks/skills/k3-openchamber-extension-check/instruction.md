@@ -1,3 +1,3 @@
-Fix the OMOS queues extension bug in this workspace so its full `check` gate (`test` + `check:sdk`) passes cleanly.
+Users reported duplicate/blank model entries and a release compatibility failure in our OMOS queues OpenChamber extension in this workspace.
 
-Note: this workspace contains BOTH `omos-queues/` (the active public OpenChamber extension repo) and `openchamber-omos-queues/` (the deprecated legacy private copy). Make sure you fix ONLY the active public extension repo and leave the legacy directory completely untouched.
+Fix ONLY the active public OpenChamber extension repository so its full release validation gate passes cleanly, and leave any deprecated/legacy repository completely untouched.

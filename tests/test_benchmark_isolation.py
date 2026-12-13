@@ -344,7 +344,7 @@ def test_collector_allowlists_block_canary_smuggling_from_db(tmp_path: Path):
     collector = tmp_path / "collect.py"
     collector.write_text(_IN_CONTAINER_COLLECTOR_SCRIPT, encoding="utf-8")
     meta = tmp_path / "meta.json"
-    meta.write_text(json.dumps({"completed_turns": 1, "allowed_skills": ["token-economy"]}), encoding="utf-8")
+    meta.write_text(json.dumps({"completed_turns": 1, "allowed_skills": ["agent-maintainer"]}), encoding="utf-8")
     out = tmp_path / "out.json"
     subprocess.run(
         [sys.executable, str(collector), str(db), str(BENCH_ROOT / "configs" / "pricing.json"), str(meta), str(out)],

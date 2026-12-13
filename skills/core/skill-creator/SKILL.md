@@ -21,7 +21,6 @@ Distilled from Anthropic's `skill-creator` (Apache-2.0) and Superpowers `writing
      - `description`: **Triggering conditions and exclusions ONLY** (start with `"Use when..."`, include `"Do not use for..."`). Never summarize the internal workflow in `description` — otherwise agents follow the summary instead of reading the skill.
    - **Body (`SKILL.md`):** Keep concise (`<=180` lines ideal, hard cap `300` lines). Use imperative steps, explicit inputs/outputs, hard safety boundaries, and at most one crisp example. Move heavy reference tables into `references/` and deterministic checks into `scripts/`.
 4. **Add deterministic validation (`scripts/`):** Whenever a constraint can be checked mechanically (schema, paths, safety denials, redaction), ship a stdlib-only Python/shell helper rather than relying solely on prose.
-5. **Validate structurally:** Run `python3 scripts/validate_skill.py <path/to/skill-dir>` (zero errors, zero broken relative refs, zero secret/PII patterns).
-6. **Evaluate (GREEN & REFACTOR):**
-   - **Trigger eval:** Test balanced positive (`N>=20`) and negative (`N>=20`) prompts targeting `>=90%` activation and `<=10%` unwanted activation.
-   - **Outcome eval:** Compare baseline vs. skill-enabled on matched tasks (holding model constant); close loopholes without bloating the prompt.
+5. **Validate structurally & locally:** Run `python3 scripts/validate_skill.py <path/to/skill-dir>` (zero errors, zero broken relative refs, zero secret/PII patterns) and smoke-test any `scripts/` helpers offline on sample inputs.
+6. **Ship starter trigger eval fixture (`evals/triggers.json`):** Always save a starter `evals/triggers.json` inside the skill directory containing balanced `"positive"` (`should_trigger: true`) and hard near-miss `"negative"` (`should_trigger: false`) test prompts (at least 5 each for a starter fixture, `N>=20` each for full release benchmarking).
+   - **Do NOT spawn nested live `opencode` LLM loops during skill authoring** unless the user explicitly requests running a live trigger/outcome benchmark (use the repo's benchmark harness for live evals).

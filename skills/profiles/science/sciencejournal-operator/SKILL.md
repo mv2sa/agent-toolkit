@@ -1,6 +1,6 @@
 ---
 name: sciencejournal-operator
-description: Use when simulating or validating ScienceJournal operator actions, workshop readiness checklists, persona key-family routing, consent gates, or quota/transfer budgets against offline synthetic fixtures. Do not use for live network submissions, live credential access, or repeating published ScienceJournal work.
+description: Use when running dry-run operator preflight workflows, workshop submission readiness checklists, or simulating ScienceJournal operator actions against offline synthetic fixtures. Do not use for read-only manifest compliance audits (use sciencejournal-audit instead), live network submissions, live credential access, or repeating published ScienceJournal work.
 ---
 
 # ScienceJournal Operator (Fixture-Only Safety Wrapper)

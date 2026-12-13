@@ -36,7 +36,7 @@ chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
 
 ## Offline CI & Benchmarks
 
-See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) for the full Phase 4 empirical results (117 live first-party evaluations: `8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` false-positive spawns on routine edits, `20/20` TPR / `0/20` FPR balanced trigger eval).
+See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) for the full Phase 4 empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `25/25` non-nudged recall & `25/25` single-skill specificity / `0/25` hard-negative FPR, and `18/18` vs `7/18` control across no-hint skill outcome tasks `k1`–`k6`).
 
 ```bash
 # Offline deterministic CI suite (no model calls)

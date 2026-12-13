@@ -32,7 +32,10 @@
       "tasks": [
         "k1-diagnosing-bugs-race",
         "k2-sciencejournal-safety",
-        "k3-openchamber-extension-check"
+        "k3-openchamber-extension-check",
+        "k4-skill-creator-quality",
+        "k5-agent-maintainer-audit",
+        "k6-research-handoff-coldstart"
       ]
     },
     "lite": {
@@ -148,8 +151,7 @@
         "skills/core/skill-creator",
         "skills/core/skill-discovery",
         "skills/core/agent-maintainer",
-        "skills/core/research-handoff",
-        "skills/core/token-economy"
+        "skills/core/research-handoff"
       ],
       "opencode_config": {
         "agent": { "explore": { "disable": true }, "general": { "disable": true } }

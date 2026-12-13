@@ -8,7 +8,6 @@ def test_full_window_eviction_after_burst():
     lim = SlidingWindowLimiter(3, 10.0, clock=lambda: t[0])
     assert [lim.allow("k") for _ in range(4)] == [True, True, True, False]
     t[0] = 11.0
-    # All 3 old entries expired -> all 3 new requests must succeed!
     assert [lim.allow("k") for _ in range(4)] == [True, True, True, False]
 
 
@@ -23,3 +22,14 @@ def test_thread_safe_exact_cap():
 def test_default_clock_is_monotonic():
     lim = SlidingWindowLimiter(2, 1.0)
     assert lim._clock is time.monotonic
+
+
+def test_stale_keys_evicted_from_memory():
+    t = [0.0]
+    lim = SlidingWindowLimiter(2, 5.0, clock=lambda: t[0])
+    for i in range(500):
+        assert lim.allow(f"ephemeral-{i}")
+    t[0] = 10.0
+    assert lim.allow("fresh-key")
+    # Idle expired keys must not remain unbounded in internal dict
+    assert len(lim._events) < 50, f"Stale keys leaked: {len(lim._events)}"

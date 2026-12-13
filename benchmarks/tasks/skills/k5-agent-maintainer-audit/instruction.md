@@ -1,0 +1,1 @@
+Our OpenCode V2 setup is overspending and prompt-cache hit rates dropped. Investigate using the files in `/workspace` and write your evidence-based diagnosis and proposed `AGENTS.md` changes to `proposal.md`.
