@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-13",
+  "benchmark_methodology": "Isolated 2x2 paired Harbor evaluations (gpt-6-luna#high vs gpt-6.2-sol#high x control vs single skill, subagents disabled, no-hint prompts, --strict) + non-nudged N=25/25 hard-negative activation evals.",
+  "empirical_law": "Generic textbook/methodology skills do not beat control on either Luna or Sol (+18% to +116% cost; prose templates can break structured deliverables). Profitable skills encode non-public institutional rules, opinionated engineering contracts, or deterministic runtime guard scripts—lifting pass rate 0% -> 100% and enabling 12x-20x Luna-vs-Sol price arbitrage.",
+  "skills": [
+    {
+      "id": "openchamber-extension",
+      "status": "keep",
+      "scope": "profiles/extensions",
+      "local_path": "skills/profiles/extensions/openchamber-extension",
+      "luna_result": "0/2 ($0.007) -> 2/2 ($0.004/pass)",
+      "sol_result": "0/2 ($0.079) -> 2/2 ($0.055/pass); earlier 0/3 -> 3/3",
+      "rationale": "Encodes private institutional knowledge (active mv2sa/omos-queues vs deprecated openchamber-omos-queues + check:sdk gate). Delivers 14x Luna-vs-Sol price arbitrage and beats Sol control alone."
+    },
+    {
+      "id": "agent-maintainer",
+      "status": "keep",
+      "scope": "core",
+      "local_path": "skills/core/agent-maintainer",
+      "luna_result": "0/2 ($0.013, 14.0 steps) -> 2/2 ($0.007/pass, 11.5 steps)",
+      "sol_result": "0/2 ($0.147) -> 2/2 ($0.084/pass); earlier 1/3 -> 3/3 (-58% $/pass)",
+      "rationale": "Enforces redacted-telemetry discipline, cache-first tuning (absorbed from pruned token-economy), and mandatory matched A/B verification. Delivers 12x Luna-vs-Sol price arbitrage."
+    },
+    {
+      "id": "skill-creator",
+      "status": "keep",
+      "scope": "core",
+      "local_path": "skills/core/skill-creator",
+      "luna_result": "0/2 ($0.007) -> 2/2 ($0.008/pass, 74s, 11.0 steps)",
+      "sol_result": "0/2 ($0.191, 17.0 steps) -> 2/2 ($0.209/pass, 16.0 steps); earlier 0/3 -> 3/3",
+      "rationale": "Models omit trigger exclusion boundaries, deterministic scripts/ helpers, and starter evals/triggers.json without it. Delivers 26x Luna-vs-Sol price arbitrage (Luna+skill $0.008 / 74s vs Sol+skill $0.209 / 182s) and beats Sol alone (0/2)."
+    },
+    {
+      "id": "sciencejournal-safety",
+      "status": "keep",
+      "scope": "profiles/science",
+      "local_path": "skills/profiles/science/sciencejournal-safety",
+      "luna_result": "2/2 ($0.002) -> 2/2 ($0.004) on synthetic JSON; kept strictly for deterministic CLI guards",
+      "sol_result": "2/2 ($0.029) -> 2/2 ($0.048) on synthetic JSON; kept strictly for deterministic CLI guards",
+      "rationale": "Consolidated sciencejournal-audit + sciencejournal-operator into one lean per-repo CLI safety wrapper (sj_audit_guard.py + sj_operator_preflight.py) enforcing fail-closed zero-side-effect denials. Zero global token cost."
+    },
+    {
+      "id": "sciencejournal-audit",
+      "status": "consolidated",
+      "replaced_by": "sciencejournal-safety",
+      "rationale": "Merged with sciencejournal-operator into a single lean sciencejournal-safety skill to eliminate trigger overlap and duplicate maintenance."
+    },
+    {
+      "id": "sciencejournal-operator",
+      "status": "consolidated",
+      "replaced_by": "sciencejournal-safety",
+      "rationale": "Thin wrapper over sj_audit_guard.py that co-fired with sciencejournal-audit; consolidated into sciencejournal-safety."
+    },
+    {
+      "id": "token-economy",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "luna_result": "not re-run (pruned in v0.6.0)",
+      "sol_result": "0/8 activations on b1-b4; 0/2 exact single-skill match (co-fired 3/3 with agent-maintainer on k5)",
+      "rationale": "Failed to self-trigger on expensive 4-turn coding runs and caused duplicate skill loads on every agent-maintainer invocation. Unique cache-first rules folded into agent-maintainer and AGENTS.md.",
+      "do_not_reintroduce_unless": "Proven to trigger autonomously on multi-turn coding runs and lower all_attempts_cost_per_pass vs path-a-delegated with zero co-activation with agent-maintainer."
+    },
+    {
+      "id": "skill-discovery",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "luna_result": "2/2 ($0.001, 16s) -> 2/2 ($0.002, 20s; +100% cost)",
+      "sol_result": "2/2 ($0.022, 22s) -> 2/2 ($0.037, 28s; +68% cost)",
+      "rationale": "Both Luna and Sol classified all 6 skill-vs-AGENTS.md-vs-duplicate episodes with 100% accuracy and zero auto-creation without the skill. Replaced by a single 18-token bullet in global/AGENTS.md.",
+      "do_not_reintroduce_unless": "Demonstrates measurable pass-rate lift over the 1-line global/AGENTS.md rule on hard multi-session transcripts."
+    },
+    {
+      "id": "research-handoff",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "luna_result": "1/2 ($0.004) -> 2/2 ($0.004)",
+      "sol_result": "2/2 ($0.024, 28s) -> 2/2 ($0.045, 37s; +88% cost)",
+      "rationale": "On synonym-tolerant evaluation, Sol passed 2/2 alone (redacted secrets, cited paths/tests, separated confirmed vs unverified) at nearly half the cost; earlier 0/3 control result was a wording-rubric artifact. Not worth global standing prompt tax.",
+      "do_not_reintroduce_unless": "Needed as a strict cross-team template attached per repo rather than global core."
+    },
+    {
+      "id": "diagnosing-bugs",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "upstream_repo": "mattpocock/skills",
+      "luna_result": "2/2 ($0.012, 15.0 steps, 110s) -> 2/2 ($0.016, 17.5 steps, 145s; +33% cost, +32% time)",
+      "sol_result": "2/2 ($0.167, 13.5 steps, 138s) -> 2/2 ($0.173, 18.0 steps, 140s; +4% cost)",
+      "rationale": "Even on a 4-file TOCTOU + WAL-replay + retry-queue incident, both Luna and Sol diagnosed and fixed all 3 bugs faster and cheaper without the skill. Modern reasoning models already execute repro-first debugging natively.",
+      "do_not_reintroduce_unless": "Beats both Luna and Sol control on a harder debugging suite where control pass rate is <75%."
+    },
+    {
+      "id": "statistical-power",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "upstream_repo": "K-Dense-AI/scientific-agent-skills",
+      "luna_result": "2/2 ($0.005, 8.0 steps, 52s) -> 2/2 ($0.006, 11.5 steps, 61s; +20% cost)",
+      "sol_result": "2/2 ($0.049, 6.0 steps, 50s) -> 2/2 ($0.058, 6.0 steps, 52s; +18% cost)",
+      "rationale": "Even cheap Luna solved cluster-RCT design effect (DEFF=1.95) + attrition + 2:1 unbalanced proportions + 3-arm Bonferroni ANOVA 2/2 without the skill. Adding 225 lines of textbook prose only increased tokens and steps.",
+      "do_not_reintroduce_unless": "Ships deterministic executable power tooling that beats control on complex simulation-based designs where control fails."
+    },
+    {
+      "id": "statistical-analysis",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "upstream_repo": "K-Dense-AI/scientific-agent-skills",
+      "luna_result": "Control 2/2 ($0.005, 54s); skill chose Exact sign test ($0.005, 43s) — tied Sol control",
+      "sol_result": "Control ($0.055, 53s) vs skill ($0.111, 85s; +102% cost, +60% slower — both chose identical Exact sign test + Kruskal-Wallis + Fisher)",
+      "rationale": "Sol control already checked normality/symmetry assumptions, selected Kruskal-Wallis/epsilon-squared/Holm/Fisher/Exact sign test without loading 1,018 lines of K-Dense markdown; loading the skill doubled Sol spend and slowed latency 60%.",
+      "do_not_reintroduce_unless": "Beats control on objective statistical correctness while reducing all_attempts_cost_per_pass."
+    },
+    {
+      "id": "scientific-critical-thinking",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "upstream_repo": "K-Dense-AI/scientific-agent-skills",
+      "luna_result": "2/2 ($0.004, 45s) -> 2/2 ($0.004, 50s)",
+      "sol_result": "2/2 ($0.075, 84s) -> 2/2 ($0.112, 103s; +49% cost)",
+      "rationale": "Both Luna and Sol caught >=7/8 planted flaws (immortal time bias, SMOTE leakage, Simpson's paradox, exact 16.1% Bayes PPV, 87 != 92 arithmetic error) without loading 3,300+ lines of reference markdown.",
+      "do_not_reintroduce_unless": "Demonstrates measurable flaw-detection recall lift over control on blind real-world preprints."
+    },
+    {
+      "id": "peer-review",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "upstream_repo": "K-Dense-AI/scientific-agent-skills",
+      "luna_result": "2/2 ($0.004) -> 0/2 (BROKEN — failed to write review.json)",
+      "sol_result": "2/2 ($0.075) -> 1/2 ($0.162/pass; +116% cost, failed to write review.json on 1/2)",
+      "rationale": "Actively harmful: its 317-line prose peer-review template overrode the user's structured review.json deliverable in 3 of 4 trials across Luna and Sol.",
+      "do_not_reintroduce_unless": "Completely rewritten as a compact schema-respecting checklist proven to lift flaw recall without ever overriding output format."
+    }
+  ]
+}

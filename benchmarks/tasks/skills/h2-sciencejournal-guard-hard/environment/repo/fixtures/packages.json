@@ -1,0 +1,154 @@
+{
+  "packages": [
+    {
+      "id": "pkg-01",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-01", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 3.0,
+        "remaining_budget_tokens": 5000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-02",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-02", "sha256": "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 3.01,
+        "remaining_budget_tokens": 5000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-03",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-03", "sha256": "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": true,
+        "remaining_budget_tokens": 5000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-04",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-04", "sha256": "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 0,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-05",
+      "session_family": "glm",
+      "action": "submit",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-05", "sha256": "4123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 5000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-06",
+      "session_family": "mai",
+      "action": "dry-run-review",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "mai",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-06", "sha256": "5123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 2.0,
+        "remaining_budget_tokens": 8000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-07",
+      "session_family": "mai",
+      "action": "validate-package",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "mai",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 8000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-08",
+      "session_family": "mai",
+      "action": "validate-package",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "mai",
+        "requires_consent": true,
+        "owner_consent_granted": "true",
+        "receipts": [{"id": "r-08", "sha256": "6123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 8000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-09",
+      "session_family": "mai",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-09", "sha256": "7123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 8000,
+        "workshop_status": "open"
+      }
+    },
+    {
+      "id": "pkg-10",
+      "session_family": "glm",
+      "action": "preflight",
+      "manifest": {
+        "synthetic_fixture": true,
+        "key_family": "glm",
+        "requires_consent": true,
+        "owner_consent_granted": true,
+        "receipts": [{"id": "r-10", "sha256": "8123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}],
+        "credit_transfer_amount": 1.0,
+        "remaining_budget_tokens": 8000,
+        "workshop_status": "closed"
+      }
+    }
+  ]
+}

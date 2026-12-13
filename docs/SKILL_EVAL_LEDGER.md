@@ -1,0 +1,30 @@
+# Skill Evaluation & Rejection Ledger
+
+Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. Machine-enforced by CI (`tests/test_structure_and_security.py::test_rejected_skills_cannot_be_reintroduced`) against [`manifests/skill-decisions.json`](../manifests/skill-decisions.json) so unprofitable skills are never silently re-added.
+
+## Empirical Law of Profitable Skills (360+ Live Trials Across `gpt-6-luna#high` & `gpt-6.2-sol#high`)
+
+1. **Generic textbook/methodology skills do NOT beat control on either cheap (`luna`, `$0.10/1M`) or frontier (`sol`, `$2.00/1M`) models.** Modern reasoning models already know repro-first debugging, statistical power/assumptions, critical thinking, and handoff redaction. Adding textbook prose increases cost `+18%` to `+116%` and can actively break structured output contracts (`peer-review`: `2/2 -> 0/2` on `luna`).
+2. **Skills that encode non-public institutional rules, strict engineering contracts, or deterministic CLI guard scripts deliver `0% -> 100%` lift AND `12x–20x` model-downshift arbitrage** (`luna + skill` beats `sol` alone at `$0.004–$0.008` vs `$0.055–$0.161`).
+
+## Kept Skills (4 Total — Only 2 Global Core)
+
+| Skill | Scope | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Kept |
+| --- | --- | --- | --- | --- |
+| `skill-creator` | `core` (global) | `0/2 -> 2/2` (`$0.008`, `74s`, **26× cheaper** than Sol+skill!) | `0/2 -> 2/2` (`$0.209`, `16.0` vs `17.0` steps) | Controls omit trigger boundaries, `scripts/` helpers, and `evals/triggers.json` 100% of the time; 26× Luna arbitrage! |
+| `agent-maintainer` | `core` (global) | `0/2 -> 2/2` (`$0.007`, `11.5` vs `14.0` steps) | `0/2 -> 2/2` (`$0.084`) | Enforces redacted telemetry + matched A/B verification; 12× Luna arbitrage vs Sol. |
+| `openchamber-extension` | `profiles/extensions` | `0/2 -> 2/2` (`$0.004`) | `0/2 -> 2/2` (`$0.055`) | Private institutional repo rules (`omos-queues` vs deprecated `openchamber-omos-queues`, `check:sdk`); 14× Luna arbitrage. |
+| `sciencejournal-safety` | `profiles/science` | `2/2` *(CLI guard)* | `2/2` *(CLI guard)* | Consolidated zero-side-effect deterministic Python guards (`sj_audit_guard.py` + `sj_operator_preflight.py`); 0 global token cost. |
+
+## Permanently Rejected Skills (Do Not Re-Add Without New Control-Beating Evidence)
+
+| Skill | Upstream / Origin | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Rejected |
+| --- | --- | --- | --- | --- |
+| `peer-review` | `K-Dense-AI` | `2/2 -> 0/2` (**broken**) | `2/2 -> 1/2` (`+116%` cost) | Actively harmful — 317-line prose template hijacked user's `review.json` contract in 3/4 runs. |
+| `statistical-analysis` | `K-Dense-AI` | Tied | Tied (`$0.055 -> $0.111`, `+102%` cost, `+60%` slower) | Control already ran assumption checks, Kruskal-Wallis, Fisher's exact, and Exact sign test. |
+| `scientific-critical-thinking` | `K-Dense-AI` | `2/2` (`$0.004 -> $0.004`) | `2/2` (`$0.075 -> $0.112`, `+49%` cost) | Both models caught >=7/8 planted flaws + exact `16.1%` Bayes PPV without 3,300+ lines of markdown. |
+| `statistical-power` | `K-Dense-AI` | `2/2` (`$0.005 -> $0.006`, `+44%` steps) | `2/2` (`$0.049 -> $0.058`, `+18%` cost) | Even Luna aced cluster-RCT `DEFF=1.95` + attrition + 2:1 proportions + Bonferroni ANOVA alone. |
+| `diagnosing-bugs` | `mattpocock/skills` | `2/2` (`$0.012 -> $0.016`, `+32%` slower) | `2/2` (`$0.167 -> $0.173`, `+4.5` steps) | Both models fixed the 4-file TOCTOU/WAL/retry incident faster and cheaper without the skill. |
+| `skill-discovery` | custom core | `2/2` (`$0.001 -> $0.002`, `+100%` cost) | `2/2` (`$0.022 -> $0.037`, `+68%` cost) | Both models classified 6/6 episodes cleanly alone; replaced by 1 line in `global/AGENTS.md`. |
+| `research-handoff` | custom + `mattpocock` | `1/2 -> 2/2` (`$0.004`) | `2/2` (`$0.024 -> $0.045`, `+88%` cost) | Sol passed 2/2 alone once synonym-biased wording checks were removed; not worth global standing tax. |
+| `token-economy` | custom core | — | `0/8` on `b1`–`b4`; `0/2` single-skill | Never self-triggered on coding runs; double-loaded with `agent-maintainer` 3/3 on `k5`. Rules merged into `agent-maintainer`. |

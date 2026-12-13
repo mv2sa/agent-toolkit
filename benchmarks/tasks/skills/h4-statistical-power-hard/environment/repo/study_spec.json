@@ -1,0 +1,29 @@
+{
+  "study_1_cluster_rct": {
+    "description": "Two-arm cluster-randomized trial comparing standard vs intervention clinics",
+    "cohens_d": 0.30,
+    "alpha": 0.05,
+    "two_sided": true,
+    "target_power": 0.80,
+    "cluster_size_m": 20,
+    "icc": 0.05,
+    "expected_attrition_rate": 0.15
+  },
+  "study_2_unbalanced_proportions": {
+    "description": "Two-arm randomized trial with 2:1 treatment-to-control allocation comparing response proportions",
+    "p_control": 0.20,
+    "p_treatment": 0.35,
+    "allocation_ratio_treat_to_ctrl": 2.0,
+    "alpha": 0.05,
+    "two_sided": true,
+    "target_power": 0.85
+  },
+  "study_3_three_arm_anova_and_bonferroni": {
+    "description": "Three-arm parallel RCT (k=3) requiring 80% power for omnibus one-way ANOVA AND for all 3 pairwise comparisons under Bonferroni correction",
+    "k_groups": 3,
+    "omnibus_cohens_f": 0.25,
+    "pairwise_cohens_d": 0.50,
+    "alpha": 0.05,
+    "target_power": 0.80
+  }
+}

@@ -11,3 +11,4 @@
 - **`@explorer` (heavy recon only):** Delegate read-only scouting ONLY when discovery spans >15 unfamiliar files or >100 KB of raw logs/traces.
 - **Explicit user requests win:** Whenever the user explicitly names `@architect`, `@reviewer`, `@security-reviewer`, `@designer`, `@artist`, or `@explorer`, invoke it immediately.
 - **Parallel multi-stream work:** For independent multi-PR or multi-worktree workstreams, use OpenChamber `session.create(ownWork: true)` (one writer per path) rather than subagent writers.
+- **Proactive skill proposals:** When a session reveals a repeated cross-repo workflow or non-obvious institutional constraint (not a one-off fix, project-only convention, or native tool), briefly propose creating a reusable skill — never auto-create without approval.

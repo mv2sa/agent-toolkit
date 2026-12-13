@@ -1,11 +1,16 @@
 {
   "opencode_version": "2.5.1",
-  "default_auth_providers": ["github-copilot", "openai"],
+  "default_auth_providers": [
+    "github-copilot",
+    "openai"
+  ],
   "suites": {
     "mock-smoke": {
       "local_path": "tasks/smoke",
       "resume_trajectory": true,
-      "tasks": ["mock-two-turn"]
+      "tasks": [
+        "mock-two-turn"
+      ]
     },
     "multiturn": {
       "local_path": "tasks/multi_turn",
@@ -38,6 +43,22 @@
         "k6-research-handoff-coldstart"
       ]
     },
+    "skills-hard": {
+      "local_path": "tasks/skills",
+      "resume_trajectory": false,
+      "tasks": [
+        "h1-diagnosing-bugs-hard",
+        "h2-sciencejournal-guard-hard",
+        "k3-openchamber-extension-check",
+        "h4-statistical-power-hard",
+        "h5-statistical-analysis-hard",
+        "h6-critical-review-hard",
+        "k4-skill-creator-quality",
+        "k5-agent-maintainer-audit",
+        "k6-research-handoff-coldstart",
+        "h7-skill-discovery-judgment"
+      ]
+    },
     "lite": {
       "dataset": "frontier-harness-eval/frontier-harness-eval-lite@v1.0.0",
       "tasks": [
@@ -58,15 +79,34 @@
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "agent_model_overrides": {
-        "architect": { "model": "mock/mock-model" },
-        "artist": { "model": "mock/mock-model" },
-        "designer": { "model": "mock/mock-model" },
-        "explorer": { "model": "mock/mock-model" },
-        "reviewer": { "model": "mock/mock-model" },
-        "security-reviewer": { "model": "mock/mock-model" }
+        "architect": {
+          "model": "mock/mock-model"
+        },
+        "artist": {
+          "model": "mock/mock-model"
+        },
+        "designer": {
+          "model": "mock/mock-model"
+        },
+        "explorer": {
+          "model": "mock/mock-model"
+        },
+        "reviewer": {
+          "model": "mock/mock-model"
+        },
+        "security-reviewer": {
+          "model": "mock/mock-model"
+        }
       },
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "mock-path-a-fail": {
@@ -78,130 +118,195 @@
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "agent_model_overrides": {
-        "architect": { "model": "mock/mock-model" },
-        "artist": { "model": "mock/mock-model" },
-        "designer": { "model": "mock/mock-model" },
-        "explorer": { "model": "mock/mock-model" },
-        "reviewer": { "model": "mock/mock-model" },
-        "security-reviewer": { "model": "mock/mock-model" }
+        "architect": {
+          "model": "mock/mock-model"
+        },
+        "artist": {
+          "model": "mock/mock-model"
+        },
+        "designer": {
+          "model": "mock/mock-model"
+        },
+        "explorer": {
+          "model": "mock/mock-model"
+        },
+        "reviewer": {
+          "model": "mock/mock-model"
+        },
+        "security-reviewer": {
+          "model": "mock/mock-model"
+        }
       },
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "stock-sol": {
       "label": "Control: Stock OpenCode V2 (Sol 6.2)",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot"],
+      "auth_providers": [
+        "github-copilot"
+      ],
       "opencode_config": {}
     },
     "stock-luna": {
       "label": "Control: Stock OpenCode V2 (Luna 6)",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6-luna#high",
-      "auth_providers": ["github-copilot"],
+      "auth_providers": [
+        "github-copilot"
+      ],
       "opencode_config": {}
     },
     "path-a-direct": {
       "label": "Control: Path A Direct-Only (Subagent Denied)",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot", "openai"],
+      "auth_providers": [
+        "github-copilot",
+        "openai"
+      ],
       "disable_subagents": true,
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "path-a-delegated": {
       "label": "Treatment: Path A Full (6 Specialists Enabled)",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot", "openai"],
+      "auth_providers": [
+        "github-copilot",
+        "openai"
+      ],
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "path-a-architect-copilot": {
       "label": "Factorial: Path A w/ @architect on Copilot gpt-6.2-astra#xhigh",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot", "openai"],
+      "auth_providers": [
+        "github-copilot",
+        "openai"
+      ],
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "agent_model_overrides": {
-        "architect": { "model": "github-copilot/gpt-6.2-astra", "variant": "xhigh" }
+        "architect": {
+          "model": "github-copilot/gpt-6.2-astra",
+          "variant": "xhigh"
+        }
       },
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "path-a-core-skills": {
       "label": "Treatment: Path A + Core Skills",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot", "openai"],
+      "auth_providers": [
+        "github-copilot",
+        "openai"
+      ],
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "skill_paths": [
         "skills/core/skill-creator",
-        "skills/core/skill-discovery",
-        "skills/core/agent-maintainer",
-        "skills/core/research-handoff"
+        "skills/core/agent-maintainer"
       ],
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
-      }
-    },
-    "path-a-diagnosing-bugs": {
-      "label": "Treatment: Path A + diagnosing-bugs Skill",
-      "primary_agent": "build",
-      "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot", "openai"],
-      "global_agents_md_file": "global/AGENTS.md",
-      "agents_dir": "agents",
-      "skill_paths": [
-        "skills/upstream/diagnosing-bugs"
-      ],
-      "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "path-a-science-profile": {
       "label": "Treatment: Path A + Science Profile Skills",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot", "openai"],
+      "auth_providers": [
+        "github-copilot",
+        "openai"
+      ],
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "skill_paths": [
-        "skills/profiles/science/sciencejournal-audit",
-        "skills/profiles/science/sciencejournal-operator",
-        "skills/profiles/science/scientific-critical-thinking",
-        "skills/profiles/science/statistical-analysis",
-        "skills/profiles/science/statistical-power",
-        "skills/profiles/science/peer-review"
+        "skills/profiles/science/sciencejournal-safety"
       ],
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "path-a-extensions-profile": {
       "label": "Treatment: Path A + Extensions Profile Skill",
       "primary_agent": "build",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "auth_providers": ["github-copilot", "openai"],
+      "auth_providers": [
+        "github-copilot",
+        "openai"
+      ],
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "skill_paths": [
         "skills/profiles/extensions/openchamber-extension"
       ],
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "path-a-context-mode": {
@@ -210,11 +315,20 @@
       "model": "scoped/gpt-6.2-sol",
       "auth_mode": "scoped_env",
       "scoped_api_key_env": "BENCH_SCOPED_API_KEY",
-      "third_party_plugins": ["context-mode"],
+      "third_party_plugins": [
+        "context-mode"
+      ],
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
     },
     "path-a-dcp": {
@@ -223,12 +337,245 @@
       "model": "scoped/gpt-6.2-sol",
       "auth_mode": "scoped_env",
       "scoped_api_key_env": "BENCH_SCOPED_API_KEY",
-      "third_party_plugins": ["@tarquinen/opencode-dcp@3.2.2"],
+      "third_party_plugins": [
+        "@tarquinen/opencode-dcp@3.2.2"
+      ],
       "global_agents_md_file": "global/AGENTS.md",
       "agents_dir": "agents",
       "opencode_config": {
-        "agent": { "explore": { "disable": true }, "general": { "disable": true } }
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
       }
+    },
+    "luna-skill-control": {
+      "label": "Isolated 2x2 (LUNA): control",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "luna-skill-skill-creator": {
+      "label": "Isolated 2x2 (LUNA): skill-creator",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/core/skill-creator"
+      ]
+    },
+    "luna-skill-agent-maintainer": {
+      "label": "Isolated 2x2 (LUNA): agent-maintainer",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/core/agent-maintainer"
+      ]
+    },
+    "luna-skill-openchamber-ext": {
+      "label": "Isolated 2x2 (LUNA): openchamber-ext",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/profiles/extensions/openchamber-extension"
+      ]
+    },
+    "luna-skill-sj-safety": {
+      "label": "Isolated 2x2 (LUNA): sj-safety",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6-luna#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/profiles/science/sciencejournal-safety"
+      ]
+    },
+    "sol-skill-control": {
+      "label": "Isolated 2x2 (SOL): control",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      }
+    },
+    "sol-skill-skill-creator": {
+      "label": "Isolated 2x2 (SOL): skill-creator",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/core/skill-creator"
+      ]
+    },
+    "sol-skill-agent-maintainer": {
+      "label": "Isolated 2x2 (SOL): agent-maintainer",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/core/agent-maintainer"
+      ]
+    },
+    "sol-skill-openchamber-ext": {
+      "label": "Isolated 2x2 (SOL): openchamber-ext",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/profiles/extensions/openchamber-extension"
+      ]
+    },
+    "sol-skill-sj-safety": {
+      "label": "Isolated 2x2 (SOL): sj-safety",
+      "primary_agent": "build",
+      "model": "github-copilot/gpt-6.2-sol#high",
+      "auth_providers": [
+        "github-copilot"
+      ],
+      "disable_subagents": true,
+      "global_agents_md_file": "global/AGENTS.md",
+      "opencode_config": {
+        "agent": {
+          "explore": {
+            "disable": true
+          },
+          "general": {
+            "disable": true
+          }
+        }
+      },
+      "skill_paths": [
+        "skills/profiles/science/sciencejournal-safety"
+      ]
     }
   }
 }

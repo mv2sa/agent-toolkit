@@ -128,17 +128,16 @@ def test_per_repo_attach_detach_collision_and_isolation(tmp_path: Path):
 
     # Attach science profile strictly to sci_repo
     att = attach_profile(paths, sci_repo, "science")
-    assert ".opencode/skills/sciencejournal-audit" in att["attached"]
-    assert ".opencode/skills/peer-review" in att["attached"]
+    assert ".opencode/skills/sciencejournal-safety" in att["attached"]
 
     # Doctor confirms science skills exist in sci_repo and ZERO domain skills leak into other_repo
     d_sci = run_doctor(paths, repo=sci_repo, check_opencode_cli=False)
     assert d_sci["ok"], d_sci["issues"]
-    assert "sciencejournal-audit" in d_sci["info"]["effective_skills"]
+    assert "sciencejournal-safety" in d_sci["info"]["effective_skills"]
 
     d_other = run_doctor(paths, repo=other_repo, check_opencode_cli=False)
     assert d_other["ok"], d_other["issues"]
-    assert "sciencejournal-audit" not in d_other["info"]["effective_skills"]
+    assert "sciencejournal-safety" not in d_other["info"]["effective_skills"]
     assert "openchamber-extension" not in d_other["info"]["effective_skills"]
 
     # Reject collision with git-tracked file
@@ -161,8 +160,8 @@ def test_per_repo_attach_detach_collision_and_isolation(tmp_path: Path):
 
     # Detach removes journaled links & cleans .git/info/exclude
     det = detach_profile(paths, sci_repo, profile="science")
-    assert ".opencode/skills/sciencejournal-audit" in det["removed"]
-    assert not (sci_repo / ".opencode" / "skills" / "sciencejournal-audit").exists()
+    assert ".opencode/skills/sciencejournal-safety" in det["removed"]
+    assert not (sci_repo / ".opencode/skills/sciencejournal-safety").exists()
     excl = (sci_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
     assert "agent-toolkit managed" not in excl
 

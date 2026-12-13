@@ -1,9 +1,33 @@
-# Phase 4 Empirical Benchmark Summary (`v0.6.0`)
+# Phase 4 Empirical Benchmark Summary (`v1.0.0`)
 
 **Date:** 2026-12-13  
 **Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate)  
-**Total Live First-Party Evaluations:** **277** across multi-turn coding, specialists, non-nudged activation, and iterative no-hint skill outcome runs  
+**Total Live First-Party Evaluations:** **409** across multi-turn coding, specialists, non-nudged activation, no-hint skill outcomes, and isolated 2×2 `gpt-6-luna#high` vs `gpt-6.2-sol#high` skill ablations  
 **Infra Errors:** **0** | **Forbidden Artifact Leaks (`*.db*`, `*.jsonl`, `*.stderr*`, `*auth*`):** **0**
+
+---
+
+## 0. Final `v1.0.0` Isolated 2×2 Skill Matrix (`Luna` vs. `Sol`) & Ruthless Prune
+
+Full permanent rejection ledger: [`docs/SKILL_EVAL_LEDGER.md`](../../docs/SKILL_EVAL_LEDGER.md) & [`manifests/skill-decisions.json`](../../manifests/skill-decisions.json) (CI-enforced).
+
+| Skill | Status | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Luna+Skill vs Sol | Report |
+| --- | --- | --- | --- | --- | --- |
+| `skill-creator` *(core)* | **KEEP** | `0/2 -> 2/2` (`$0.008`, `74s`) | `0/2 -> 2/2` (`$0.209`, `182s`) | **26× cheaper**, beat Sol alone | [v1-k4](v1-k4-skill-creator-polished/report.md) |
+| `agent-maintainer` *(core)* | **KEEP** | `0/2 -> 2/2` (`$0.007`) | `0/2 -> 2/2` (`$0.084`) | **12× cheaper**, beat Sol alone | [h-k5](hard2x2-k5-agent-maintainer/report.md) |
+| `openchamber-extension` *(ext)* | **KEEP** | `0/2 -> 2/2` (`$0.004`) | `0/2 -> 2/2` (`$0.055`) | **14× cheaper**, beat Sol alone | [h-k3](hard2x2-k3-openchamber-ext/report.md) |
+| `sciencejournal-safety` *(sci)* | **KEEP (CLI guard)** | `2/2` (`$0.002 -> $0.004`) | `2/2` (`$0.029 -> $0.048`) | Consolidated zero-side-effect CLI guard | [h2](hard2x2-h2-sciencejournal/report.md) |
+| `research-handoff` | **REJECTED** | `1/2 -> 2/2` (`$0.004`) | `2/2` (`$0.024 -> $0.045`, `+88%`) | No lift on Sol | [h-k6](hard2x2-k6-research-handoff/report.md) |
+| `skill-discovery` | **REJECTED** | `2/2` (`$0.001 -> $0.002`) | `2/2` (`$0.022 -> $0.037`, `+68%`) | Replaced by 1 line in `AGENTS.md` | [h7](hard2x2-h7-skill-discovery/report.md) |
+| `diagnosing-bugs` | **REJECTED** | `2/2` (`$0.012 -> $0.016`, `+32%` time) | `2/2` (`$0.167 -> $0.173`) | Slower & pricier on both | [h1](hard2x2-h1-diagnosing-bugs/report.md) |
+| `statistical-power` *(K-Dense)* | **REJECTED** | `2/2` (`$0.005 -> $0.006`) | `2/2` (`$0.049 -> $0.058`, `+18%`) | Even Luna aced CRT/ANOVA alone | [h4](hard2x2-h4-stat-power/report.md) |
+| `statistical-analysis` *(K-Dense)* | **REJECTED** | Tied (`Exact sign test`) | Tied (`$0.055 -> $0.111`, `+102%`) | Doubled Sol cost, `+60%` slower | [h5](hard2x2-h5-stat-analysis/report.md) |
+| `scientific-critical-thinking` *(K-Dense)* | **REJECTED** | `2/2` (`$0.004 -> $0.004`) | `2/2` (`$0.075 -> $0.112`, `+49%`) | Both models caught >=7/8 flaws alone | [h6](hard2x2-h6-crit-review/report.md) |
+| `peer-review` *(K-Dense)* | **REJECTED** | `2/2 -> 0/2` (**BROKE**) | `2/2 -> 1/2` (`+116%`) | Prose template overrode `review.json` | [h6](hard2x2-h6-crit-review/report.md) |
+| `token-economy` | **REJECTED** | — | `0/8` coding; `0/2` single-skill | Rules merged into `agent-maintainer` | [trig-r1](phase4-trigger-eval-realistic/report.md) |
+
+- **Final `v1.0.0` Non-Nudged Activation ([`v1-trigger-eval/report.md`](v1-trigger-eval/report.md)):** **20/20 (100.0%) recall**, **20/20 (100.0%) exact single-custom-skill match**, **0/20 (0.0%) hard-negative FPR**.
+- **Final Standing `<available_skills>` Prompt Tax:** Global `core` (2 skills) = **`+209` tokens** (`-52%` down from `+437`); `core + extensions` = **`+306`**; `core + science` = **`+319`** (`-73%` down from `+1,165`).
 
 ---
 

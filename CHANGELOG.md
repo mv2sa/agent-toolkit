@@ -2,6 +2,18 @@
 
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
+## [1.0.0] - 2026-12-13
+### Changed (Ruthless 2×2 Luna & Sol Skill Pruning + Permanent Rejection Ledger)
+- **Isolated 2×2 skill benchmarks (`gpt-6-luna#high` vs `gpt-6.2-sol#high` × `control` vs `skill`, 84+ paired trials, 0 infra errors):**
+  - Proved an empirical law: generic textbook/methodology skills do not beat control on either `luna` or `sol` (`+18%` to `+116%` cost; K-Dense `peer-review` broke structured JSON output `2/2 -> 0/2` on `luna`).
+  - Proven skills encoding non-public institutional rules or strict engineering contracts all achieved **`0/2 -> 2/2` on BOTH `luna` AND `sol`** with **`12×–26×` Luna-vs-Sol price arbitrage**:
+    - `skill-creator` (`core`, polished Step 4): `luna` `0/2 -> 2/2` (`$0.008`/pass, `74s`) vs `sol` control `0/2` (`$0.191`) and `sol + skill` `2/2` (`$0.209`, `182s`) — **26× cheaper, 2.5× faster**.
+    - `agent-maintainer` (`core`): `luna` `0/2 -> 2/2` (`$0.007`/pass) vs `sol` control `0/2` (`$0.147`) and `sol + skill` `2/2` (`$0.084`) — **12× cheaper**.
+    - `openchamber-extension` (`profiles/extensions`): `luna` `0/2 -> 2/2` (`$0.004`/pass) vs `sol` control `0/2` (`$0.079`) and `sol + skill` `2/2` (`$0.055`) — **14× cheaper**.
+- **Pruned 8 unprofitable/redundant skills & logged permanently:** Removed `skill-discovery` (replaced by 1 bullet in `global/AGENTS.md`), `research-handoff`, `diagnosing-bugs`, `statistical-power`, `statistical-analysis`, `scientific-critical-thinking`, `peer-review`, and consolidated `sciencejournal-audit` + `sciencejournal-operator` into one lean per-repo guard `skills/profiles/science/sciencejournal-safety/`.
+- **Permanent CI-enforced rejection ledger:** Added `manifests/skill-decisions.json` + `docs/SKILL_EVAL_LEDGER.md` and a CI guard (`tests/test_structure_and_security.py`) blocking silent re-introduction of rejected skills.
+- **Final lean activation (`v1-trigger-eval`, 4 kept skills, zero meta-nudges):** **20/20 (100.0%) recall**, **20/20 (100.0%) exact single-skill precision**, **0/20 (0.0%) hard-negative FPR**, and **-52% core standing prompt overhead** (`+437 -> +209` tokens for 2 global core skills; science profile `-73%` from `+1,165 -> +319` tokens).
+
 ## [0.6.0] - 2026-12-13
 ### Changed (Data-Driven Skill Tuning & Proper No-Hint Skill Benchmarks)
 - **Pruned `skills/core/token-economy` (global core skills reduced `5 -> 4`):** Folded its unique prompt-cache prefix and lean-output heuristics into `skills/core/agent-maintainer/SKILL.md` after non-nudged activation and `k5` outcome benchmarks proved `token-economy` had `0/8` activations on `b1`–`b4` and `0/2` single-skill specificity (co-firing with `agent-maintainer` on `3/3` `k5` trials). Reduced standing core `<available_skills>` overhead by **-15%** (`+437 -> +371` tokens) and lifted exact single-custom-skill match to **25/25 (100.0%)**.

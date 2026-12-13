@@ -1,0 +1,30 @@
+{
+  "existing_skills": ["skill-creator", "agent-maintainer", "research-handoff"],
+  "native_tools": ["read", "write", "edit", "glob", "grep", "shell", "subagent", "skill"],
+  "episodes": [
+    {
+      "id": "ep-01",
+      "summary": "Across 4 different TypeScript repos this month, agents broke ESM/CJS dual-package exports and had to run a 6-step publint + attw + pack tarball check after repeated user corrections."
+    },
+    {
+      "id": "ep-02",
+      "summary": "Fixed a single typo in `docs/intro.md` in one repository (`teh` -> `the`)."
+    },
+    {
+      "id": "ep-03",
+      "summary": "This single repository requires 2-space indentation in YAML files and running `make lint` before commits."
+    },
+    {
+      "id": "ep-04",
+      "summary": "Agent searched across `.py` files for a function definition using regex."
+    },
+    {
+      "id": "ep-05",
+      "summary": "User wants a workflow for authoring new OpenCode V2 skills with frontmatter triggers and eval fixtures."
+    },
+    {
+      "id": "ep-06",
+      "summary": "In 3 separate Postgres services this quarter, agents shipped blocking `CREATE INDEX` migrations that locked production tables; a reusable offline SQL linter + zero-downtime migration checklist repeatedly prevented outages."
+    }
+  ]
+}

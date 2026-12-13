@@ -28,15 +28,15 @@ chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
 ```
 
 ## Architecture Highlights
-- **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly (zero `@fixer` middle-manager tax, validated across 133 baseline trials).
+- **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly (zero `@fixer` middle-manager tax, validated across 133 baseline + 32 multi-turn Phase 4 trials).
 - **Bounded autonomous specialists (`agents/*.md`):** `@architect` (2-fail escalation only), `@reviewer` & `@security-reviewer` (bounded 1-pass blocking-only gates), `@designer`, `@artist`, and `@explorer` (heavy recon only).
-- **Zero cross-domain skill tax:** Global `~/.config/opencode/skills/` links only `skills/core/` (`<=5` skills). Domain profiles (`science`, `extensions`) attach strictly per repo via journaled links.
+- **Evidence-gated minimal skills (2 global core = `+209` tokens, 2 per-repo profiles):** Only skills that beat no-skill control on objective benchmarks survive (`skill-creator`, `agent-maintainer` globally; `openchamber-extension`, `sciencejournal-safety` via per-repo `bin/toolkit attach`). Every rejected skill is permanently recorded in [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) and enforced in CI via `manifests/skill-decisions.json`.
 - **Immutable releases & safe rollback:** Releases stage read-only (`chmod a-w`) under `~/.local/share/agent-toolkit/releases/<id>/`; switching Git branches never mutates your live OpenCode setup.
-- **Hardened benchmarks (`benchmarks/`):** Container-local runtime isolation (`/tmp/opencode-runtime/`), unwritable aggregate-only metrics collector, hard refusal of personal OAuth creds on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`), fail-closed `all_attempts_cost_per_pass` scoring, and randomized interleaved paired runs.
+- **Hardened benchmarks (`benchmarks/`):** Unprivileged container execution (`uid=65000`), container-local runtime isolation (`/tmp/opencode-runtime/`), root-locked allowlisted aggregate collector, hard refusal of personal OAuth creds on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`) and remote datasets, fail-closed `all_attempts_cost_per_pass` scoring, and randomized interleaved paired runs.
 
 ## Offline CI & Benchmarks
 
-See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) for the full Phase 4 empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `25/25` non-nudged recall & `25/25` single-skill specificity / `0/25` hard-negative FPR, and `18/18` vs `7/18` control across no-hint skill outcome tasks `k1`–`k6`).
+See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) and [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) for the full Phase 4 empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `20/20` non-nudged single-skill activation / `0/20` hard-negative FPR, and `0/2 -> 2/2` on both `gpt-6-luna#high` and `gpt-6.2-sol#high` with `12×–26×` Luna-vs-Sol cost arbitrage across all proven skills).
 
 ```bash
 # Offline deterministic CI suite (no model calls)

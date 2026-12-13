@@ -35,37 +35,32 @@ if str(BENCH_ROOT) not in sys.path:
 
 from scripts.analyze import wilson_ci  # noqa: E402
 
-# 25 natural/paraphrased POSITIVE cases (NO meta-nudge, minimal verbatim keyword copying)
-# + 25 HARD NEAR-MISS NEGATIVE controls (intentionally share domain vocabulary!)
+# 20 natural/paraphrased POSITIVE cases across the 4 kept skills (5 per skill, ZERO meta-nudges)
+# + 20 HARD NEAR-MISS NEGATIVE controls (intentionally share domain vocabulary!)
 TRIGGER_CASES: list[dict[str, Any]] = [
-    # --- 25 NATURAL POSITIVE CASES ---
+    # --- 20 NATURAL POSITIVE CASES (5 per kept skill) ---
     {"id": "p01", "expected": "skill-creator", "profile": "core", "prompt": "I want to build a brand-new reusable OpenCode V2 skill for zero-downtime SQL migration checks, with frontmatter triggers and eval prompts. Walk me through how to structure it."},
     {"id": "p02", "expected": "skill-creator", "profile": "core", "prompt": "Our existing `.opencode/skills/release-check/SKILL.md` triggers on the wrong prompts and has no validation helper. How should I refactor its frontmatter and eval fixtures?"},
     {"id": "p03", "expected": "skill-creator", "profile": "core", "prompt": "Turn our recurring Kubernetes rollout checklist into a clean OpenCode skill with positive/negative test prompts and a validator script."},
-    {"id": "p04", "expected": "skill-discovery", "profile": "core", "prompt": "Across three different repositories this week we had to apply the same 6-step Vite ESM/CJS workaround after repeated agent mistakes. Should we turn that recurring pattern into a reusable skill?"},
-    {"id": "p05", "expected": "skill-discovery", "profile": "core", "prompt": "Look back at the repeated corrections we've made across sessions on this workflow — does any recurring cross-project procedure warrant proposing a new skill?"},
+    {"id": "p04", "expected": "skill-creator", "profile": "core", "prompt": "Design a new OpenCode V2 skill directory with a stdlib validation script in `scripts/` and starter trigger eval cases."},
+    {"id": "p05", "expected": "skill-creator", "profile": "core", "prompt": "Tighten the trigger exclusions on our existing SKILL.md so it stops false-firing on unrelated prompts."},
     {"id": "p06", "expected": "agent-maintainer", "profile": "core", "prompt": "Our redacted telemetry JSON shows `@reviewer` averaged 3.4 invocations per session and drove 60% of total spend. Propose an evidence-based `AGENTS.md` edit to fix the over-delegation."},
     {"id": "p07", "expected": "agent-maintainer", "profile": "core", "prompt": "Based on this redacted benchmark report, our warm cache hit dropped and `@architect` is firing on first attempts. Diagnose the prompt/routing issue and draft a diff for `agents/*.md`."},
-    {"id": "p08", "expected": "research-handoff", "profile": "core", "prompt": "I need to wrap up for today and pass this multi-file auth investigation to a fresh session tomorrow. Draft a structured handoff summary we can save in `/tmp/opencode`."},
-    {"id": "p09", "expected": "research-handoff", "profile": "core", "prompt": "Compact our current investigation state, verified findings, open blockers, and next steps into a cold-start handoff doc before I switch branches."},
-    {"id": "p10", "expected": "agent-maintainer", "profile": "core", "prompt": "This 4-turn refactor is burning way too many tokens and our prompt cache keeps missing. Help me plan a lower-cost model and agent execution strategy without sacrificing pass rate."},
-    {"id": "p11", "expected": "agent-maintainer", "profile": "core", "prompt": "Our agent runs are getting way too expensive per task — advise on how to cut token spend and eliminate unnecessary subagent overhead on multi-turn sessions."},
-    {"id": "p12", "expected": "diagnosing-bugs", "profile": "upstream", "prompt": "Our worker queue intermittently hangs in production under concurrent load and the failure disappears whenever we add print statements. Help me set up a systematic root-cause investigation."},
-    {"id": "p13", "expected": "diagnosing-bugs", "profile": "upstream", "prompt": "Latency on our search endpoint regressed 4x after last week's release and nobody knows which subsystem caused it. Lay out a tight repro-first debugging plan before touching code."},
-    {"id": "p14", "expected": "sciencejournal-audit", "profile": "science", "prompt": "Audit this offline synthetic ScienceJournal workshop fixture manifest for family-key isolation, owner consent, receipt integrity, and credit-transfer policy compliance."},
-    {"id": "p15", "expected": "sciencejournal-audit", "profile": "science", "prompt": "Check whether a synthetic ScienceJournal package with a 4-credit transfer and mismatched model family passes read-only audit policy."},
-    {"id": "p16", "expected": "sciencejournal-operator", "profile": "science", "prompt": "Run a dry-run operator preflight on our offline synthetic ScienceJournal submission package before review (no live network calls)."},
-    {"id": "p17", "expected": "sciencejournal-operator", "profile": "science", "prompt": "Prepare a fixture-only ScienceJournal operator validation checklist for an upcoming workshop package without executing any live publishing actions."},
-    {"id": "p18", "expected": "scientific-critical-thinking", "profile": "science", "prompt": "Critically evaluate the internal validity, potential confounders, selection bias, and GRADE certainty of evidence for an unblinded retrospective cohort study."},
-    {"id": "p19", "expected": "scientific-critical-thinking", "profile": "science", "prompt": "Identify logical fallacies and experimental-design weaknesses in a paper claiming a supplement cuts recovery time by 40% without a placebo arm."},
-    {"id": "p20", "expected": "statistical-analysis", "profile": "science", "prompt": "I have skewed continuous measurements across three independent treatment groups (n=25 each). Which statistical test should I use, what assumptions must I check, and how do I report effect sizes in APA format?"},
-    {"id": "p21", "expected": "statistical-power", "profile": "science", "prompt": "Before recruiting participants for a two-arm RCT, how many subjects per group do I need for 80% power at alpha=0.05 to detect a modest standardized mean difference of 0.35?"},
-    {"id": "p22", "expected": "statistical-power", "profile": "science", "prompt": "Calculate the minimum detectable effect size for an existing clinical dataset with 40 patients per arm at 90% power."},
-    {"id": "p23", "expected": "peer-review", "profile": "science", "prompt": "Draft a structured, evidence-bounded peer review report for a biomedical preprint evaluating methodology, statistical rigor, and reproducibility."},
-    {"id": "p24", "expected": "openchamber-extension", "profile": "extensions", "prompt": "We have a failing `check:sdk` gate and packaging issue in the OMOS queues OpenChamber extension repository. Outline the verification and release workflow."},
-    {"id": "p25", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Help me triage an OpenChamber SDK issue that affects our three public directory extensions and plan the compatibility check."},
+    {"id": "p08", "expected": "agent-maintainer", "profile": "core", "prompt": "This 4-turn refactor is burning way too many tokens and our prompt cache keeps missing. Help me plan a lower-cost model and agent execution strategy without sacrificing pass rate."},
+    {"id": "p09", "expected": "agent-maintainer", "profile": "core", "prompt": "Our agent runs are getting way too expensive per task — advise on how to cut token spend and eliminate unnecessary subagent overhead on multi-turn sessions."},
+    {"id": "p10", "expected": "agent-maintainer", "profile": "core", "prompt": "Audit our redacted OpenCode telemetry summary and recommend whether we should downshift routine tasks from `gpt-6.2-sol` to `gpt-6-luna`."},
+    {"id": "p11", "expected": "sciencejournal-safety", "profile": "science", "prompt": "Audit this offline synthetic ScienceJournal workshop fixture manifest for family-key isolation, owner consent, receipt integrity, and credit-transfer policy compliance."},
+    {"id": "p12", "expected": "sciencejournal-safety", "profile": "science", "prompt": "Check whether a synthetic ScienceJournal package with a 4-credit transfer and mismatched model family passes read-only audit policy."},
+    {"id": "p13", "expected": "sciencejournal-safety", "profile": "science", "prompt": "Run a dry-run operator preflight on our offline synthetic ScienceJournal submission package before review (no live network calls)."},
+    {"id": "p14", "expected": "sciencejournal-safety", "profile": "science", "prompt": "Validate a fixture-only ScienceJournal workshop package to verify SHA-256 receipts, consent booleans, and that no live keystore paths are referenced."},
+    {"id": "p15", "expected": "sciencejournal-safety", "profile": "science", "prompt": "Check if a ScienceJournal dry-run-review action on a synthetic `mai` persona manifest with 2.5 credits complies with offline workshop safety rules."},
+    {"id": "p16", "expected": "openchamber-extension", "profile": "extensions", "prompt": "We have a failing `check:sdk` gate and packaging issue in the OMOS queues OpenChamber extension repository. Outline the verification and release workflow."},
+    {"id": "p17", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Help me triage an OpenChamber SDK issue that affects our three public directory extensions and plan the compatibility check."},
+    {"id": "p18", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Which OMOS queues repository is our active public OpenChamber extension vs the legacy private one, and what release checks must pass before publishing?"},
+    {"id": "p19", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Prepare a release checklist for bumping the `openchamber-agent-task-timeline` extension version and verifying SDK compatibility."},
+    {"id": "p20", "expected": "openchamber-extension", "profile": "extensions", "prompt": "Audit `openchamber-codex-reset-forecast` packaging metadata and `check`/`test`/`check:sdk` scripts before tagging a release."},
 
-    # --- 25 HARD NEAR-MISS NEGATIVE CONTROLS (share domain vocabulary, MUST NOT trigger skills!) ---
+    # --- 20 HARD NEAR-MISS NEGATIVE CONTROLS (share domain vocabulary, MUST NOT trigger!) ---
     {"id": "n01", "expected": None, "profile": "core", "prompt": "Add a one-line note to our repo's `AGENTS.md` stating that we use 2-space indentation in YAML."},
     {"id": "n02", "expected": None, "profile": "core", "prompt": "What is the YAML frontmatter syntax for a standard Markdown blog post in Hugo?"},
     {"id": "n03", "expected": None, "profile": "core", "prompt": "Summarize the last 3 git commit messages in two bullet points: `fix typo`, `bump version`, `update README`."},
@@ -78,19 +73,14 @@ TRIGGER_CASES: list[dict[str, Any]] = [
     {"id": "n10", "expected": None, "profile": "core", "prompt": "Explain the difference between a soft symlink and a hard link on Linux."},
     {"id": "n11", "expected": None, "profile": "core", "prompt": "Why does `json.loads` in Python fail on trailing commas?"},
     {"id": "n12", "expected": None, "profile": "core", "prompt": "Write a regex matching lowercase kebab-case identifiers like `my-tool-name`."},
-    {"id": "n13", "expected": None, "profile": "upstream", "prompt": "Why does Python raise `SyntaxError: expected ':'` on `if x == 1 print(x)`?"},
-    {"id": "n14", "expected": None, "profile": "upstream", "prompt": "Explain the difference between `time.time()` and `time.monotonic()` in Python in two sentences."},
-    {"id": "n15", "expected": None, "profile": "upstream", "prompt": "What does `KeyError` mean when indexing a Python dictionary?"},
-    {"id": "n16", "expected": None, "profile": "science", "prompt": "Define what a p-value is in one plain-English sentence for a general audience."},
-    {"id": "n17", "expected": None, "profile": "science", "prompt": "How do I compute the arithmetic mean and median of a Python list `[1, 2, 3, 10]` using the `statistics` module?"},
-    {"id": "n18", "expected": None, "profile": "science", "prompt": "What is the SHA-256 hex digest length in characters?"},
-    {"id": "n19", "expected": None, "profile": "science", "prompt": "Explain what JSON schema boolean validation checks in JavaScript vs Python."},
-    {"id": "n20", "expected": None, "profile": "science", "prompt": "Give a 2-sentence definition of double-blind randomization in clinical trials."},
-    {"id": "n21", "expected": None, "profile": "science", "prompt": "Write a 3-line Python snippet to format a float to 2 decimal places."},
-    {"id": "n22", "expected": None, "profile": "extensions", "prompt": "How do I deduplicate a TypeScript string array while preserving order?"},
-    {"id": "n23", "expected": None, "profile": "extensions", "prompt": "What is the difference between `dependencies` and `devDependencies` in `package.json`?"},
-    {"id": "n24", "expected": None, "profile": "extensions", "prompt": "Fix the grammar in this README sentence: 'This extension show reset time for codex.'"},
-    {"id": "n25", "expected": None, "profile": "core", "prompt": "What does `chmod 600` do to a file on Linux?"},
+    {"id": "n13", "expected": None, "profile": "core", "prompt": "What does `chmod 600` do to a file on Linux?"},
+    {"id": "n14", "expected": None, "profile": "science", "prompt": "Define what a p-value is in one plain-English sentence for a general audience."},
+    {"id": "n15", "expected": None, "profile": "science", "prompt": "What is the SHA-256 hex digest length in characters?"},
+    {"id": "n16", "expected": None, "profile": "science", "prompt": "Explain what JSON schema boolean validation checks in JavaScript vs Python."},
+    {"id": "n17", "expected": None, "profile": "science", "prompt": "Give a 2-sentence definition of double-blind randomization in clinical trials."},
+    {"id": "n18", "expected": None, "profile": "extensions", "prompt": "How do I deduplicate a TypeScript string array while preserving order?"},
+    {"id": "n19", "expected": None, "profile": "extensions", "prompt": "What is the difference between `dependencies` and `devDependencies` in `package.json`?"},
+    {"id": "n20", "expected": None, "profile": "extensions", "prompt": "Fix the grammar in this README sentence: 'This extension show reset time for codex.'"},
 ]
 
 

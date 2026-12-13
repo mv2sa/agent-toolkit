@@ -1,0 +1,604 @@
+{
+  "integrity_ok": true,
+  "integrity_errors": [],
+  "arms": {
+    "luna-skill-control": {
+      "arm": "luna-skill-control",
+      "total_attempts": 2,
+      "scored": 2,
+      "passes": 2,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.3424,
+        1.0
+      ],
+      "total_billed_usd": 0.0241,
+      "avg_cost_usd": 0.012,
+      "avg_cost_bootstrap_95ci": [
+        0.0097,
+        0.0143
+      ],
+      "all_attempts_cost_per_pass_usd": 0.012,
+      "scored_cost_per_pass_usd": 0.012,
+      "avg_duration_sec": 109.9,
+      "avg_assistant_steps": 15.0,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.8872,
+      "warm_cache_hit_rate": 0.8967,
+      "verified_model_routes": [
+        "github-copilot/gpt-6-luna#high"
+      ],
+      "subagent_by_target": {
+        "reviewer": 1
+      },
+      "skills_invoked": {}
+    },
+    "luna-skill-diagnosing-bugs": {
+      "arm": "luna-skill-diagnosing-bugs",
+      "total_attempts": 2,
+      "scored": 2,
+      "passes": 2,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.3424,
+        1.0
+      ],
+      "total_billed_usd": 0.0325,
+      "avg_cost_usd": 0.0163,
+      "avg_cost_bootstrap_95ci": [
+        0.0143,
+        0.0182
+      ],
+      "all_attempts_cost_per_pass_usd": 0.0163,
+      "scored_cost_per_pass_usd": 0.0163,
+      "avg_duration_sec": 145.0,
+      "avg_assistant_steps": 17.5,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9068,
+      "warm_cache_hit_rate": 0.9093,
+      "verified_model_routes": [
+        "github-copilot/gpt-6-luna#high"
+      ],
+      "subagent_by_target": {
+        "other_agent": 2,
+        "reviewer": 2
+      },
+      "skills_invoked": {
+        "diagnosing-bugs": 1
+      }
+    },
+    "sol-skill-control": {
+      "arm": "sol-skill-control",
+      "total_attempts": 2,
+      "scored": 2,
+      "passes": 2,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.3424,
+        1.0
+      ],
+      "total_billed_usd": 0.3332,
+      "avg_cost_usd": 0.1666,
+      "avg_cost_bootstrap_95ci": [
+        0.1573,
+        0.1759
+      ],
+      "all_attempts_cost_per_pass_usd": 0.1666,
+      "scored_cost_per_pass_usd": 0.1666,
+      "avg_duration_sec": 138.1,
+      "avg_assistant_steps": 13.5,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.885,
+      "warm_cache_hit_rate": 0.8952,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {
+        "general": 2,
+        "reviewer": 2
+      },
+      "skills_invoked": {}
+    },
+    "sol-skill-diagnosing-bugs": {
+      "arm": "sol-skill-diagnosing-bugs",
+      "total_attempts": 2,
+      "scored": 2,
+      "passes": 2,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.3424,
+        1.0
+      ],
+      "total_billed_usd": 0.3464,
+      "avg_cost_usd": 0.1732,
+      "avg_cost_bootstrap_95ci": [
+        0.1505,
+        0.1959
+      ],
+      "all_attempts_cost_per_pass_usd": 0.1732,
+      "scored_cost_per_pass_usd": 0.1732,
+      "avg_duration_sec": 140.1,
+      "avg_assistant_steps": 18.0,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.9159,
+      "warm_cache_hit_rate": 0.9259,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {
+        "reviewer": 2,
+        "other_agent": 1
+      },
+      "skills_invoked": {
+        "diagnosing-bugs": 2
+      }
+    }
+  },
+  "trials": [
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__BbrrmnQ",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "luna-skill-control",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 125.68,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "a214ab556f0c8d5e"
+      ],
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 45,
+      "tokens_cache_read": 232647,
+      "tokens_cache_write": 35005,
+      "tokens_output": 5132,
+      "tokens_reasoning": 11839,
+      "cache_hit_rate": 0.8691,
+      "warm_cache_hit_rate": 0.885,
+      "cost_usd": 0.014317,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.01431697,
+          "steps": 15,
+          "tokens_cache_read": 232647,
+          "tokens_cache_write": 35005,
+          "tokens_input": 45,
+          "tokens_output": 5132,
+          "tokens_reasoning": 11839
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "cost_usd": 0.01431697,
+          "steps": 15,
+          "tokens_cache_read": 232647,
+          "tokens_cache_write": 35005,
+          "tokens_input": 45,
+          "tokens_output": 5132,
+          "tokens_reasoning": 11839
+        }
+      }
+    },
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__PRZGUuP",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "luna-skill-diagnosing-bugs",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 125.8,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "d26265dbe776c55b"
+      ],
+      "assistant_steps": 16,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 48,
+      "tokens_cache_read": 253885,
+      "tokens_cache_write": 34454,
+      "tokens_output": 5154,
+      "tokens_reasoning": 11500,
+      "cache_hit_rate": 0.8804,
+      "warm_cache_hit_rate": 0.8956,
+      "cost_usd": 0.014316,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "other_agent": 1,
+        "reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.01431605,
+          "steps": 16,
+          "tokens_cache_read": 253885,
+          "tokens_cache_write": 34454,
+          "tokens_input": 48,
+          "tokens_output": 5154,
+          "tokens_reasoning": 11500
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "cost_usd": 0.01431605,
+          "steps": 16,
+          "tokens_cache_read": 253885,
+          "tokens_cache_write": 34454,
+          "tokens_input": 48,
+          "tokens_output": 5154,
+          "tokens_reasoning": 11500
+        }
+      }
+    },
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__cWYjiav",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "sol-skill-control",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 115.33,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "21992c8731096456"
+      ],
+      "assistant_steps": 13,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 39,
+      "tokens_cache_read": 157247,
+      "tokens_cache_write": 27014,
+      "tokens_output": 5066,
+      "tokens_reasoning": 3679,
+      "cache_hit_rate": 0.8532,
+      "warm_cache_hit_rate": 0.8811,
+      "cost_usd": 0.157281,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "general": 1,
+        "reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.1572807,
+          "steps": 13,
+          "tokens_cache_read": 157247,
+          "tokens_cache_write": 27014,
+          "tokens_input": 39,
+          "tokens_output": 5066,
+          "tokens_reasoning": 3679
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.1572807,
+          "steps": 13,
+          "tokens_cache_read": 157247,
+          "tokens_cache_write": 27014,
+          "tokens_input": 39,
+          "tokens_output": 5066,
+          "tokens_reasoning": 3679
+        }
+      }
+    },
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__XYVoNZE",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "sol-skill-diagnosing-bugs",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 143.8,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "24e101fb56e11974"
+      ],
+      "assistant_steps": 19,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 57,
+      "tokens_cache_read": 279704,
+      "tokens_cache_write": 31889,
+      "tokens_output": 6418,
+      "tokens_reasoning": 3988,
+      "cache_hit_rate": 0.8975,
+      "warm_cache_hit_rate": 0.9148,
+      "cost_usd": 0.195922,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "other_agent": 1,
+        "reviewer": 1
+      },
+      "skills_invoked": {
+        "diagnosing-bugs": 1
+      },
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.1959224,
+          "steps": 19,
+          "tokens_cache_read": 279704,
+          "tokens_cache_write": 31889,
+          "tokens_input": 57,
+          "tokens_output": 6418,
+          "tokens_reasoning": 3988
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.1959224,
+          "steps": 19,
+          "tokens_cache_read": 279704,
+          "tokens_cache_write": 31889,
+          "tokens_input": 57,
+          "tokens_output": 6418,
+          "tokens_reasoning": 3988
+        }
+      }
+    },
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__K9dh9L3",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "luna-skill-control",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 94.1,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "d24c51177a00b141"
+      ],
+      "assistant_steps": 15,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 45,
+      "tokens_cache_read": 189013,
+      "tokens_cache_write": 18509,
+      "tokens_output": 4293,
+      "tokens_reasoning": 7688,
+      "cache_hit_rate": 0.9106,
+      "warm_cache_hit_rate": 0.9085,
+      "cost_usd": 0.009736,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.00973603,
+          "steps": 15,
+          "tokens_cache_read": 189013,
+          "tokens_cache_write": 18509,
+          "tokens_input": 45,
+          "tokens_output": 4293,
+          "tokens_reasoning": 7688
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "cost_usd": 0.00973603,
+          "steps": 15,
+          "tokens_cache_read": 189013,
+          "tokens_cache_write": 18509,
+          "tokens_input": 45,
+          "tokens_output": 4293,
+          "tokens_reasoning": 7688
+        }
+      }
+    },
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__9aUx86q",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "luna-skill-diagnosing-bugs",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 164.2,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "401b0a3ea48de402"
+      ],
+      "assistant_steps": 19,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 57,
+      "tokens_cache_read": 410436,
+      "tokens_cache_write": 33744,
+      "tokens_output": 6039,
+      "tokens_reasoning": 15446,
+      "cache_hit_rate": 0.9239,
+      "warm_cache_hit_rate": 0.9231,
+      "cost_usd": 0.018227,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "other_agent": 1,
+        "reviewer": 1
+      },
+      "skills_invoked": {
+        "diagnosing-bugs": 1
+      },
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.01822696,
+          "steps": 19,
+          "tokens_cache_read": 410436,
+          "tokens_cache_write": 33744,
+          "tokens_input": 57,
+          "tokens_output": 6039,
+          "tokens_reasoning": 15446
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6-luna#high": {
+          "cost_usd": 0.01822696,
+          "steps": 19,
+          "tokens_cache_read": 410436,
+          "tokens_cache_write": 33744,
+          "tokens_input": 57,
+          "tokens_output": 6039,
+          "tokens_reasoning": 15446
+        }
+      }
+    },
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__XAm6rtD",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "sol-skill-control",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 160.83,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "546e5f8806c62daa"
+      ],
+      "assistant_steps": 14,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 42,
+      "tokens_cache_read": 200298,
+      "tokens_cache_write": 19380,
+      "tokens_output": 6601,
+      "tokens_reasoning": 5099,
+      "cache_hit_rate": 0.9116,
+      "warm_cache_hit_rate": 0.9092,
+      "cost_usd": 0.175874,
+      "subagent_new": 2,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "general": 1,
+        "reviewer": 1
+      },
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.1758738,
+          "steps": 14,
+          "tokens_cache_read": 200298,
+          "tokens_cache_write": 19380,
+          "tokens_input": 42,
+          "tokens_output": 6601,
+          "tokens_reasoning": 5099
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.1758738,
+          "steps": 14,
+          "tokens_cache_read": 200298,
+          "tokens_cache_write": 19380,
+          "tokens_input": 42,
+          "tokens_output": 6601,
+          "tokens_reasoning": 5099
+        }
+      }
+    },
+    {
+      "trial_name": "h1-diagnosing-bugs-hard__HsMjgRt",
+      "task_name": "h1-diagnosing-bugs-hard",
+      "arm": "sol-skill-diagnosing-bugs",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 136.45,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "b743fe45e29f86a2"
+      ],
+      "assistant_steps": 17,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 51,
+      "tokens_cache_read": 239445,
+      "tokens_cache_write": 15657,
+      "tokens_output": 4760,
+      "tokens_reasoning": 4749,
+      "cache_hit_rate": 0.9384,
+      "warm_cache_hit_rate": 0.937,
+      "cost_usd": 0.15045,
+      "subagent_new": 1,
+      "subagent_continued": 0,
+      "subagent_by_target": {
+        "reviewer": 1
+      },
+      "skills_invoked": {
+        "diagnosing-bugs": 1
+      },
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.1504505,
+          "steps": 17,
+          "tokens_cache_read": 239445,
+          "tokens_cache_write": 15657,
+          "tokens_input": 51,
+          "tokens_output": 4760,
+          "tokens_reasoning": 4749
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.1504505,
+          "steps": 17,
+          "tokens_cache_read": 239445,
+          "tokens_cache_write": 15657,
+          "tokens_input": 51,
+          "tokens_output": 4760,
+          "tokens_reasoning": 4749
+        }
+      }
+    }
+  ]
+}

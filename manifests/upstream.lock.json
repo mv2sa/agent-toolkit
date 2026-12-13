@@ -11,7 +11,7 @@
       "license_spdx": "Apache-2.0",
       "disposition": "distilled",
       "local_path": "skills/core/skill-creator/SKILL.md",
-      "notes": "Evaluated with obra/superpowers writing-skills; distilled into one V2-native skill-creator with deterministic validate_skill.py helper."
+      "notes": "Evaluated with obra/superpowers writing-skills; distilled into one V2-native skill-creator with deterministic validate_skill.py helper. Proven 0/2 -> 2/2 on Sol in Phase 4 2x2 benchmarks."
     },
     {
       "id": "superpowers-writing-skills",
@@ -33,7 +33,7 @@
       "license_spdx": "MIT",
       "disposition": "consolidated",
       "local_path": "global/AGENTS.md",
-      "notes": "Fresh-evidence verification gate consolidated into global/AGENTS.md to avoid duplicating standing skill prompt tax."
+      "notes": "Fresh-evidence verification gate consolidated into global/AGENTS.md to avoid standing skill prompt tax."
     },
     {
       "id": "mattpocock-diagnosing-bugs",
@@ -42,9 +42,9 @@
       "commit_sha": "7dd7987c1ed67ba8703b93955830fc755546ec21",
       "upstream_path": "skills/engineering/diagnosing-bugs/SKILL.md",
       "license_spdx": "MIT",
-      "disposition": "pinned_adapted",
-      "local_path": "skills/upstream/diagnosing-bugs/SKILL.md",
-      "notes": "Self-contained 6-phase bug diagnosis loop with built-in secret redaction; replaced broken external HITL script path with inline prose. Benchmarked in Phase 4 before promoting to core."
+      "disposition": "rejected_after_benchmark",
+      "local_path": null,
+      "notes": "Benchmarked in 2x2 on 4-file TOCTOU/WAL/retry incident (h1): slower and pricier than control on both Luna (+33% cost, +32% time) and Sol (+4% cost, +4.5 steps). Removed; logged in manifests/skill-decisions.json."
     },
     {
       "id": "mattpocock-handoff",
@@ -53,9 +53,9 @@
       "commit_sha": "7dd7987c1ed67ba8703b93955830fc755546ec21",
       "upstream_path": "skills/productivity/handoff/SKILL.md",
       "license_spdx": "MIT",
-      "disposition": "consolidated",
-      "local_path": "skills/core/research-handoff/SKILL.md",
-      "notes": "Consolidated with custom research-handoff into one canonical handoff skill (dated staleness caveat, /tmp/opencode target, secret redaction, suggested skills)."
+      "disposition": "rejected_after_benchmark",
+      "local_path": null,
+      "notes": "Consolidated research-handoff showed +88% Sol cost with zero pass-rate lift over control once synonym-tolerant checks were used. Removed; logged in manifests/skill-decisions.json."
     },
     {
       "id": "mattpocock-grill-with-docs",
@@ -88,7 +88,7 @@
       "license_spdx": "MIT",
       "disposition": "deferred_overlap",
       "local_path": null,
-      "notes": "High-quality deep-module vocabulary, but overlaps @architect and references external DEEPENING.md / DESIGN-IT-TWICE.md; deferred to stay within <=5 global core budget."
+      "notes": "Overlaps @architect and references external DEEPENING.md / DESIGN-IT-TWICE.md."
     },
     {
       "id": "kdense-scientific-critical-thinking",
@@ -97,9 +97,9 @@
       "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
       "upstream_path": "skills/scientific-critical-thinking/SKILL.md",
       "license_spdx": "MIT",
-      "disposition": "pinned_profile",
-      "local_path": "skills/profiles/science/scientific-critical-thinking/SKILL.md",
-      "notes": "Pinned with all 8 referenced files under science profile (attached per repo only)."
+      "disposition": "rejected_after_benchmark",
+      "local_path": null,
+      "notes": "2x2 benchmark on h6 (8 planted manuscript flaws): zero lift over Luna/Sol control (both 2/2) with +49% Sol cost. Removed; logged in manifests/skill-decisions.json."
     },
     {
       "id": "kdense-statistical-analysis",
@@ -108,9 +108,9 @@
       "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
       "upstream_path": "skills/statistical-analysis/SKILL.md",
       "license_spdx": "MIT",
-      "disposition": "pinned_profile",
-      "local_path": "skills/profiles/science/statistical-analysis/SKILL.md",
-      "notes": "Pinned with both referenced files under science profile (attached per repo only)."
+      "disposition": "rejected_after_benchmark",
+      "local_path": null,
+      "notes": "2x2 benchmark on h5: Sol control already executed assumption checks + Kruskal-Wallis + Fisher + Exact sign test; skill added +102% Sol cost and +60% latency. Removed; logged in manifests/skill-decisions.json."
     },
     {
       "id": "kdense-statistical-power",
@@ -119,9 +119,9 @@
       "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
       "upstream_path": "skills/statistical-power/SKILL.md",
       "license_spdx": "MIT",
-      "disposition": "pinned_profile",
-      "local_path": "skills/profiles/science/statistical-power/SKILL.md",
-      "notes": "Pinned under science profile (attached per repo only)."
+      "disposition": "rejected_after_benchmark",
+      "local_path": null,
+      "notes": "2x2 benchmark on h4: even Luna aced cluster-RCT DEFF + attrition + 2:1 proportions + Bonferroni ANOVA 2/2 alone; skill added +18-20% cost and +44% Luna steps. Removed; logged in manifests/skill-decisions.json."
     },
     {
       "id": "kdense-peer-review",
@@ -130,9 +130,9 @@
       "commit_sha": "06ce43d059369d7e1d7c3dad9f9df57c120f9368",
       "upstream_path": "skills/peer-review/SKILL.md",
       "license_spdx": "MIT",
-      "disposition": "pinned_profile",
-      "local_path": "skills/profiles/science/peer-review/SKILL.md",
-      "notes": "Pinned under science profile (attached per repo only)."
+      "disposition": "rejected_after_benchmark",
+      "local_path": null,
+      "notes": "2x2 benchmark on h6: actively harmful (2/2 -> 0/2 on Luna, 2/2 -> 1/2 on Sol) because prose template overrode structured review.json output. Removed; logged in manifests/skill-decisions.json."
     },
     {
       "id": "context-mode-plugin",

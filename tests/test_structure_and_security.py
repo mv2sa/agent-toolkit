@@ -11,8 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "skills/core/skill-creator/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/agent-maintainer/scripts"))
-sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-audit/scripts"))
-sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-operator/scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-safety/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/extensions/openchamber-extension/scripts"))
 
 from check_extension_repo import inspect_extension_repo  # noqa: E402
@@ -51,8 +50,15 @@ def test_all_skills_valid_and_core_budget_enforced():
         *core_dirs,
         *sorted(p for p in (REPO_ROOT / "skills" / "profiles" / "science").iterdir() if p.is_dir()),
         *sorted(p for p in (REPO_ROOT / "skills" / "profiles" / "extensions").iterdir() if p.is_dir()),
-        *sorted(p for p in (REPO_ROOT / "skills" / "upstream").iterdir() if p.is_dir()),
     ]
+    if (REPO_ROOT / "skills" / "upstream").is_dir():
+        all_skill_dirs.extend(sorted(p for p in (REPO_ROOT / "skills" / "upstream").iterdir() if p.is_dir()))
+
+    # Enforce permanent skill-decisions ledger: no rejected skill may be silently re-added!
+    ledger = json.loads((REPO_ROOT / "manifests" / "skill-decisions.json").read_text(encoding="utf-8"))
+    rejected_ids = {s["id"] for s in ledger["skills"] if s.get("status") == "rejected"}
+    assert len(rejected_ids) >= 7, "Expected permanent rejected-skill ledger entries"
+
     seen_names: set[str] = set()
     desc_tokens: dict[str, set[str]] = {}
     for sdir in all_skill_dirs:
@@ -60,10 +66,18 @@ def test_all_skills_valid_and_core_budget_enforced():
         assert not errs, errs
         fm, _ = parse_frontmatter((sdir / "SKILL.md").read_text(encoding="utf-8"))
         name = fm["name"]
+        assert name not in rejected_ids, (
+            f"Skill {name!r} is permanently marked 'rejected' in manifests/skill-decisions.json; "
+            "do not re-add without new control-beating benchmark evidence."
+        )
         assert name not in seen_names, f"Duplicate skill ID: {name}"
         seen_names.add(name)
         words = {w for w in re.findall(r"[a-z]{4,}", fm["description"].lower()) if w not in {"when", "with", "that", "this", "from", "into", "only", "used", "using"}}
         desc_tokens[name] = words
+
+    for entry in ledger["skills"]:
+        if entry.get("status") == "keep":
+            assert (REPO_ROOT / entry["local_path"] / "SKILL.md").is_file(), f"Missing kept skill {entry['id']}"
 
     # Check trigger description overlap (Jaccard < 0.55 across distinct skills)
     names = sorted(desc_tokens)
