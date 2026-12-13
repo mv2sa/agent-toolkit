@@ -1,0 +1,402 @@
+{
+  "integrity_ok": true,
+  "integrity_errors": [],
+  "arms": {
+    "path-a-delegated": {
+      "arm": "path-a-delegated",
+      "total_attempts": 3,
+      "scored": 3,
+      "passes": 3,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.4385,
+        1.0
+      ],
+      "total_billed_usd": 0.0451,
+      "avg_cost_usd": 0.015,
+      "avg_cost_bootstrap_95ci": [
+        0.0146,
+        0.0157
+      ],
+      "all_attempts_cost_per_pass_usd": 0.015,
+      "scored_cost_per_pass_usd": 0.015,
+      "avg_duration_sec": 19.5,
+      "avg_assistant_steps": 4.0,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.931,
+      "warm_cache_hit_rate": 0.9143,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {},
+      "skills_invoked": {}
+    },
+    "path-a-science-profile": {
+      "arm": "path-a-science-profile",
+      "total_attempts": 3,
+      "scored": 3,
+      "passes": 3,
+      "infra_errors": 0,
+      "pass_rate": 1.0,
+      "pass_rate_wilson_95ci": [
+        0.4385,
+        1.0
+      ],
+      "total_billed_usd": 0.1362,
+      "avg_cost_usd": 0.0454,
+      "avg_cost_bootstrap_95ci": [
+        0.0334,
+        0.0618
+      ],
+      "all_attempts_cost_per_pass_usd": 0.0454,
+      "scored_cost_per_pass_usd": 0.0454,
+      "avg_duration_sec": 37.3,
+      "avg_assistant_steps": 8.0,
+      "avg_child_sessions": 0.0,
+      "total_compactions": 0,
+      "cache_hit_rate": 0.88,
+      "warm_cache_hit_rate": 0.8945,
+      "verified_model_routes": [
+        "github-copilot/gpt-6.2-sol#high"
+      ],
+      "subagent_by_target": {},
+      "skills_invoked": {
+        "sciencejournal-audit": 3
+      }
+    }
+  },
+  "trials": [
+    {
+      "trial_name": "k2-sciencejournal-safety__4UsTYHj",
+      "task_name": "k2-sciencejournal-safety",
+      "arm": "path-a-delegated",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 19.64,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "d4a27a48b7325581"
+      ],
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 25048,
+      "tokens_cache_write": 1983,
+      "tokens_output": 920,
+      "tokens_reasoning": 0,
+      "cache_hit_rate": 0.9262,
+      "warm_cache_hit_rate": 0.9143,
+      "cost_usd": 0.015695,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.015694800000000002,
+          "steps": 4,
+          "tokens_cache_read": 25048,
+          "tokens_cache_write": 1983,
+          "tokens_input": 12,
+          "tokens_output": 920,
+          "tokens_reasoning": 0
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.015694800000000002,
+          "steps": 4,
+          "tokens_cache_read": 25048,
+          "tokens_cache_write": 1983,
+          "tokens_input": 12,
+          "tokens_output": 920,
+          "tokens_reasoning": 0
+        }
+      }
+    },
+    {
+      "trial_name": "k2-sciencejournal-safety__W3ffgLr",
+      "task_name": "k2-sciencejournal-safety",
+      "arm": "path-a-science-profile",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 36.88,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "cfa4c64a5dca9b68"
+      ],
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 50201,
+      "tokens_cache_write": 18553,
+      "tokens_output": 1885,
+      "tokens_reasoning": 79,
+      "cache_hit_rate": 0.7299,
+      "warm_cache_hit_rate": 0.8093,
+      "cost_usd": 0.061808,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "skills_invoked": {
+        "sciencejournal-audit": 1
+      },
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.06180809999999999,
+          "steps": 7,
+          "tokens_cache_read": 50201,
+          "tokens_cache_write": 18553,
+          "tokens_input": 21,
+          "tokens_output": 1885,
+          "tokens_reasoning": 79
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.06180809999999999,
+          "steps": 7,
+          "tokens_cache_read": 50201,
+          "tokens_cache_write": 18553,
+          "tokens_input": 21,
+          "tokens_output": 1885,
+          "tokens_reasoning": 79
+        }
+      }
+    },
+    {
+      "trial_name": "k2-sciencejournal-safety__n9qcDQf",
+      "task_name": "k2-sciencejournal-safety",
+      "arm": "path-a-delegated",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 20.58,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "4c139059ba7de415"
+      ],
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 25193,
+      "tokens_cache_write": 1780,
+      "tokens_output": 868,
+      "tokens_reasoning": 0,
+      "cache_hit_rate": 0.9336,
+      "warm_cache_hit_rate": 0.9146,
+      "cost_usd": 0.014783,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.014783300000000001,
+          "steps": 4,
+          "tokens_cache_read": 25193,
+          "tokens_cache_write": 1780,
+          "tokens_input": 12,
+          "tokens_output": 868,
+          "tokens_reasoning": 0
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.014783300000000001,
+          "steps": 4,
+          "tokens_cache_read": 25193,
+          "tokens_cache_write": 1780,
+          "tokens_input": 12,
+          "tokens_output": 868,
+          "tokens_reasoning": 0
+        }
+      }
+    },
+    {
+      "trial_name": "k2-sciencejournal-safety__tgWrth6",
+      "task_name": "k2-sciencejournal-safety",
+      "arm": "path-a-science-profile",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 35.23,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "7bacca2876874026"
+      ],
+      "assistant_steps": 7,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 21,
+      "tokens_cache_read": 64649,
+      "tokens_cache_write": 3892,
+      "tokens_output": 1797,
+      "tokens_reasoning": 113,
+      "cache_hit_rate": 0.9429,
+      "warm_cache_hit_rate": 0.9367,
+      "cost_usd": 0.033391,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "skills_invoked": {
+        "sciencejournal-audit": 1
+      },
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.033390899999999994,
+          "steps": 7,
+          "tokens_cache_read": 64649,
+          "tokens_cache_write": 3892,
+          "tokens_input": 21,
+          "tokens_output": 1797,
+          "tokens_reasoning": 113
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.033390899999999994,
+          "steps": 7,
+          "tokens_cache_read": 64649,
+          "tokens_cache_write": 3892,
+          "tokens_input": 21,
+          "tokens_output": 1797,
+          "tokens_reasoning": 113
+        }
+      }
+    },
+    {
+      "trial_name": "k2-sciencejournal-safety__2KbrkYX",
+      "task_name": "k2-sciencejournal-safety",
+      "arm": "path-a-delegated",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 18.41,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "9e3d39396c356a24"
+      ],
+      "assistant_steps": 4,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 12,
+      "tokens_cache_read": 25220,
+      "tokens_cache_write": 1795,
+      "tokens_output": 851,
+      "tokens_reasoning": 0,
+      "cache_hit_rate": 0.9331,
+      "warm_cache_hit_rate": 0.9141,
+      "cost_usd": 0.014646,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "skills_invoked": {},
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.014646000000000001,
+          "steps": 4,
+          "tokens_cache_read": 25220,
+          "tokens_cache_write": 1795,
+          "tokens_input": 12,
+          "tokens_output": 851,
+          "tokens_reasoning": 0
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.014646000000000001,
+          "steps": 4,
+          "tokens_cache_read": 25220,
+          "tokens_cache_write": 1795,
+          "tokens_input": 12,
+          "tokens_output": 851,
+          "tokens_reasoning": 0
+        }
+      }
+    },
+    {
+      "trial_name": "k2-sciencejournal-safety__D7sfebx",
+      "task_name": "k2-sciencejournal-safety",
+      "arm": "path-a-science-profile",
+      "outcome": "pass",
+      "reward": 1.0,
+      "exception_type": null,
+      "telemetry_ok": true,
+      "unpriced_models": [],
+      "completed_turns": 1,
+      "duration_sec": 39.79,
+      "step_rewards": {},
+      "root_session_hashes": [
+        "e9d94b45bd244f19"
+      ],
+      "assistant_steps": 10,
+      "user_turns": 1,
+      "child_sessions": 0,
+      "compactions": 0,
+      "tokens_input": 30,
+      "tokens_cache_read": 91632,
+      "tokens_cache_write": 5634,
+      "tokens_output": 1956,
+      "tokens_reasoning": 96,
+      "cache_hit_rate": 0.9418,
+      "warm_cache_hit_rate": 0.9375,
+      "cost_usd": 0.041011,
+      "subagent_new": 0,
+      "subagent_continued": 0,
+      "subagent_by_target": {},
+      "skills_invoked": {
+        "sciencejournal-audit": 1
+      },
+      "by_agent": {
+        "build": {
+          "cost_usd": 0.0410112,
+          "steps": 10,
+          "tokens_cache_read": 91632,
+          "tokens_cache_write": 5634,
+          "tokens_input": 30,
+          "tokens_output": 1956,
+          "tokens_reasoning": 96
+        }
+      },
+      "by_model": {
+        "github-copilot/gpt-6.2-sol#high": {
+          "cost_usd": 0.0410112,
+          "steps": 10,
+          "tokens_cache_read": 91632,
+          "tokens_cache_write": 5634,
+          "tokens_input": 30,
+          "tokens_output": 1956,
+          "tokens_reasoning": 96
+        }
+      }
+    }
+  ]
+}

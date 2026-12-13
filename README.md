@@ -36,13 +36,16 @@ chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
 
 ## Offline CI & Benchmarks
 
+See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) for the full Phase 4 empirical results (117 live first-party evaluations: `8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` false-positive spawns on routine edits, `20/20` TPR / `0/20` FPR balanced trigger eval).
+
 ```bash
 # Offline deterministic CI suite (no model calls)
-uv run --with pytest pytest -q tests/
+uv run --with pytest pytest -q tests/test_toolkit_cli.py tests/test_structure_and_security.py
 
-# Self-contained benchmark harness setup
+# Self-contained benchmark harness setup & isolation tests
 cd benchmarks
 uv sync --locked
+uv run pytest -q ../tests/test_benchmark_isolation.py
 uv run python scripts/fetch_runtime_cache.py
 uv run python scripts/run_bench.py --suite mock-smoke --arms mock-path-a --max-retries 0 --strict
 ```

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import json
 import os
@@ -119,6 +120,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42, help="Random seed for arm interleaving")
     parser.add_argument("--tag", default=None)
     parser.add_argument("--max-retries", type=int, default=2, help="Outer retries preserving each attempt dir")
+    parser.add_argument("--concurrency", type=int, default=1, help="Max concurrent Harbor trial jobs (default 1)")
     parser.add_argument("--timeout-multiplier", type=float, default=1.0)
     parser.add_argument("--auth-mode", default=None, choices=["host_export", "scoped_env", "mock"])
     parser.add_argument("--allow-host-credentials", action="store_true")
@@ -199,7 +201,8 @@ def main() -> int:
     env["PYTHONPATH"] = f"{BENCH_ROOT.as_posix()}:{env.get('PYTHONPATH', '')}".rstrip(":")
 
     failures: list[tuple[str, int]] = []
-    for idx, item in enumerate(schedule, 1):
+
+    def _run_slot(idx: int, item: dict[str, str | int]) -> tuple[str, int] | None:
         arm = str(item["arm"])
         task = str(item["task"])
         rep = int(item["repeat"])
@@ -222,14 +225,27 @@ def main() -> int:
             print(f"\n=== [{idx}/{len(schedule)}] rep={rep} task={task} arm={arm} try={attempt} ===", flush=True)
             proc = subprocess.run(cmd, cwd=BENCH_ROOT, env=env)
             if args.dry_run:
-                if proc.returncode != 0:
-                    failures.append((job_name, proc.returncode))
-                break
+                return (job_name, proc.returncode) if proc.returncode != 0 else None
             outcome = _inspect_job_outcome(run_jobs_dir / job_name)
             if outcome == "done":
-                break
+                return None
             if attempt > args.max_retries:
-                failures.append((job_name, proc.returncode or 1))
+                return (job_name, proc.returncode or 1)
+        return None
+
+    workers = max(1, args.concurrency)
+    if workers == 1:
+        for idx, item in enumerate(schedule, 1):
+            fail = _run_slot(idx, item)
+            if fail is not None:
+                failures.append(fail)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_run_slot, idx, item) for idx, item in enumerate(schedule, 1)]
+            for fut in concurrent.futures.as_completed(futs):
+                fail = fut.result()
+                if fail is not None:
+                    failures.append(fail)
 
     if not args.dry_run:
         report_dir = BENCH_ROOT / "reports" / tag

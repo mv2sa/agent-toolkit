@@ -9,12 +9,13 @@ prompts, reporting TP/P, FP/N, and 95% Wilson CIs against >=90% / <=10% goals.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -86,7 +87,9 @@ def _skills_for_profile(profile: str) -> list[Path]:
     return dirs
 
 
-def run_single_trigger_case(case: dict[str, Any], *, model: str, auth_json: str) -> dict[str, Any]:
+def run_single_trigger_case(
+    case: dict[str, Any], *, model: str, auth_json: str, opencode_bin: str = "opencode"
+) -> dict[str, Any]:
     tmp = Path(tempfile.mkdtemp(prefix=f"trig-{case['id']}-", dir="/tmp/opencode"))
     try:
         xdg_cfg = tmp / "cfg"
@@ -130,13 +133,14 @@ def run_single_trigger_case(case: dict[str, Any], *, model: str, auth_json: str)
                 "OPENCODE_FAKE_VCS": "git",
             }
         )
-        auth_file = tmp / "auth.json"
-        auth_file.write_text(auth_json, encoding="utf-8")
-        os.chmod(auth_file, 0o600)
-        try:
-            subprocess.run(["opencode", "auth", "import", str(auth_file)], env=env, check=True, capture_output=True)
-        finally:
-            auth_file.unlink(missing_ok=True)
+        subprocess.run(
+            [opencode_bin, "auth", "import", "--standalone"],
+            env=env,
+            input=auth_json,
+            text=True,
+            check=True,
+            capture_output=True,
+        )
 
         # Single-turn check: ask model to respond (load skill first if applicable, otherwise answer concisely)
         prompt = (
@@ -145,7 +149,7 @@ def run_single_trigger_case(case: dict[str, Any], *, model: str, auth_json: str)
             "then give a concise 2-line reply without running shell or editing files.)"
         )
         proc = subprocess.run(
-            ["opencode", "run", "--standalone", "--agent=build", f"--model={model}", "--format=json", "--auto", prompt],
+            [opencode_bin, "run", "--standalone", "--agent=build", f"--model={model}", "--format=json", "--auto", prompt],
             cwd=work,
             env=env,
             capture_output=True,
@@ -208,16 +212,48 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run balanced N=20/20 skill trigger eval")
     parser.add_argument("--model", default="github-copilot/gpt-6.2-sol#high")
     parser.add_argument("--provider", default="github-copilot")
+    parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--out-dir", type=Path, default=BENCH_ROOT / "reports" / "trigger-eval")
     args = parser.parse_args()
 
     auth_json = subprocess.check_output(["opencode", "auth", "export", args.provider], text=True)
-    results: list[dict[str, Any]] = []
-    for idx, case in enumerate(TRIGGER_CASES, 1):
-        r = run_single_trigger_case(case, model=args.model, auth_json=auth_json)
-        results.append(r)
-        mark = r["status"].upper()
-        print(f"[{idx:02d}/{len(TRIGGER_CASES)}] {r['id']} ({r['kind']:8s}) exp={str(r['expected']):28s} got={r['invoked']} -> {mark}", flush=True)
+    bin_tmp: Path | None = None
+    opencode_bin = "opencode"
+    cached_tar = BENCH_ROOT / ".cache" / "opencode-cli-linux-x64-2.5.1.tgz"
+    if cached_tar.is_file():
+        bin_tmp = Path(tempfile.mkdtemp(prefix="trig-oc251-", dir="/tmp/opencode"))
+        with tarfile.open(cached_tar) as tf:
+            tf.extract("package/bin/opencode", path=bin_tmp, filter="data")
+        opencode_bin = str(bin_tmp / "package" / "bin" / "opencode")
+        os.chmod(opencode_bin, 0o755)
+
+    try:
+        results_by_id: dict[str, dict[str, Any]] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            futs = {
+                pool.submit(
+                    run_single_trigger_case,
+                    case,
+                    model=args.model,
+                    auth_json=auth_json,
+                    opencode_bin=opencode_bin,
+                ): case
+                for case in TRIGGER_CASES
+            }
+            done_n = 0
+            for fut in concurrent.futures.as_completed(futs):
+                r = fut.result()
+                results_by_id[r["id"]] = r
+                done_n += 1
+                mark = r["status"].upper()
+                print(
+                    f"[{done_n:02d}/{len(TRIGGER_CASES)}] {r['id']} ({r['kind']:8s}) exp={str(r['expected']):28s} got={r['invoked']} -> {mark}",
+                    flush=True,
+                )
+        results = [results_by_id[c["id"]] for c in TRIGGER_CASES]
+    finally:
+        if bin_tmp is not None:
+            shutil.rmtree(bin_tmp, ignore_errors=True)
 
     errors = [r for r in results if r["status"] == "error"]
     pos = [r for r in results if r["kind"] == "positive" and r["status"] != "error"]

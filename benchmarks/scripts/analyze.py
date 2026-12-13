@@ -170,6 +170,7 @@ def _locate_trial_metrics(trial_dir: Path) -> dict[str, Any] | None:
 def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
     trial_dirs = _find_trial_dirs(job_paths)
     records: list[dict[str, Any]] = []
+    record_paths: list[str] = []
     integrity_errors: list[str] = []
 
     if not trial_dirs:
@@ -230,9 +231,9 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
                 )
                 step_rewards[sr["step_name"]] = float(srew) if isinstance(srew, (int, float)) else None
 
+        record_paths.append(tdir.as_posix())
         records.append(
             {
-                "trial_dir": tdir.as_posix(),
                 "trial_name": res.get("trial_name"),
                 "task_name": task_name,
                 "arm": arm,
@@ -288,8 +289,7 @@ def analyze_trials(job_paths: list[Path]) -> dict[str, Any]:
 
         observed_slot_ids: set[str] = set()
         observed_by_pair: dict[tuple[str, str], set[str]] = defaultdict(set)
-        for r in records:
-            tdir_s = str(r.get("trial_dir") or "")
+        for r, tdir_s in zip(records, record_paths):
             if not tdir_s.startswith(p_prefix):
                 continue
             rel_first = tdir_s[len(p_prefix) :].split("/", 1)[0]
