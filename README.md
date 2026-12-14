@@ -1,11 +1,13 @@
 # mv2sa/agent-toolkit
 
+Most AI coding setups accumulate unmeasured prompts, overlapping skills, and extra agent layers that raise cost without improving outcomes. This toolkit treats agent configuration like production software: every specialist, skill, and model choice must beat the baseline in isolated benchmarks before shipping, and rejected ideas stay blocked in CI.
+
 Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents, 3 budget-capped core skills, 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (609 live evaluations).
 
 ## Quick Start
 
 ```bash
-# 1. Optional machine-local overlay (private providers, deny policies, local MCPs — 0600, outside Git)
+# 1. Optional machine-local overlay (private providers, deny policies, local MCPs; 0600, outside Git)
 mkdir -p ~/.config/agent-toolkit && chmod 700 ~/.config/agent-toolkit
 cp configs/examples/laptop.local.example.jsonc ~/.config/agent-toolkit/machine.local.jsonc
 chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
