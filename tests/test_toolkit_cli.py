@@ -25,10 +25,13 @@ from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
     attach_profile,
+    clear_agent_model,
     detach_profile,
     install_toolkit,
+    list_agent_models,
     render_opencode_config,
     rollback_toolkit,
+    set_agent_model,
     uninstall_toolkit,
 )
 from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
@@ -526,5 +529,158 @@ def test_uninstall_detach_all_and_remaining_attachments_notice(tmp_path: Path):
     assert out["remaining_attachments"] == []
     assert ".opencode/skills/openchamber-extension" in out["detached_repos"][str(repo.resolve())]
     assert not (repo / ".opencode" / "skills" / "openchamber-extension").exists()
+
+
+def test_toolkit_model_cli_set_clear_validation_and_rollback(tmp_path: Path, monkeypatch):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    install_toolkit(src_repo, paths, ref="v0.1.0")
+    cli = REPO_ROOT / "bin" / "toolkit"
+
+    # Initial state: default_model is None and all 5 specialist agents inherit session model
+    initial = list_agent_models(paths)
+    assert initial["schema_version"] == 1
+    assert initial["default_model"] is None
+    agent_ids = [a["id"] for a in initial["agents"]]
+    assert set(agent_ids) == {"architect", "artist", "explorer", "reviewer", "security-reviewer"}
+    assert all(a["model"] is None and a["inherits"] is True for a in initial["agents"])
+
+    # Pre-seed unrelated machine.local.jsonc setting to confirm preservation across model mutations
+    paths.toolkit_config_dir.mkdir(parents=True, exist_ok=True)
+    paths.machine_overlay_file.write_text('{"lsp": true}\n', encoding="utf-8")
+    os.chmod(paths.machine_overlay_file, 0o600)
+
+    # CLI `toolkit model set default ...` and `toolkit model set reviewer ...`
+    p_def = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "model", "set", "default", "provider-a/model-1#high"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out_def = json.loads(p_def.stdout)
+    assert out_def["default_model"] == "provider-a/model-1#high"
+    assert stat.S_IMODE(paths.machine_overlay_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE((paths.opencode_config_dir / "opencode.json").stat().st_mode) == 0o600
+
+    p_rev = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "model", "set", "reviewer", "provider-b/review-2#medium"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out_rev = json.loads(p_rev.stdout)
+    rev_entry = next(a for a in out_rev["agents"] if a["id"] == "reviewer")
+    assert rev_entry["model"] == "provider-b/review-2#medium"
+    assert rev_entry["inherits"] is False
+
+    rendered = json.loads((paths.opencode_config_dir / "opencode.json").read_text(encoding="utf-8"))
+    assert rendered["lsp"] is True
+    assert rendered["model"] == "provider-a/model-1#high"
+    assert rendered["agents"]["reviewer"]["model"] == "provider-b/review-2#medium"
+    assert rendered["agents"]["explore"]["disabled"] is True
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+
+    # CLI `toolkit model` (default list) reflects active state
+    p_list = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "model"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    listed = json.loads(p_list.stdout)
+    assert listed["default_model"] == "provider-a/model-1#high"
+    assert next(a for a in listed["agents"] if a["id"] == "reviewer")["model"] == "provider-b/review-2#medium"
+
+    # Validation rejects unknown targets and malformed model refs with exit code 2
+    for bad_args in (
+        ["model", "set", "nonexistent", "provider-a/model-1"],
+        ["model", "set", "../escape", "provider-a/model-1"],
+        ["model", "set", "reviewer", "no-provider-slash"],
+        ["model", "set", "reviewer", "provider-a/bad model"],
+        ["model", "set", "reviewer", "provider-a/bad//model"],
+        ["model", "set", "reviewer", "provider-a/model#"],
+        ["model", "clear", "unknown-agent"],
+    ):
+        bad = subprocess.run(
+            [sys.executable, str(cli), "--home", str(fake_home), *bad_args],
+            capture_output=True,
+            text=True,
+        )
+        assert bad.returncode == 2, f"Expected exit 2 for {bad_args}, got {bad.returncode}"
+
+    # Clear overrides and verify empty agents entry is pruned while unrelated overlay keys stay intact
+    clr_rev = clear_agent_model(paths, "reviewer")
+    assert next(a for a in clr_rev["agents"] if a["id"] == "reviewer")["inherits"] is True
+    clr_def = clear_agent_model(paths, "default")
+    assert clr_def["default_model"] is None
+    rendered_after = json.loads((paths.opencode_config_dir / "opencode.json").read_text(encoding="utf-8"))
+    assert rendered_after["lsp"] is True
+    assert "model" not in rendered_after
+    assert "reviewer" not in rendered_after["agents"]
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+
+    # Drift in opencode.json must abort set_agent_model BEFORE mutating machine.local.jsonc
+    prev_overlay = paths.machine_overlay_file.read_text(encoding="utf-8")
+    (paths.opencode_config_dir / "opencode.json").write_text('{"drifted": true}\n', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="local drift"):
+        set_agent_model(paths, "reviewer", "provider-c/model-3#high")
+    assert paths.machine_overlay_file.read_text(encoding="utf-8") == prev_overlay
+
+    # Failure during state.json publication AFTER opencode.json write must roll back ALL THREE files
+    render_opencode_config(paths, force=True)
+    prev_overlay = paths.machine_overlay_file.read_text(encoding="utf-8")
+    prev_rendered = (paths.opencode_config_dir / "opencode.json").read_text(encoding="utf-8")
+    prev_state = paths.state_file.read_text(encoding="utf-8")
+    import lib.toolkit.installer as inst_mod
+
+    real_save_json = inst_mod._save_json_private
+
+    def fail_on_state_save(p: Path, data: dict):
+        if p == paths.state_file:
+            raise OSError("simulated state.json publication failure")
+        return real_save_json(p, data)
+
+    monkeypatch.setattr(inst_mod, "_save_json_private", fail_on_state_save)
+    with pytest.raises(OSError, match="simulated state.json publication failure"):
+        set_agent_model(paths, "reviewer", "provider-c/model-3#high")
+    assert paths.machine_overlay_file.read_text(encoding="utf-8") == prev_overlay
+    assert (paths.opencode_config_dir / "opencode.json").read_text(encoding="utf-8") == prev_rendered
+    assert paths.state_file.read_text(encoding="utf-8") == prev_state
+    monkeypatch.setattr(inst_mod, "_save_json_private", real_save_json)
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+    # Subsequent model update must succeed with zero local drift
+    after_recover = set_agent_model(paths, "explorer", "provider-d/fast-1#high")
+    assert next(a for a in after_recover["agents"] if a["id"] == "explorer")["model"] == "provider-d/fast-1#high"
+
+    # Concurrent CLI model updates on distinct agents must serialize via inter-process lock (no lost write)
+    p1 = subprocess.Popen(
+        [sys.executable, str(cli), "--home", str(fake_home), "model", "set", "reviewer", "provider-x/rev-1#high"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    p2 = subprocess.Popen(
+        [sys.executable, str(cli), "--home", str(fake_home), "model", "set", "architect", "provider-y/arch-1#high"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    out1, err1 = p1.communicate(timeout=30)
+    out2, err2 = p2.communicate(timeout=30)
+    assert p1.returncode == 0, err1
+    assert p2.returncode == 0, err2
+    final_models = {a["id"]: a["model"] for a in list_agent_models(paths)["agents"]}
+    assert final_models["reviewer"] == "provider-x/rev-1#high"
+    assert final_models["architect"] == "provider-y/arch-1#high"
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+
+    # Symlinked machine.local.jsonc must be refused
+    external = tmp_path / "external.jsonc"
+    external.write_text("{}\n", encoding="utf-8")
+    paths.machine_overlay_file.unlink()
+    os.symlink(str(external), str(paths.machine_overlay_file))
+    with pytest.raises(RuntimeError, match="symlinked overlay"):
+        set_agent_model(paths, "reviewer", "provider-c/model-3#high")
 
 

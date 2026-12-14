@@ -15,4 +15,5 @@
 - [ ] Zero third-party migration or personal workstation baggage (`oh-my-opencode-slim`, `opencode-patches`, personal provider bans) in runtime code, configs, or README
 - [ ] Provider-agnostic defaults (`configs/base.jsonc` and `agents/*.md` omit hardcoded `model:`)
 - [ ] Pure native OpenCode V2 schema only (no deprecated V1 keys or invalid `policies` actions)
+- [ ] Companion sync checked: changes to `bin/toolkit` CLI JSON output (`model` / `doctor`), `machine.local.jsonc`, or `state.json` have been checked against [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion) (or N/A)
 - [ ] Bounded independent review completed (`@security-reviewer` on trust boundaries / `@reviewer` on multi-file changes)

@@ -16,10 +16,13 @@ from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
     attach_profile,
+    clear_agent_model,
     detach_profile,
     install_toolkit,
+    list_agent_models,
     render_opencode_config,
     rollback_toolkit,
+    set_agent_model,
     uninstall_toolkit,
 )
 from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
@@ -40,6 +43,20 @@ def main(argv: list[str] | None = None) -> int:
     p_ren = sub.add_parser("render", help="Render opencode.json atomically with 0600 permissions")
     p_ren.add_argument("--dry-run", action="store_true")
     p_ren.add_argument("--force", action="store_true")
+
+    p_mod = sub.add_parser(
+        "model",
+        help="List, set, or clear default and per-agent model overrides in machine.local.jsonc",
+    )
+    mod_sub = p_mod.add_subparsers(dest="model_cmd")
+    mod_sub.add_parser("list", help="List effective default and per-agent model routing")
+    p_mset = mod_sub.add_parser("set", help="Set default or specialist agent model and re-render config")
+    p_mset.add_argument("target", help="'default' or an installed specialist agent ID (e.g. reviewer)")
+    p_mset.add_argument("model", help="Model reference in 'provider/model' or 'provider/model#variant' format")
+    p_mset.add_argument("--force", action="store_true")
+    p_mclr = mod_sub.add_parser("clear", help="Clear default or specialist agent model override (inherit session model)")
+    p_mclr.add_argument("target", help="'default' or an installed specialist agent ID (e.g. reviewer)")
+    p_mclr.add_argument("--force", action="store_true")
 
     p_att = sub.add_parser("attach", help="Attach a domain skill profile to a specific repo")
     p_att.add_argument(
@@ -86,6 +103,18 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.cmd == "render":
         res = render_opencode_config(paths, dry_run=args.dry_run, force=args.force)
+    elif args.cmd == "model":
+        try:
+            if args.model_cmd in (None, "list"):
+                res = list_agent_models(paths)
+            elif args.model_cmd == "set":
+                res = set_agent_model(paths, args.target, args.model, force=args.force)
+            elif args.model_cmd == "clear":
+                res = clear_agent_model(paths, args.target, force=args.force)
+            else:
+                parser.error(f"Unknown model subcommand {args.model_cmd}")
+        except ValueError as exc:
+            parser.error(str(exc))
     elif args.cmd == "attach":
         try:
             res = attach_profile(paths, args.repo, args.profile, dry_run=args.dry_run)

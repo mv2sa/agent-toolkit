@@ -3,6 +3,9 @@
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
 ## [Unreleased]
+### Added
+- **`toolkit model` CLI (`list` / `set` / `clear`) & companion contract:** Added `bin/toolkit model` (`schema_version: 1`) to list dynamically discovered release agents and atomically set or clear default and per-agent model overrides in `0600` `~/.config/agent-toolkit/machine.local.jsonc` + `~/.config/opencode/opencode.json` (with drift preflight, symlink refusal, and transactional overlay rollback). Linked the OpenChamber UI companion repo [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion) and added cross-repo sync governance in `AGENTS.md`, `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md`, and `.github/copilot-instructions.md`.
+
 ### Changed
 - **Provider-agnostic defaults (`configs/base.jsonc` & `agents/*.md`):** Removed hardcoded `model:` fields from `configs/base.jsonc` and all 5 specialist agents (`architect`, `reviewer`, `security-reviewer`, `explorer`, `artist`) so subagents automatically inherit the user's active OpenCode session model out of the box. Optional cross-family model routing now lives in `configs/examples/` (`agents.<id>.model`) and user-local `~/.config/agent-toolkit/machine.local.jsonc`, while benchmark-pinned models live under `default_agent_models` in `benchmarks/configs/arms.json`.
 - **Public-repo principles & governance:** Added root `AGENTS.md`, `.github/PULL_REQUEST_TEMPLATE.md`, expanded `CONTRIBUTING.md`, and CI guards in `tests/test_structure_and_security.py` enforcing provider-agnostic defaults and blocking third-party migration / personal-patch baggage in runtime code, configs, and `README.md`.

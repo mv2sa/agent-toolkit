@@ -23,19 +23,31 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit install --dry-run
 ./bin/toolkit install
 
-# 3. Verify release integrity, config permissions, V2 policies, and skill/agent discovery
+# 3. Configure default or per-agent models in one command (updates machine.local.jsonc + opencode.json atomically)
+./bin/toolkit model
+./bin/toolkit model set reviewer provider/model#high
+./bin/toolkit model clear reviewer
+
+# 4. Verify release integrity, config permissions, V2 policies, and skill/agent discovery
 ./bin/toolkit doctor
 
-# 4. Attach domain skill profiles strictly per repository (works in main checkouts & Git worktrees)
+# 5. Attach domain skill profiles strictly per repository (works in main checkouts & Git worktrees)
 ./bin/toolkit attach --profile science /path/to/science-repo
 ./bin/toolkit attach --profile extensions /path/to/extension-repo
 ./bin/toolkit attach --profile vector /path/to/brand-repo
 ./bin/toolkit doctor --repo /path/to/extension-repo
 
-# 5. Rollback (restores prior config + links) or uninstall (optionally detaching repo profiles)
+# 6. Rollback (restores prior config + links) or uninstall (optionally detaching repo profiles)
 ./bin/toolkit rollback
 ./bin/toolkit uninstall --detach-all
 ```
+
+## Companion Extension (OpenChamber UI)
+
+For a desktop and mobile web UI to configure default and specialist agent models and inspect `toolkit doctor` status without editing files by hand, install the companion OpenChamber extension from [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion):
+
+1. Expose `toolkit` on `PATH` (`ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit`).
+2. In OpenChamber **Settings -> Extensions**, add `https://github.com/mv2sa/agent-toolkit-companion` and approve its `toolkit` + read-only `opencode` permissions.
 
 ## Architecture Highlights
 - **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly with zero wrapper-writer overhead (validated across 133 baseline + 32 multi-turn Phase 4 trials).

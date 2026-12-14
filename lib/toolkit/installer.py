@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .config_merge import (
     atomic_write_private,
@@ -78,6 +85,55 @@ class ToolkitPaths:
 def _ensure_private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o700)
+
+
+_LOCK_GUARD = threading.Lock()
+_LOCK_DEPTH: dict[Path, int] = {}
+_LOCK_FDS: dict[Path, int] = {}
+
+
+@contextlib.contextmanager
+def _config_write_lock(paths: ToolkitPaths) -> Iterator[None]:
+    """Re-entrant inter-process exclusive lock coordinating toolkit config/overlay/state writers."""
+    _ensure_private_dir(paths.toolkit_data_dir)
+    lock_path = (paths.toolkit_data_dir / ".config.lock").resolve()
+    acquired_outer = False
+    fd: int | None = None
+    with _LOCK_GUARD:
+        depth = _LOCK_DEPTH.get(lock_path, 0)
+        if depth > 0:
+            _LOCK_DEPTH[lock_path] = depth + 1
+        else:
+            acquired_outer = True
+    if acquired_outer:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        os.chmod(lock_path, 0o600)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        except BaseException:
+            os.close(fd)
+            raise
+        with _LOCK_GUARD:
+            _LOCK_DEPTH[lock_path] = 1
+            _LOCK_FDS[lock_path] = fd
+    try:
+        yield
+    finally:
+        release_fd: int | None = None
+        with _LOCK_GUARD:
+            new_depth = _LOCK_DEPTH.get(lock_path, 1) - 1
+            if new_depth <= 0:
+                _LOCK_DEPTH.pop(lock_path, None)
+                release_fd = _LOCK_FDS.pop(lock_path, None)
+            else:
+                _LOCK_DEPTH[lock_path] = new_depth
+        if release_fd is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(release_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(release_fd)
 
 
 def _make_readonly_tree(root: Path) -> None:
@@ -299,6 +355,24 @@ def render_opencode_config(
     write_state: bool = True,
 ) -> dict[str, Any]:
     """Deterministically merge base.jsonc + machine.local.jsonc -> atomic 0600 opencode.json."""
+    if dry_run:
+        return _render_opencode_config_unlocked(
+            paths, release_dir=release_dir, dry_run=True, force=force, write_state=write_state
+        )
+    with _config_write_lock(paths):
+        return _render_opencode_config_unlocked(
+            paths, release_dir=release_dir, dry_run=False, force=force, write_state=write_state
+        )
+
+
+def _render_opencode_config_unlocked(
+    paths: ToolkitPaths,
+    *,
+    release_dir: Path | None = None,
+    dry_run: bool = False,
+    force: bool = False,
+    write_state: bool = True,
+) -> dict[str, Any]:
     rel = release_dir or paths.current_link.resolve()
     base_cfg = load_jsonc(rel / "configs" / "base.jsonc")
     overlay_path = paths.machine_overlay_file
@@ -419,106 +493,107 @@ def install_toolkit(
         source_repo, paths, ref=ref, allow_working_tree=allow_working_tree
     )
 
-    # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
-    preflight = render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
-    for perr in validate_v2_policies((preflight.get("redacted_preview") or {}).get("policies")):
-        warnings.append(f"Invalid OpenCode V2 policy: {perr}")
+    with _config_write_lock(paths):
+        # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
+        preflight = render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
+        for perr in validate_v2_policies((preflight.get("redacted_preview") or {}).get("policies")):
+            warnings.append(f"Invalid OpenCode V2 policy: {perr}")
 
-    planned = _planned_managed_links(release_dir, paths)
-    prev_state = _load_json(paths.state_file, {})
-    prev_links: dict[str, str] = prev_state.get("managed_links") or {}
+        planned = _planned_managed_links(release_dir, paths)
+        prev_state = _load_json(paths.state_file, {})
+        prev_links: dict[str, str] = prev_state.get("managed_links") or {}
 
-    # Create private external backup BEFORE mutating anything
-    _ensure_private_dir(paths.backups_dir)
-    backup_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup_root = paths.backups_dir / backup_id
-    while backup_root.exists():
-        backup_id += "x"
+        # Create private external backup BEFORE mutating anything
+        _ensure_private_dir(paths.backups_dir)
+        backup_id = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup_root = paths.backups_dir / backup_id
-    _ensure_private_dir(backup_root)
+        while backup_root.exists():
+            backup_id += "x"
+            backup_root = paths.backups_dir / backup_id
+        _ensure_private_dir(backup_root)
 
-    entries: list[dict[str, Any]] = []
-    # Snapshot previous current pointer + opencode.json + all planned/previous managed paths
-    entries.append(_snapshot_target(paths.current_link, backup_root, "__toolkit__/current"))
-    entries.append(
-        _snapshot_target(paths.opencode_config_dir / "opencode.json", backup_root, "opencode.json")
-    )
-    all_rel_keys = sorted(set(planned.keys()) | set(prev_links.keys()))
-    for rel_key in all_rel_keys:
+        entries: list[dict[str, Any]] = []
+        # Snapshot previous current pointer + opencode.json + all planned/previous managed paths
+        entries.append(_snapshot_target(paths.current_link, backup_root, "__toolkit__/current"))
         entries.append(
-            _snapshot_target(paths.opencode_config_dir / rel_key, backup_root, rel_key)
+            _snapshot_target(paths.opencode_config_dir / "opencode.json", backup_root, "opencode.json")
         )
-    for idx, extra in enumerate(extra_backup_paths or []):
-        entries.append(_snapshot_target(extra, backup_root, f"__extra__/{idx}/{extra.name}"))
+        all_rel_keys = sorted(set(planned.keys()) | set(prev_links.keys()))
+        for rel_key in all_rel_keys:
+            entries.append(
+                _snapshot_target(paths.opencode_config_dir / rel_key, backup_root, rel_key)
+            )
+        for idx, extra in enumerate(extra_backup_paths or []):
+            entries.append(_snapshot_target(extra, backup_root, f"__extra__/{idx}/{extra.name}"))
 
-    backup_manifest = {
-        "backup_id": backup_id,
-        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "previous_release_id": prev_state.get("release_id"),
-        "previous_state": prev_state,
-        "entries": entries,
-    }
-    atomic_write_private(
-        backup_root / "backup-manifest.json",
-        json.dumps(backup_manifest, indent=2, sort_keys=True) + "\n",
-        mode=0o600,
-    )
-
-    try:
-        # Switch current pointer atomically
-        _atomic_symlink(release_dir, paths.current_link)
-
-        # Remove previously managed links no longer in the new release
-        for old_rel in sorted(set(prev_links.keys()) - set(planned.keys())):
-            old_target = paths.opencode_config_dir / old_rel
-            if old_target.is_symlink():
-                old_target.unlink()
-
-        # Apply new managed symlinks
-        paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
-        for rel_key, link_target in planned.items():
-            dest = paths.opencode_config_dir / rel_key
-            if dest.is_dir() and not dest.is_symlink():
-                shutil.rmtree(dest)
-            elif dest.exists() or dest.is_symlink():
-                dest.unlink()
-            _atomic_symlink(link_target, dest)
-
-        # Render opencode.json atomically with 0600 (defer state write to final transaction step)
-        render_info = render_opencode_config(
-            paths, release_dir=release_dir, force=force, write_state=False
+        backup_manifest = {
+            "backup_id": backup_id,
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "previous_release_id": prev_state.get("release_id"),
+            "previous_state": prev_state,
+            "entries": entries,
+        }
+        atomic_write_private(
+            backup_root / "backup-manifest.json",
+            json.dumps(backup_manifest, indent=2, sort_keys=True) + "\n",
+            mode=0o600,
         )
 
-        new_state = {
-            "schema_version": 1,
+        try:
+            # Switch current pointer atomically
+            _atomic_symlink(release_dir, paths.current_link)
+
+            # Remove previously managed links no longer in the new release
+            for old_rel in sorted(set(prev_links.keys()) - set(planned.keys())):
+                old_target = paths.opencode_config_dir / old_rel
+                if old_target.is_symlink():
+                    old_target.unlink()
+
+            # Apply new managed symlinks
+            paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
+            for rel_key, link_target in planned.items():
+                dest = paths.opencode_config_dir / rel_key
+                if dest.is_dir() and not dest.is_symlink():
+                    shutil.rmtree(dest)
+                elif dest.exists() or dest.is_symlink():
+                    dest.unlink()
+                _atomic_symlink(link_target, dest)
+
+            # Render opencode.json atomically with 0600 (defer state write to final transaction step)
+            render_info = render_opencode_config(
+                paths, release_dir=release_dir, force=force, write_state=False
+            )
+
+            new_state = {
+                "schema_version": 1,
+                "release_id": release_id,
+                "release_dir": str(release_dir),
+                "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "last_backup_id": backup_id,
+                "managed_links": {k: str(v) for k, v in planned.items()},
+                "rendered_config": {
+                    "path": render_info["dest"],
+                    "sha256": render_info["sha256"],
+                    "overlay": render_info["overlay_used"],
+                },
+            }
+            _save_json_private(paths.state_file, new_state)
+        except BaseException:
+            # Restore backup cleanly if any mid-install mutation or final state publication fails
+            try:
+                rollback_toolkit(paths, backup_id)
+            except Exception:
+                pass
+            raise
+
+        return {
             "release_id": release_id,
             "release_dir": str(release_dir),
-            "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "last_backup_id": backup_id,
-            "managed_links": {k: str(v) for k, v in planned.items()},
-            "rendered_config": {
-                "path": render_info["dest"],
-                "sha256": render_info["sha256"],
-                "overlay": render_info["overlay_used"],
-            },
+            "backup_id": backup_id,
+            "managed_links": sorted(planned.keys()),
+            "rendered_config": render_info,
+            "warnings": warnings,
         }
-        _save_json_private(paths.state_file, new_state)
-    except BaseException:
-        # Restore backup cleanly if any mid-install mutation or final state publication fails
-        try:
-            rollback_toolkit(paths, backup_id)
-        except Exception:
-            pass
-        raise
-
-    return {
-        "release_id": release_id,
-        "release_dir": str(release_dir),
-        "backup_id": backup_id,
-        "managed_links": sorted(planned.keys()),
-        "rendered_config": render_info,
-        "warnings": warnings,
-    }
 
 
 def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
@@ -607,6 +682,11 @@ def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> Non
 
 def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
     """Restore managed paths and symlinks faithfully from a verified private backup."""
+    with _config_write_lock(paths):
+        return _rollback_toolkit_unlocked(paths, backup_id)
+
+
+def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
     state = _load_json(paths.state_file, {})
     bid = backup_id or state.get("last_backup_id")
     if not bid:
@@ -645,6 +725,11 @@ def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[
 
 def uninstall_toolkit(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[str, Any]:
     """Remove ONLY toolkit-managed symlinks and state; preserve unrelated user files."""
+    with _config_write_lock(paths):
+        return _uninstall_toolkit_unlocked(paths, detach_all=detach_all)
+
+
+def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[str, Any]:
     detached: dict[str, list[str]] = {}
     if detach_all:
         attachments = _load_json(paths.attachments_file, {})
@@ -874,3 +959,210 @@ def detach_profile(
     _save_json_private(paths.attachments_file, attachments)
     _update_git_exclude(repo, list(remaining.keys()), attachments=attachments)
     return {"repo": repo_key, "removed": sorted(removed)}
+
+
+MODEL_SCHEMA_VERSION = 1
+_VALID_MODEL_REF_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9.~_:@/+-]{1,160}(?:#[A-Za-z0-9._-]{1,64})?$"
+)
+_OVERLAY_HEADER = (
+    "// Machine-local OpenCode V2 overlay (0600, outside Git).\n"
+    "// Managed via `toolkit model` or edited directly; run `toolkit render` after manual edits.\n"
+)
+
+
+def _validate_model_ref(model: str) -> str:
+    if not isinstance(model, str) or model != model.strip() or not _VALID_MODEL_REF_RE.fullmatch(model):
+        raise ValueError(
+            f"Invalid model reference {model!r}; expected 'provider/model' or 'provider/model#variant'."
+        )
+    if "//" in model or ".." in model:
+        raise ValueError(f"Invalid model reference {model!r}; '..' and '//' are not permitted.")
+    return model
+
+
+def _parse_agent_frontmatter_summary(md_path: Path) -> dict[str, str]:
+    text = md_path.read_text(encoding="utf-8")
+    meta = {"description": "", "mode": "subagent"}
+    if not text.startswith("---"):
+        return meta
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return meta
+    for raw_line in parts[1].splitlines():
+        if raw_line.startswith((" ", "\t")) or ":" not in raw_line:
+            continue
+        key, val = raw_line.split(":", 1)
+        key = key.strip()
+        if key in ("description", "mode"):
+            meta[key] = val.strip().strip('"').strip("'")
+    return meta
+
+
+def _resolve_active_release(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
+    state = _load_json(paths.state_file, {})
+    if not state or not paths.current_link.exists():
+        raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
+    release_dir = paths.current_link.resolve()
+    if not release_dir.is_dir():
+        raise RuntimeError(f"Active toolkit release directory missing: {release_dir}")
+    return state, release_dir
+
+
+def list_agent_models(paths: ToolkitPaths) -> dict[str, Any]:
+    """Return versioned model-routing state for default model and all active release agents."""
+    state, release_dir = _resolve_active_release(paths)
+    base_cfg = load_jsonc(release_dir / "configs" / "base.jsonc")
+    overlay_path = paths.machine_overlay_file
+    overlay_cfg = load_jsonc(overlay_path) if overlay_path.is_file() else {}
+    merged = deep_merge(base_cfg, overlay_cfg)
+
+    merged_agents = merged.get("agents") if isinstance(merged.get("agents"), dict) else {}
+    default_model = merged.get("model") if isinstance(merged.get("model"), str) else None
+
+    agents_out: list[dict[str, Any]] = []
+    agents_dir = release_dir / "agents"
+    if agents_dir.is_dir():
+        for md_path in sorted(agents_dir.glob("*.md")):
+            agent_id = md_path.stem
+            summary = _parse_agent_frontmatter_summary(md_path)
+            entry = merged_agents.get(agent_id)
+            agent_model = entry.get("model") if isinstance(entry, dict) and isinstance(entry.get("model"), str) else None
+            agents_out.append(
+                {
+                    "id": agent_id,
+                    "description": summary["description"],
+                    "mode": summary["mode"],
+                    "model": agent_model,
+                    "inherits": agent_model is None,
+                }
+            )
+
+    return {
+        "schema_version": MODEL_SCHEMA_VERSION,
+        "release_id": state.get("release_id"),
+        "overlay_path": str(overlay_path),
+        "default_model": default_model,
+        "agents": agents_out,
+    }
+
+
+def _restore_private_bytes(path: Path, existed: bool, data: bytes | None, mode: int = 0o600) -> None:
+    if existed and data is not None:
+        atomic_write_private(path, data.decode("utf-8"), mode=mode)
+    elif path.is_file() and not path.is_symlink():
+        path.unlink()
+
+
+def _mutate_overlay_model(
+    paths: ToolkitPaths,
+    target: str,
+    model: str | None,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    if model is not None:
+        _validate_model_ref(model)
+
+    with _config_write_lock(paths):
+        _, release_dir = _resolve_active_release(paths)
+        agents_dir = release_dir / "agents"
+        valid_agents = sorted(p.stem for p in agents_dir.glob("*.md")) if agents_dir.is_dir() else []
+        if target != "default" and target not in valid_agents:
+            choices = ", ".join(["default", *valid_agents])
+            raise ValueError(f"Unknown model target {target!r} (valid targets: {choices}).")
+
+        overlay_path = paths.machine_overlay_file
+        if overlay_path.is_symlink():
+            raise RuntimeError(f"Refusing to mutate symlinked overlay file: {overlay_path}")
+
+        # Preflight config drift BEFORE mutating machine.local.jsonc
+        render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
+
+        had_overlay = overlay_path.is_file()
+        prev_overlay_bytes = overlay_path.read_bytes() if had_overlay else None
+        rendered_cfg_path = paths.opencode_config_dir / "opencode.json"
+        had_rendered = rendered_cfg_path.is_file() and not rendered_cfg_path.is_symlink()
+        prev_rendered_bytes = rendered_cfg_path.read_bytes() if had_rendered else None
+        prev_rendered_mode = stat.S_IMODE(rendered_cfg_path.stat().st_mode) if had_rendered else 0o600
+        had_state = paths.state_file.is_file() and not paths.state_file.is_symlink()
+        prev_state_bytes = paths.state_file.read_bytes() if had_state else None
+
+        overlay_cfg = load_jsonc(overlay_path) if had_overlay else {}
+
+        if target == "default":
+            if model is None:
+                overlay_cfg.pop("model", None)
+            else:
+                overlay_cfg["model"] = model
+        else:
+            agents_map = overlay_cfg.get("agents")
+            if agents_map is None:
+                agents_map = {}
+            elif not isinstance(agents_map, dict):
+                raise ValueError(f"Expected 'agents' in {overlay_path} to be a JSON object.")
+            else:
+                agents_map = dict(agents_map)
+
+            if model is None:
+                entry = agents_map.get(target)
+                if isinstance(entry, dict):
+                    entry = dict(entry)
+                    entry.pop("model", None)
+                    if entry:
+                        agents_map[target] = entry
+                    else:
+                        agents_map.pop(target, None)
+                if agents_map:
+                    overlay_cfg["agents"] = agents_map
+                else:
+                    overlay_cfg.pop("agents", None)
+            else:
+                entry = agents_map.get(target)
+                if entry is None:
+                    entry = {}
+                elif not isinstance(entry, dict):
+                    raise ValueError(f"Expected 'agents.{target}' in {overlay_path} to be a JSON object.")
+                else:
+                    entry = dict(entry)
+                entry["model"] = model
+                agents_map[target] = entry
+                overlay_cfg["agents"] = agents_map
+
+        _ensure_private_dir(paths.toolkit_config_dir)
+        serialized = _OVERLAY_HEADER + json.dumps(overlay_cfg, indent=2) + "\n"
+        atomic_write_private(overlay_path, serialized, mode=0o600)
+        try:
+            render_info = render_opencode_config(paths, release_dir=release_dir, force=force)
+        except BaseException:
+            # Roll back overlay, rendered opencode.json, and state.json atomically as one unit.
+            _restore_private_bytes(overlay_path, had_overlay, prev_overlay_bytes, mode=0o600)
+            _restore_private_bytes(rendered_cfg_path, had_rendered, prev_rendered_bytes, mode=prev_rendered_mode)
+            _restore_private_bytes(paths.state_file, had_state, prev_state_bytes, mode=0o600)
+            raise
+
+        result = list_agent_models(paths)
+        result["changed"] = {"target": target, "model": model}
+        result["rendered_config"] = render_info
+        return result
+
+
+def set_agent_model(
+    paths: ToolkitPaths,
+    target: str,
+    model: str,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Set default or specialist model in machine.local.jsonc and render opencode.json atomically."""
+    return _mutate_overlay_model(paths, target, model, force=force)
+
+
+def clear_agent_model(
+    paths: ToolkitPaths,
+    target: str,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Clear default or specialist model override (returning to session inheritance) and re-render."""
+    return _mutate_overlay_model(paths, target, None, force=force)
