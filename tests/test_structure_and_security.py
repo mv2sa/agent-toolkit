@@ -314,6 +314,7 @@ def test_base_and_example_configs_use_valid_v2_schema_and_policies():
 
 def test_public_runtime_docs_and_governance_have_no_legacy_migration_baggage():
     assert (REPO_ROOT / "AGENTS.md").is_file(), "Missing root repo-principles AGENTS.md"
+    assert (REPO_ROOT / ".github" / "copilot-instructions.md").is_file(), "Missing .github/copilot-instructions.md"
     pr_tmpl = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
     assert pr_tmpl.is_file(), "Missing .github/PULL_REQUEST_TEMPLATE.md"
     pr_text = pr_tmpl.read_text(encoding="utf-8").lower()

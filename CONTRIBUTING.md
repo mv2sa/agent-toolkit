@@ -8,7 +8,7 @@
 2. **Provider-agnostic shipped defaults:** `configs/base.jsonc` and `agents/*.md` omit hardcoded `model:` values so subagents automatically inherit the user's active OpenCode session model. Put optional cross-family model routing in `configs/examples/` and `~/.config/agent-toolkit/machine.local.jsonc` (`agents.<id>.model`).
 3. **Pure OpenCode V2 native schema only:** Validate config, agent, permission, and policy fields against `https://opencode.ai/docs/config`, `/agents`, and `/policies` (CI rejects deprecated V1 keys and invalid policy actions).
 4. **Always benchmark behavior changes:** Any PR that adds or materially changes `agents/`, `skills/`, or `global/AGENTS.md` must include matched benchmark evidence (or explain explicitly why behavior, trigger rates, and standing token overhead are unchanged).
-5. **PR hygiene & independent review:** Use `.github/PULL_REQUEST_TEMPLATE.md`, run the full offline CI suite locally, cite exact commands and outcomes, and complete a bounded independent review (`@security-reviewer` on installer/config/benchmark trust boundaries; `@reviewer` on multi-file refactors) before merging.
+5. **PR hygiene & independent review:** Use `.github/PULL_REQUEST_TEMPLATE.md`, run the full offline CI suite locally, cite exact commands and outcomes, complete a bounded local review (`@security-reviewer` on installer/config/benchmark trust boundaries; `@reviewer` on multi-file refactors), and **wait for GitHub Copilot PR code review** and resolve review threads before merging.
 
 ## End-of-Run Session Proposal Flow
 
