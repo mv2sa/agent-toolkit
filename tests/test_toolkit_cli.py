@@ -627,23 +627,53 @@ def test_toolkit_model_cli_set_clear_validation_and_rollback(tmp_path: Path, mon
         set_agent_model(paths, "reviewer", "provider-c/model-3#high")
     assert paths.machine_overlay_file.read_text(encoding="utf-8") == prev_overlay
 
-    # Render failure mid-mutation must roll back machine.local.jsonc byte-for-byte
+    # Failure during state.json publication AFTER opencode.json write must roll back ALL THREE files
     render_opencode_config(paths, force=True)
     prev_overlay = paths.machine_overlay_file.read_text(encoding="utf-8")
+    prev_rendered = (paths.opencode_config_dir / "opencode.json").read_text(encoding="utf-8")
+    prev_state = paths.state_file.read_text(encoding="utf-8")
     import lib.toolkit.installer as inst_mod
 
-    real_render = inst_mod.render_opencode_config
+    real_save_json = inst_mod._save_json_private
 
-    def fail_on_write(p, **kwargs):
-        if not kwargs.get("dry_run"):
-            raise OSError("simulated render failure")
-        return real_render(p, **kwargs)
+    def fail_on_state_save(p: Path, data: dict):
+        if p == paths.state_file:
+            raise OSError("simulated state.json publication failure")
+        return real_save_json(p, data)
 
-    monkeypatch.setattr(inst_mod, "render_opencode_config", fail_on_write)
-    with pytest.raises(OSError, match="simulated render failure"):
+    monkeypatch.setattr(inst_mod, "_save_json_private", fail_on_state_save)
+    with pytest.raises(OSError, match="simulated state.json publication failure"):
         set_agent_model(paths, "reviewer", "provider-c/model-3#high")
     assert paths.machine_overlay_file.read_text(encoding="utf-8") == prev_overlay
-    monkeypatch.setattr(inst_mod, "render_opencode_config", real_render)
+    assert (paths.opencode_config_dir / "opencode.json").read_text(encoding="utf-8") == prev_rendered
+    assert paths.state_file.read_text(encoding="utf-8") == prev_state
+    monkeypatch.setattr(inst_mod, "_save_json_private", real_save_json)
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+    # Subsequent model update must succeed with zero local drift
+    after_recover = set_agent_model(paths, "explorer", "provider-d/fast-1#high")
+    assert next(a for a in after_recover["agents"] if a["id"] == "explorer")["model"] == "provider-d/fast-1#high"
+
+    # Concurrent CLI model updates on distinct agents must serialize via inter-process lock (no lost write)
+    p1 = subprocess.Popen(
+        [sys.executable, str(cli), "--home", str(fake_home), "model", "set", "reviewer", "provider-x/rev-1#high"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    p2 = subprocess.Popen(
+        [sys.executable, str(cli), "--home", str(fake_home), "model", "set", "architect", "provider-y/arch-1#high"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    out1, err1 = p1.communicate(timeout=30)
+    out2, err2 = p2.communicate(timeout=30)
+    assert p1.returncode == 0, err1
+    assert p2.returncode == 0, err2
+    final_models = {a["id"]: a["model"] for a in list_agent_models(paths)["agents"]}
+    assert final_models["reviewer"] == "provider-x/rev-1#high"
+    assert final_models["architect"] == "provider-y/arch-1#high"
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
 
     # Symlinked machine.local.jsonc must be refused
     external = tmp_path / "external.jsonc"
