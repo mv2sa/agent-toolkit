@@ -20,6 +20,7 @@ from .config_merge import (
     load_jsonc,
     redact_value,
     sha256_file,
+    validate_v2_policies,
 )
 
 EXCLUDE_BEGIN = "# BEGIN agent-toolkit managed"
@@ -345,6 +346,45 @@ def render_opencode_config(
     }
 
 
+def _shadowing_config_warnings(paths: ToolkitPaths) -> list[str]:
+    warnings: list[str] = []
+    jsonc_path = paths.opencode_config_dir / "opencode.jsonc"
+    if jsonc_path.exists() or jsonc_path.is_symlink():
+        warnings.append(
+            f"Sibling {jsonc_path} exists alongside toolkit-rendered opencode.json and can shadow or "
+            "conflict with it; migrate local settings into machine.local.jsonc and remove opencode.jsonc."
+        )
+    legacy_cfg = paths.opencode_config_dir / "config.json"
+    if legacy_cfg.exists() or legacy_cfg.is_symlink():
+        warnings.append(
+            f"Legacy {legacy_cfg} exists in OpenCode config dir; remove it if unused."
+        )
+    return warnings
+
+
+def repo_stat_identity(repo: Path) -> tuple[int, int] | None:
+    """Return (st_dev, st_ino) for an existing directory so bind-mount aliases match."""
+    try:
+        st = repo.resolve().stat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def find_attachment_key(attachments: dict[str, Any], repo: Path) -> str | None:
+    """Resolve an attachments.json key matching `repo` by canonical path or (st_dev, st_ino)."""
+    resolved_str = str(repo.resolve())
+    if resolved_str in attachments:
+        return resolved_str
+    target_id = repo_stat_identity(repo)
+    if target_id is None:
+        return None
+    for key in sorted(attachments.keys()):
+        if repo_stat_identity(Path(key)) == target_id:
+            return key
+    return None
+
+
 def install_toolkit(
     source_repo: Path,
     paths: ToolkitPaths,
@@ -356,15 +396,23 @@ def install_toolkit(
     extra_backup_paths: list[Path] | None = None,
 ) -> dict[str, Any]:
     """Install immutable release snapshot + journaled managed links + atomic 0600 opencode.json."""
+    warnings = _shadowing_config_warnings(paths)
     if dry_run:
-        # Compute plan without mutating host state
+        # Preflight overlay parsing and config drift without mutating host state
         base_links = _planned_managed_links(source_repo, paths)
+        render_preview = render_opencode_config(
+            paths, release_dir=source_repo, dry_run=True, force=force
+        )
+        for perr in validate_v2_policies((render_preview.get("redacted_preview") or {}).get("policies")):
+            warnings.append(f"Invalid OpenCode V2 policy: {perr}")
         return {
             "dry_run": True,
             "source": str(source_repo.resolve()),
             "ref": ref,
             "managed_links": sorted(base_links.keys()),
             "rendered_config": str(paths.opencode_config_dir / "opencode.json"),
+            "rendered_preview": render_preview,
+            "warnings": warnings,
         }
 
     release_id, release_dir = stage_immutable_release(
@@ -372,7 +420,9 @@ def install_toolkit(
     )
 
     # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
-    render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
+    preflight = render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
+    for perr in validate_v2_policies((preflight.get("redacted_preview") or {}).get("policies")):
+        warnings.append(f"Invalid OpenCode V2 policy: {perr}")
 
     planned = _planned_managed_links(release_dir, paths)
     prev_state = _load_json(paths.state_file, {})
@@ -467,6 +517,7 @@ def install_toolkit(
         "backup_id": backup_id,
         "managed_links": sorted(planned.keys()),
         "rendered_config": render_info,
+        "warnings": warnings,
     }
 
 
@@ -592,8 +643,23 @@ def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[
     return {"rolled_back_to": bid, "restored_entries": len(manifest["entries"])}
 
 
-def uninstall_toolkit(paths: ToolkitPaths) -> dict[str, Any]:
+def uninstall_toolkit(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[str, Any]:
     """Remove ONLY toolkit-managed symlinks and state; preserve unrelated user files."""
+    detached: dict[str, list[str]] = {}
+    if detach_all:
+        attachments = _load_json(paths.attachments_file, {})
+        for repo_key in sorted(list(attachments.keys())):
+            repo_path = Path(repo_key)
+            if repo_path.is_dir():
+                det = detach_profile(paths, repo_path)
+                detached[repo_key] = det["removed"]
+            else:
+                # Prune stale journal entry whose directory no longer exists
+                cur_att = _load_json(paths.attachments_file, {})
+                if cur_att.pop(repo_key, None) is not None:
+                    _save_json_private(paths.attachments_file, cur_att)
+                detached[repo_key] = []
+
     state = _load_json(paths.state_file, {})
     removed: list[str] = []
     for rel_key in sorted((state.get("managed_links") or {}).keys()):
@@ -605,7 +671,17 @@ def uninstall_toolkit(paths: ToolkitPaths) -> dict[str, Any]:
         paths.current_link.unlink()
     if paths.state_file.is_file():
         paths.state_file.unlink()
-    return {"removed_links": removed}
+
+    remaining_attachments = sorted(_load_json(paths.attachments_file, {}).keys())
+    return {
+        "removed_links": removed,
+        "detached_repos": detached,
+        "remaining_attachments": remaining_attachments,
+        "note": (
+            "Rendered opencode.json was left in place; run `toolkit rollback` to restore a prior "
+            "pre-install config, or pass `--detach-all` before uninstalling to detach repo profiles."
+        ),
+    }
 
 
 def _git_is_tracked(repo: Path, rel_posix: str) -> bool:
@@ -619,10 +695,57 @@ def _git_is_tracked(repo: Path, rel_posix: str) -> bool:
     return proc.returncode == 0
 
 
-def _update_git_exclude(repo: Path, managed_rel_paths: list[str]) -> None:
-    exclude_file = repo / ".git" / "info" / "exclude"
-    if not exclude_file.parent.is_dir():
+def _resolve_git_exclude_file(repo: Path) -> Path | None:
+    """Resolve Git's info/exclude path for both regular checkouts and Git worktrees."""
+    dot_git = repo / ".git"
+    if not dot_git.exists():
+        return None
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--git-path", "info/exclude"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode == 0:
+        raw = proc.stdout.strip()
+        if raw:
+            p = Path(raw)
+            if not p.is_absolute():
+                p = repo / p
+            return p.resolve()
+    if dot_git.is_dir():
+        return (dot_git / "info" / "exclude").resolve()
+    return None
+
+
+def _update_git_exclude(
+    repo: Path,
+    managed_rel_paths: list[str],
+    attachments: dict[str, Any] | None = None,
+) -> None:
+    exclude_file = _resolve_git_exclude_file(repo)
+    if exclude_file is None:
         return
+    exclude_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # When multiple worktrees share a common gitdir info/exclude, preserve the union of managed paths.
+    combined: set[str] = set(managed_rel_paths)
+    excl_parent_id = repo_stat_identity(exclude_file.parent)
+    if attachments:
+        for other_key, meta in attachments.items():
+            other_repo = Path(other_key)
+            if not other_repo.is_dir():
+                continue
+            other_excl = _resolve_git_exclude_file(other_repo)
+            if other_excl is None:
+                continue
+            same_excl = other_excl == exclude_file or (
+                excl_parent_id is not None
+                and other_excl.name == exclude_file.name
+                and repo_stat_identity(other_excl.parent) == excl_parent_id
+            )
+            if same_excl:
+                combined.update((meta.get("managed_paths") or {}).keys())
+
     existing = exclude_file.read_text(encoding="utf-8") if exclude_file.is_file() else ""
     lines = existing.splitlines()
     kept: list[str] = []
@@ -636,11 +759,11 @@ def _update_git_exclude(repo: Path, managed_rel_paths: list[str]) -> None:
             continue
         if not skip:
             kept.append(line)
-    if managed_rel_paths:
+    if combined:
         if kept and kept[-1].strip():
             kept.append("")
         kept.append(EXCLUDE_BEGIN)
-        kept.extend(sorted(set(managed_rel_paths)))
+        kept.extend(sorted(combined))
         kept.append(EXCLUDE_END)
     exclude_file.write_text("\n".join(kept).rstrip("\n") + ("\n" if kept else ""), encoding="utf-8")
 
@@ -685,7 +808,7 @@ def attach_profile(
         p for p in profile_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
     )
     attachments = _load_json(paths.attachments_file, {})
-    repo_key = str(repo)
+    repo_key = find_attachment_key(attachments, repo) or str(repo)
     repo_rec = attachments.get(repo_key) or {"profiles": [], "managed_paths": {}}
     owned_paths = set((repo_rec.get("managed_paths") or {}).keys())
 
@@ -714,7 +837,7 @@ def attach_profile(
 
     attachments[repo_key] = {"profiles": profiles, "managed_paths": managed}
     _save_json_private(paths.attachments_file, attachments)
-    _update_git_exclude(repo, list(managed.keys()))
+    _update_git_exclude(repo, list(managed.keys()), attachments=attachments)
     return {"repo": repo_key, "profile": profile, "attached": sorted(planned.keys())}
 
 
@@ -723,11 +846,11 @@ def detach_profile(
 ) -> dict[str, Any]:
     """Reversibly detach journaled profile skills from a repository."""
     repo = repo.resolve()
-    repo_key = str(repo)
     attachments = _load_json(paths.attachments_file, {})
-    repo_rec = attachments.get(repo_key)
-    if not repo_rec:
-        return {"repo": repo_key, "removed": []}
+    repo_key = find_attachment_key(attachments, repo)
+    if not repo_key:
+        return {"repo": str(repo), "removed": []}
+    repo_rec = attachments[repo_key]
 
     managed: dict[str, dict[str, str]] = dict(repo_rec.get("managed_paths") or {})
     removed: list[str] = []
@@ -749,5 +872,5 @@ def detach_profile(
         attachments.pop(repo_key, None)
 
     _save_json_private(paths.attachments_file, attachments)
-    _update_git_exclude(repo, list(remaining.keys()))
+    _update_git_exclude(repo, list(remaining.keys()), attachments=attachments)
     return {"repo": repo_key, "removed": sorted(removed)}

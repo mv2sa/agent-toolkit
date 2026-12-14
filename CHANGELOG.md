@@ -3,6 +3,12 @@
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
 ## [Unreleased]
+### Fixed
+- **Pure native OpenCode V2 configs & validated policy schema:** Migrated `configs/base.jsonc` (`agent` -> `agents` with `disabled: true`) and `configs/examples/workstation.local.example.jsonc` (`snapshots`, `update`, `mcp.servers.*.disabled`, valid V2 `policies` actions `provider.use`/`integration.*`/`plugin.use`, `context7` example, and global `blender_*` deny permission for 0-token `@artist` MCP isolation); added offline CI schema checks in `tests/test_structure_and_security.py`.
+- **Bind-mount alias matching & Git worktree exclude resolution:** `attach`, `detach`, and `doctor --repo` now match repositories by canonical `(st_dev, st_ino)` in addition to resolved path string (fixing false-positive leak errors on bind mounts), and `_update_git_exclude` resolves `info/exclude` via `git rev-parse --git-path info/exclude` while preserving the union of managed paths across shared-gitdir worktrees.
+- **Shadowing config detection, OMOS migration hygiene & dry-run preflight:** `install --dry-run` now validates `machine.local.jsonc`, rendered-config drift, V2 policy syntax, and shadowing `opencode.jsonc`; `doctor` flags sibling `opencode.jsonc` and invalid V2 `policies` as blocking issues, warns on legacy OMOS subagents (`orchestrator`, `fixer`, `oracle`, `designer`, `observer`, `council`), plugins, configs, and `cli.json`/`tui.json` pins, and verifies `opencode debug config --standalone` loads the rendered `opencode.json`.
+- **Safer uninstall ergonomics:** Added `toolkit uninstall --detach-all` and surfaced `remaining_attachments` plus `rollback` guidance in `uninstall` output.
+
 ### Changed
 - **Made `skills/core/execute-end-to-end/SKILL.md` and `prompts/master-execution-prompt.md` fully cross-harness portable** (OpenCode, Claude Code, Codex, Copilot, Antigravity, and other Agent Skills clients), removing OpenCode/OpenChamber-only tool names and the stale `@designer` reference while preserving the exact verified trigger frontmatter.
 

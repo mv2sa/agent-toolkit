@@ -10,8 +10,12 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from .config_merge import redact_text, sha256_file
-from .installer import ToolkitPaths, _load_json
+from .config_merge import redact_text, sha256_file, validate_v2_policies
+from .installer import ToolkitPaths, _load_json, find_attachment_key
+
+LEGACY_OMOS_AGENTS: frozenset[str] = frozenset(
+    {"orchestrator", "fixer", "oracle", "designer", "observer", "council"}
+)
 
 
 def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> dict[str, list[str]]:
@@ -98,7 +102,7 @@ def run_doctor(
         if not link.exists():
             issues.append(f"Broken managed symlink: {link}")
 
-    # 4. Verify rendered opencode.json permissions (0600) and hash
+    # 4. Verify rendered opencode.json permissions (0600), hash, policy schema, and no shadowing configs
     rcfg = state.get("rendered_config") or {}
     cfg_path = Path(rcfg.get("path") or (paths.opencode_config_dir / "opencode.json"))
     if not cfg_path.is_file():
@@ -109,6 +113,44 @@ def run_doctor(
             issues.append(f"Rendered config permissions are {oct(mode)}, expected 0o600: {cfg_path}")
         if rcfg.get("sha256") and sha256_file(cfg_path) != rcfg["sha256"]:
             issues.append(f"Rendered config drifted from state.json hash: {cfg_path}")
+        try:
+            rendered_obj = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            issues.append(f"Rendered config is not valid JSON: {redact_text(str(exc))}")
+        else:
+            for perr in validate_v2_policies(rendered_obj.get("policies")):
+                issues.append(f"Invalid OpenCode V2 policy in {cfg_path.name}: {perr}")
+
+    jsonc_shadow = paths.opencode_config_dir / "opencode.jsonc"
+    if jsonc_shadow.exists() or jsonc_shadow.is_symlink():
+        issues.append(
+            f"Sibling {jsonc_shadow} coexists with toolkit-rendered {cfg_path} and can shadow or "
+            "conflict with it; migrate local settings to machine.local.jsonc and remove opencode.jsonc."
+        )
+    legacy_cfg = paths.opencode_config_dir / "config.json"
+    if legacy_cfg.exists() or legacy_cfg.is_symlink():
+        warnings.append(f"Legacy {legacy_cfg} exists in OpenCode config dir; remove if unused.")
+
+    # 4b. Legacy OMOS migration hygiene (plugins, configs, CLI/TUI pins)
+    for omos_cfg_name in ("oh-my-opencode-slim.jsonc", "oh-my-opencode-slim.json"):
+        p_omos = paths.opencode_config_dir / omos_cfg_name
+        if p_omos.exists() or p_omos.is_symlink():
+            warnings.append(f"Legacy OMOS config still present: {p_omos}")
+    plugins_dir = paths.opencode_config_dir / "plugins"
+    if plugins_dir.is_dir():
+        for pf in sorted(plugins_dir.iterdir()):
+            low = pf.name.lower()
+            if "oh-my-opencode-slim" in low or "omos" in low:
+                warnings.append(f"Legacy OMOS plugin still present: {pf}")
+    for pin_name in ("cli.json", "tui.json"):
+        pin_file = paths.opencode_config_dir / pin_name
+        if pin_file.is_file():
+            try:
+                raw_pin = pin_file.read_text(encoding="utf-8", errors="replace").lower()
+            except OSError:
+                raw_pin = ""
+            if "oh-my-opencode-slim" in raw_pin or "opencode-patches" in raw_pin:
+                warnings.append(f"Legacy OMOS plugin reference still present in {pin_file}")
 
     # 5. Verify skill isolation & duplicate skill IDs
     effective_skills = discover_effective_skills(paths, repo=repo)
@@ -135,7 +177,8 @@ def run_doctor(
 
     attachments = _load_json(paths.attachments_file, {})
     if repo is not None:
-        attached_profiles = set((attachments.get(str(repo.resolve())) or {}).get("profiles") or [])
+        att_key = find_attachment_key(attachments, repo)
+        attached_profiles = set((attachments.get(att_key) or {}).get("profiles") or []) if att_key else set()
         allowed_domain: set[str] = set()
         for prof in attached_profiles:
             pdir = profiles_dir / prof
@@ -145,7 +188,7 @@ def run_doctor(
         if leaked:
             issues.append(f"Domain skill(s) leaked into repo {repo}: {sorted(leaked)}")
 
-    # 6. Optional live OpenCode CLI agent verification (redacted)
+    # 6. Optional live OpenCode CLI agent & config verification (redacted)
     if check_opencode_cli:
         env = os.environ.copy()
         env["XDG_CONFIG_HOME"] = str(paths.opencode_config_dir.parent)
@@ -172,9 +215,46 @@ def run_doctor(
                 missing = sorted(expected_agents - set(visible))
                 if missing:
                     issues.append(f"OpenCode did not register expected agent(s): {missing}")
-                if "orchestrator" in visible:
-                    warnings.append("Legacy OMOS 'orchestrator' agent is still active.")
+                leftover_omos = sorted(LEGACY_OMOS_AGENTS & set(visible))
+                if leftover_omos:
+                    warnings.append(
+                        f"Legacy OMOS agent(s) still active: {', '.join(leftover_omos)}"
+                    )
             except Exception as exc:
                 warnings.append(f"Could not parse opencode debug agents output: {redact_text(str(exc))}")
+
+        cfg_proc = subprocess.run(
+            ["opencode", "debug", "config", "--standalone"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(repo) if repo else None,
+        )
+        if cfg_proc.returncode != 0:
+            warnings.append(
+                f"opencode debug config returned {cfg_proc.returncode}: {redact_text(cfg_proc.stderr[:240])}"
+            )
+        else:
+            try:
+                docs = json.loads(cfg_proc.stdout)
+                loaded_docs = [
+                    str(d.get("path"))
+                    for d in docs
+                    if d.get("type") == "document" and d.get("path")
+                ]
+                info["loaded_config_documents"] = loaded_docs
+                expected_resolved = str(cfg_path.resolve())
+                if not any(
+                    Path(p).resolve() == Path(expected_resolved)
+                    for p in loaded_docs
+                    if Path(p).exists()
+                ):
+                    issues.append(
+                        f"OpenCode did not load toolkit-rendered config {cfg_path} (loaded: {loaded_docs})"
+                    )
+            except Exception as exc:
+                warnings.append(
+                    f"Could not parse opencode debug config output: {redact_text(str(exc))}"
+                )
 
     return {"ok": not issues, "issues": issues, "warnings": warnings, "info": info}

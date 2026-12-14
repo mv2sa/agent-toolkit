@@ -360,3 +360,179 @@ def test_cli_attach_supports_all_profiles_and_rejects_traversal(tmp_path: Path):
         assert "Unknown skill profile" in bad.stderr
 
 
+def test_install_dry_run_preflights_overlay_drift_and_shadowing_warnings(tmp_path: Path):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    paths.opencode_config_dir.mkdir(parents=True)
+    paths.toolkit_config_dir.mkdir(parents=True)
+
+    # Broken JSONC in machine.local.jsonc must fail during --dry-run
+    paths.machine_overlay_file.write_text("{not-valid-json", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        install_toolkit(src_repo, paths, ref="v0.1.0", dry_run=True)
+
+    # Valid overlay + sibling opencode.jsonc -> dry-run returns preview + shadowing warning
+    paths.machine_overlay_file.write_text('{"lsp": true}\n', encoding="utf-8")
+    (paths.opencode_config_dir / "opencode.jsonc").write_text('{"share": "disabled"}\n', encoding="utf-8")
+    dry = install_toolkit(src_repo, paths, ref="v0.1.0", dry_run=True)
+    assert dry["rendered_preview"]["redacted_preview"]["lsp"] is True
+    assert any("opencode.jsonc" in w for w in dry["warnings"])
+
+    # Real install warns and doctor flags opencode.jsonc as a blocking issue
+    res = install_toolkit(src_repo, paths, ref="v0.1.0")
+    assert any("opencode.jsonc" in w for w in res["warnings"])
+    doc = run_doctor(paths, check_opencode_cli=False)
+    assert not doc["ok"]
+    assert any("opencode.jsonc" in i for i in doc["issues"])
+
+    # Removing opencode.jsonc restores clean doctor; manual drift in opencode.json blocks dry-run too
+    (paths.opencode_config_dir / "opencode.jsonc").unlink()
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+    (paths.opencode_config_dir / "opencode.json").write_text('{"drifted": true}\n', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="local drift"):
+        install_toolkit(src_repo, paths, ref="v0.1.0", dry_run=True)
+
+
+def test_doctor_flags_invalid_v2_policies_and_legacy_omos_hygiene(tmp_path: Path):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    paths.toolkit_config_dir.mkdir(parents=True)
+    paths.machine_overlay_file.write_text(
+        json.dumps(
+            {
+                "policies": [
+                    {"action": "*", "resource": "provider:google*", "effect": "deny"},
+                ]
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    res = install_toolkit(src_repo, paths, ref="v0.1.0")
+    assert any("Invalid OpenCode V2 policy" in w for w in res["warnings"])
+
+    # Plant legacy OMOS artifacts to confirm doctor migration-hygiene warnings
+    (paths.opencode_config_dir / "config.json").write_text("{}\n", encoding="utf-8")
+    (paths.opencode_config_dir / "oh-my-opencode-slim.jsonc").write_text("{}\n", encoding="utf-8")
+    (paths.opencode_config_dir / "plugins").mkdir(parents=True, exist_ok=True)
+    (paths.opencode_config_dir / "plugins" / "oh-my-opencode-slim-patched.js").write_text("// old\n", encoding="utf-8")
+    (paths.opencode_config_dir / "cli.json").write_text('{"plugins":["/x/opencode-patches/3.0.8"]}\n', encoding="utf-8")
+    (paths.opencode_config_dir / "tui.json").write_text('{"plugin":["oh-my-opencode-slim@2.2.17"]}\n', encoding="utf-8")
+
+    doc = run_doctor(paths, check_opencode_cli=False)
+    assert not doc["ok"]
+    assert any("Invalid OpenCode V2 policy" in i for i in doc["issues"])
+    joined_warnings = "\n".join(doc["warnings"])
+    assert "config.json" in joined_warnings
+    assert "oh-my-opencode-slim.jsonc" in joined_warnings
+    assert "oh-my-opencode-slim-patched.js" in joined_warnings
+    assert "cli.json" in joined_warnings
+    assert "tui.json" in joined_warnings
+
+
+def test_attach_detach_and_doctor_support_git_worktrees_and_bind_mount_aliases(tmp_path: Path, monkeypatch):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    install_toolkit(src_repo, paths, ref="v0.1.0")
+
+    # Real Git repository + linked worktree (where .git is a regular file, not a directory)
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=main_repo, check=True)
+    subprocess.run(["git", "config", "user.email", "ci@local"], cwd=main_repo, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=main_repo, check=True)
+    (main_repo / "README.md").write_text("# repo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=main_repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=main_repo, check=True)
+
+    wt_repo = tmp_path / "wt-repo"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "feat", str(wt_repo)], cwd=main_repo, check=True)
+    assert (wt_repo / ".git").is_file()
+
+    # Attach distinct profiles to main checkout and linked worktree sharing one common info/exclude
+    attach_profile(paths, main_repo, "extensions")
+    attach_profile(paths, wt_repo, "vector")
+
+    exclude_file = main_repo / ".git" / "info" / "exclude"
+    excl_text = exclude_file.read_text(encoding="utf-8")
+    assert ".opencode/skills/openchamber-extension" in excl_text
+    assert ".opencode/skills/clean-vector-svg" in excl_text
+    assert subprocess.check_output(["git", "status", "--short"], cwd=main_repo, text=True).strip() == ""
+    assert subprocess.check_output(["git", "status", "--short"], cwd=wt_repo, text=True).strip() == ""
+    assert run_doctor(paths, repo=main_repo, check_opencode_cli=False)["ok"]
+    assert run_doctor(paths, repo=wt_repo, check_opencode_cli=False)["ok"]
+
+    # Detaching from main_repo must retain worktree's managed entry in shared info/exclude
+    detach_profile(paths, main_repo, profile="extensions")
+    excl_after_main = exclude_file.read_text(encoding="utf-8")
+    assert ".opencode/skills/openchamber-extension" not in excl_after_main
+    assert ".opencode/skills/clean-vector-svg" in excl_after_main
+
+    # Detaching from worktree removes the managed block cleanly
+    detach_profile(paths, wt_repo, profile="vector")
+    assert "agent-toolkit managed" not in exclude_file.read_text(encoding="utf-8")
+
+    # Simulate bind-mount alias: journaled under alias_key with identical (st_dev, st_ino) as main_repo
+    attach_profile(paths, main_repo, "extensions")
+    alias_path = tmp_path / "bind-mount-alias"
+    alias_path.mkdir()
+    att = json.loads(paths.attachments_file.read_text(encoding="utf-8"))
+    rec = att.pop(str(main_repo.resolve()))
+    att[str(alias_path.resolve())] = rec
+    paths.attachments_file.write_text(json.dumps(att, indent=2) + "\n", encoding="utf-8")
+
+    import lib.toolkit.installer as inst_mod
+
+    real_stat_id = inst_mod.repo_stat_identity
+    shared_id = real_stat_id(main_repo)
+
+    def aliased_stat_id(p: Path):
+        if p.resolve() == alias_path.resolve():
+            return shared_id
+        return real_stat_id(p)
+
+    monkeypatch.setattr(inst_mod, "repo_stat_identity", aliased_stat_id)
+    doc_alias = run_doctor(paths, repo=main_repo, check_opencode_cli=False)
+    assert doc_alias["ok"], doc_alias["issues"]
+
+    det_alias = detach_profile(paths, main_repo)
+    assert ".opencode/skills/openchamber-extension" in det_alias["removed"]
+    assert json.loads(paths.attachments_file.read_text(encoding="utf-8")) == {}
+
+
+def test_uninstall_detach_all_and_remaining_attachments_notice(tmp_path: Path):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    install_toolkit(src_repo, paths, ref="v0.1.0")
+
+    repo = tmp_path / "ext-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    attach_profile(paths, repo, "extensions")
+
+    # Default uninstall reports remaining attachments & rollback guidance
+    un_default = uninstall_toolkit(paths)
+    assert str(repo.resolve()) in un_default["remaining_attachments"]
+    assert "rollback" in un_default["note"]
+    assert (repo / ".opencode" / "skills" / "openchamber-extension").is_symlink()
+
+    # Re-install and invoke CLI `uninstall --detach-all`
+    install_toolkit(src_repo, paths, ref="v0.1.0", force=True)
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "uninstall", "--detach-all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(proc.stdout)
+    assert out["remaining_attachments"] == []
+    assert ".opencode/skills/openchamber-extension" in out["detached_repos"][str(repo.resolve())]
+    assert not (repo / ".opencode" / "skills" / "openchamber-extension").exists()
+
+

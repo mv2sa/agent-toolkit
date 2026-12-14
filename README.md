@@ -7,26 +7,32 @@ Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.
 ## Quick Start
 
 ```bash
-# 1. Optional machine-local overlay (private providers, deny policies, local MCPs; 0600, outside Git)
+# 1. Optional machine-local overlay (private providers, V2 deny policies, instructions, local MCPs; 0600, outside Git)
+# If migrating from an existing ~/.config/opencode/opencode.jsonc, carry its non-OMOS settings
+# (providers, mcp.servers such as context7/sentry, instructions, permissions, and valid V2 policies)
+# into machine.local.jsonc and back up + remove opencode.jsonc so it does not shadow opencode.json.
 mkdir -p ~/.config/agent-toolkit && chmod 700 ~/.config/agent-toolkit
-cp configs/examples/laptop.local.example.jsonc ~/.config/agent-toolkit/machine.local.jsonc
+cp configs/examples/workstation.local.example.jsonc ~/.config/agent-toolkit/machine.local.jsonc
 chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
 
-# 2. Install immutable release snapshot & atomic 0600 opencode.json
+# Optional: expose `toolkit` on PATH
+ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
+
+# 2. Preview (validates overlay syntax & drift) and install immutable release + atomic 0600 opencode.json
 ./bin/toolkit install --dry-run
 ./bin/toolkit install
 
-# 3. Verify release integrity, config permissions, and skill/agent discovery
+# 3. Verify release integrity, config permissions, V2 policies, and skill/agent discovery
 ./bin/toolkit doctor
 
-# 4. Attach domain skill profiles strictly per repository (never globally)
+# 4. Attach domain skill profiles strictly per repository (works in main checkouts & Git worktrees)
 ./bin/toolkit attach --profile science /path/to/science-repo
 ./bin/toolkit attach --profile extensions /path/to/extension-repo
 ./bin/toolkit doctor --repo /path/to/extension-repo
 
-# 5. Rollback or uninstall cleanly at any time
+# 5. Rollback (restores prior config + links) or uninstall (optionally detaching repo profiles)
 ./bin/toolkit rollback
-./bin/toolkit uninstall
+./bin/toolkit uninstall --detach-all
 ```
 
 ## Architecture Highlights
