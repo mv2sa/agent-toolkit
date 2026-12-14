@@ -1,6 +1,16 @@
-// Sanitized example machine-local overlay.
+// Minimal sanitized machine-local overlay (native OpenCode V2 schema).
 // Copy to ~/.config/agent-toolkit/machine.local.jsonc (chmod 600, NEVER commit).
+// By default, all specialist subagents inherit your active OpenCode session model.
+// Uncomment `model` or `agents.<id>.model` below to configure per-agent routing.
 {
+  // "model": "provider/model",
+  // "agents": {
+  //   "architect": { "model": "provider/strong-reasoning-model#high" },
+  //   "reviewer": { "model": "provider/cross-family-reviewer-model#high" },
+  //   "security-reviewer": { "model": "provider/cross-family-security-model#medium" },
+  //   "explorer": { "model": "provider/fast-cheap-model#high" },
+  //   "artist": { "model": "provider/visual-model#high" }
+  // },
   "mcp": {
     "servers": {
       "context7": {

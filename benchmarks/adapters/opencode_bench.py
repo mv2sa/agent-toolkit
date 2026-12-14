@@ -573,6 +573,14 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
         self._opencode_version = str(self._cfg["opencode_version"])
         self._cache_dir = Path(cache_dir) if cache_dir else DEFAULT_CACHE_DIR
 
+        # Merge benchmark-pinned default specialist models below any arm-specific overrides
+        # (production agents/*.md omit hardcoded models so users inherit their active session model).
+        default_agent_models = copy.deepcopy(self._cfg.get("default_agent_models") or {})
+        arm_overrides = dict(default_agent_models)
+        arm_overrides.update(self._arm.get("agent_model_overrides") or {})
+        if arm_overrides:
+            self._arm["agent_model_overrides"] = arm_overrides
+
         # Default is ALWAYS 'scoped_env' unless the arm explicitly specifies 'mock' or caller opts in
         self._auth_mode = str(
             auth_mode if auth_mode is not None else (self._arm.get("auth_mode") or "scoped_env")
@@ -987,11 +995,22 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
                     new_lines = []
                     ov_model = overrides.get("model")
                     ov_var = overrides.get("variant")
+                    combined = (
+                        f"{ov_model}#{ov_var}" if (ov_model and ov_var and "#" not in ov_model) else ov_model
+                    )
+                    replaced_model = False
+                    fm_delims = 0
                     for line in text.splitlines():
-                        if line.startswith("model:") and ov_model:
-                            combined = f"{ov_model}#{ov_var}" if (ov_var and "#" not in ov_model) else ov_model
+                        if line.strip() == "---":
+                            fm_delims += 1
+                            if fm_delims == 2 and combined and not replaced_model:
+                                new_lines.append(f"model: {combined}")
+                                replaced_model = True
+                            new_lines.append(line)
+                        elif fm_delims == 1 and line.startswith("model:") and combined:
                             new_lines.append(f"model: {combined}")
-                        elif line.startswith("variant:") and ov_var:
+                            replaced_model = True
+                        elif fm_delims == 1 and line.startswith("variant:") and ov_var:
                             continue
                         else:
                             new_lines.append(line)

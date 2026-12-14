@@ -1,7 +1,6 @@
 ---
 description: Fast read-only codebase and log reconnaissance specialist for broad discovery across unfamiliar repos (>15 files) or large log corpora (>100 KB) when root build runs a frontier model
 mode: subagent
-model: github-copilot/gpt-6-luna#high
 steps: 8
 permissions:
   - action: edit

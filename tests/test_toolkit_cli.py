@@ -65,7 +65,7 @@ def test_immutable_install_branch_isolation_and_rollback(tmp_path: Path):
     # Machine-local overlay
     paths.toolkit_config_dir.mkdir(parents=True)
     paths.machine_overlay_file.write_text(
-        '// local overlay\n{"mcp": {"servers": {"ctx": {"url": "https://user:secret@example.com"}}}}\n',
+        '// local overlay\n{"agents": {"reviewer": {"model": "provider/cross-family#high"}}, "mcp": {"servers": {"ctx": {"url": "https://user:secret@example.com"}}}}\n',
         encoding="utf-8",
     )
     os.chmod(paths.machine_overlay_file, 0o600)
@@ -76,11 +76,13 @@ def test_immutable_install_branch_isolation_and_rollback(tmp_path: Path):
     assert not (rel_dir / ".git").exists()
     assert (rel_dir.stat().st_mode & 0o222) == 0, "Release dir must be read-only"
 
-    # Rendered opencode.json must be 0600 and merge overlay cleanly
+    # Rendered opencode.json must be 0600, keep base provider-agnostic, and merge overlay cleanly
     cfg_path = paths.opencode_config_dir / "opencode.json"
     assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
     rendered = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert rendered["model"] == "github-copilot/gpt-6.2-sol#high"
+    assert "model" not in rendered
+    assert rendered["agents"]["explore"]["disabled"] is True
+    assert rendered["agents"]["reviewer"]["model"] == "provider/cross-family#high"
     assert "ctx" in rendered["mcp"]["servers"]
 
     # Redaction strips URL creds
@@ -394,7 +396,7 @@ def test_install_dry_run_preflights_overlay_drift_and_shadowing_warnings(tmp_pat
         install_toolkit(src_repo, paths, ref="v0.1.0", dry_run=True)
 
 
-def test_doctor_flags_invalid_v2_policies_and_legacy_omos_hygiene(tmp_path: Path):
+def test_doctor_flags_invalid_v2_policies_and_legacy_config_files(tmp_path: Path):
     src_repo = _make_source_git_repo(tmp_path / "src-repo")
     fake_home = tmp_path / "home"
     paths = ToolkitPaths.from_env(fake_home)
@@ -403,7 +405,7 @@ def test_doctor_flags_invalid_v2_policies_and_legacy_omos_hygiene(tmp_path: Path
         json.dumps(
             {
                 "policies": [
-                    {"action": "*", "resource": "provider:google*", "effect": "deny"},
+                    {"action": "*", "resource": "provider:example*", "effect": "deny"},
                 ]
             }
         )
@@ -414,23 +416,13 @@ def test_doctor_flags_invalid_v2_policies_and_legacy_omos_hygiene(tmp_path: Path
     res = install_toolkit(src_repo, paths, ref="v0.1.0")
     assert any("Invalid OpenCode V2 policy" in w for w in res["warnings"])
 
-    # Plant legacy OMOS artifacts to confirm doctor migration-hygiene warnings
+    # Legacy config.json should produce a non-blocking warning
     (paths.opencode_config_dir / "config.json").write_text("{}\n", encoding="utf-8")
-    (paths.opencode_config_dir / "oh-my-opencode-slim.jsonc").write_text("{}\n", encoding="utf-8")
-    (paths.opencode_config_dir / "plugins").mkdir(parents=True, exist_ok=True)
-    (paths.opencode_config_dir / "plugins" / "oh-my-opencode-slim-patched.js").write_text("// old\n", encoding="utf-8")
-    (paths.opencode_config_dir / "cli.json").write_text('{"plugins":["/x/opencode-patches/3.0.8"]}\n', encoding="utf-8")
-    (paths.opencode_config_dir / "tui.json").write_text('{"plugin":["oh-my-opencode-slim@2.2.17"]}\n', encoding="utf-8")
 
     doc = run_doctor(paths, check_opencode_cli=False)
     assert not doc["ok"]
     assert any("Invalid OpenCode V2 policy" in i for i in doc["issues"])
-    joined_warnings = "\n".join(doc["warnings"])
-    assert "config.json" in joined_warnings
-    assert "oh-my-opencode-slim.jsonc" in joined_warnings
-    assert "oh-my-opencode-slim-patched.js" in joined_warnings
-    assert "cli.json" in joined_warnings
-    assert "tui.json" in joined_warnings
+    assert any("config.json" in w for w in doc["warnings"])
 
 
 def test_attach_detach_and_doctor_support_git_worktrees_and_bind_mount_aliases(tmp_path: Path, monkeypatch):

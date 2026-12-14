@@ -2,23 +2,24 @@
 
 Most AI coding setups accumulate unmeasured prompts, overlapping skills, and extra agent layers that raise cost without improving outcomes. This toolkit treats agent configuration like production software: every specialist, skill, and model choice must beat the baseline in isolated benchmarks before shipping, and rejected ideas stay blocked in CI.
 
-Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents, 3 budget-capped core skills, 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (609 live evaluations).
+Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 3 budget-capped core skills, 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (743 live evaluations).
 
 ## Quick Start
 
 ```bash
-# 1. Optional machine-local overlay (private providers, V2 deny policies, instructions, local MCPs; 0600, outside Git)
-# If migrating from an existing ~/.config/opencode/opencode.jsonc, carry its non-OMOS settings
-# (providers, mcp.servers such as context7/sentry, instructions, permissions, and valid V2 policies)
+# 1. Optional machine-local overlay (default model, per-agent model overrides, V2 policies, local MCPs; 0600, outside Git)
+# If you already have ~/.config/opencode/opencode.jsonc, carry your local settings
+# (model, agents.<id>.model, providers, mcp.servers, instructions, permissions, and valid V2 policies)
 # into machine.local.jsonc and back up + remove opencode.jsonc so it does not shadow opencode.json.
 mkdir -p ~/.config/agent-toolkit && chmod 700 ~/.config/agent-toolkit
-cp configs/examples/workstation.local.example.jsonc ~/.config/agent-toolkit/machine.local.jsonc
+cp configs/examples/laptop.local.example.jsonc ~/.config/agent-toolkit/machine.local.jsonc
+# Or use configs/examples/workstation.local.example.jsonc for full cross-family model routing & local MCP examples.
 chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
 
 # Optional: expose `toolkit` on PATH
 ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 
-# 2. Preview (validates overlay syntax & drift) and install immutable release + atomic 0600 opencode.json
+# 2. Preview (validates overlay syntax, drift & V2 policies) and install immutable release + atomic 0600 opencode.json
 ./bin/toolkit install --dry-run
 ./bin/toolkit install
 
@@ -28,6 +29,7 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 # 4. Attach domain skill profiles strictly per repository (works in main checkouts & Git worktrees)
 ./bin/toolkit attach --profile science /path/to/science-repo
 ./bin/toolkit attach --profile extensions /path/to/extension-repo
+./bin/toolkit attach --profile vector /path/to/brand-repo
 ./bin/toolkit doctor --repo /path/to/extension-repo
 
 # 5. Rollback (restores prior config + links) or uninstall (optionally detaching repo profiles)
@@ -36,15 +38,15 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ```
 
 ## Architecture Highlights
-- **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly (zero `@fixer` middle-manager tax, validated across 133 baseline + 32 multi-turn Phase 4 trials).
-- **Bounded V2-native specialists (`agents/*.md`, pure V2 `permissions:` + `steps:` caps):** `@architect` (`gpt-6.3-astra#high`, 2-fail escalation only), cross-family `@reviewer` (`claude-sonnet-5.5#high`, 1-pass gate), `@security-reviewer` (`claude-opus-5.5#medium`, 1-pass trust-boundary gate), `@explorer` (`gpt-6-luna#high`, frontier-root heavy recon only), and explicit-only quality-first `@artist` (`gemini-4-neon#high`, hosting isolated `blender_*` MCP at **0 standing tokens on `build`**).
-- **Evidence-gated minimal skills (3 global core = `+299` tokens, 4 per-repo profiles = `0` global tokens):** `skill-creator`, `agent-maintainer`, `execute-end-to-end` globally; `openchamber-extension`, `sciencejournal-safety`, `blender-modeling`, and `clean-vector-svg` strictly via per-repo `bin/toolkit attach`. Every rejected skill and agent (`@designer` + 8 skills) is permanently recorded in [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) and CI-blocked via `manifests/skill-decisions.json`.
+- **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly with zero wrapper-writer overhead (validated across 133 baseline + 32 multi-turn Phase 4 trials).
+- **Provider-agnostic V2-native specialists (`agents/*.md`, pure V2 `permissions:` + `steps:` caps):** All 5 agents (`@architect`, `@reviewer`, `@security-reviewer`, `@explorer`, `@artist`) omit hardcoded `model:` values so they automatically inherit your active OpenCode session model out of the box. Override any agent's model in `~/.config/agent-toolkit/machine.local.jsonc` under `agents.<id>.model` (see `configs/examples/workstation.local.example.jsonc` for our benchmarked cross-family routing, where cross-family `@reviewer` cut review time `-33%` and cost `-25%`, and `@artist` hosts isolated `blender_*` MCP at **0 standing tokens on `build`**).
+- **Evidence-gated minimal skills (3 global core = `+296` tokens, 4 per-repo profiles = `0` global tokens):** `skill-creator`, `agent-maintainer`, and cross-harness `execute-end-to-end` globally; `openchamber-extension`, `sciencejournal-safety`, `blender-modeling`, and `clean-vector-svg` strictly via per-repo `bin/toolkit attach`. Every rejected skill and agent (`@designer`, `@scientist` + 8 skills) is permanently recorded in [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) and CI-blocked via `manifests/skill-decisions.json`.
 - **Immutable releases & safe rollback:** Releases stage read-only (`chmod a-w`) under `~/.local/share/agent-toolkit/releases/<id>/`; switching Git branches never mutates your live OpenCode setup.
 - **Hardened benchmarks (`benchmarks/`):** Unprivileged container execution (`uid=65000`), container-local runtime isolation (`/tmp/opencode-runtime/`), root-locked allowlisted aggregate collector, hard refusal of personal OAuth creds on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`) and remote datasets, fail-closed `all_attempts_cost_per_pass` scoring, and randomized interleaved paired runs.
 
 ## Offline CI & Benchmarks
 
-See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) and [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) for the full Phase 4 empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `20/20` non-nudged single-skill activation / `0/20` hard-negative FPR, and `0/2 -> 2/2` on both `gpt-6-luna#high` and `gpt-6.2-sol#high` with `12×–26×` Luna-vs-Sol cost arbitrage across all proven skills).
+See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) and [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) for the full 743-evaluation empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `35/35` non-nudged single-skill activation / `0/35` hard-negative FPR across all 7 kept skills, and `0/2 -> 2/2` on both `gpt-6-luna#high` and `gpt-6.2-sol#high` with `12×–26×` Luna-vs-Sol cost arbitrage across all proven skills).
 
 ```bash
 # Offline deterministic CI suite (no model calls)
@@ -58,4 +60,4 @@ uv run python scripts/fetch_runtime_cache.py
 uv run python scripts/run_bench.py --suite mock-smoke --arms mock-path-a --max-retries 0 --strict
 ```
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md), `CHANGELOG.md`, `docs/SKILL_EVAL_LEDGER.md`, `manifests/upstream.lock.json`, and `THIRD_PARTY_NOTICES.md` for proposal governance, release history, rejected-skill ledger, and upstream attributions.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), [`AGENTS.md`](AGENTS.md), `CHANGELOG.md`, `docs/SKILL_EVAL_LEDGER.md`, `manifests/upstream.lock.json`, and `THIRD_PARTY_NOTICES.md` for repo principles, proposal governance, release history, rejected-skill ledger, and upstream attributions.

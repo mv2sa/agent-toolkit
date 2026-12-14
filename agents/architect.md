@@ -1,7 +1,6 @@
 ---
 description: Escalation-only senior architect for failed implementations (2+ failed attempts), high-risk system design, concurrency/data-integrity trade-offs, and root-cause diagnosis
 mode: subagent
-model: openai/gpt-6.3-astra#high
 steps: 10
 permissions:
   - action: edit

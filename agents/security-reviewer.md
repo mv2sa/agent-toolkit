@@ -1,7 +1,6 @@
 ---
 description: Independent read-only security reviewer for blocking exploitable vulnerabilities across trust boundaries (auth, permissions, crypto, secrets, untrusted IO)
 mode: subagent
-model: github-copilot/claude-opus-5.5#medium
 steps: 8
 permissions:
   - action: edit
