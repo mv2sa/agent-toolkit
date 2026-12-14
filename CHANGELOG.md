@@ -2,6 +2,13 @@
 
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
+## [Unreleased]
+### Evaluated & Rejected
+- **Round 4 `lean-beam-mcp` (`v0.2.0`, Lean `v4.36.0` + Mathlib) workstation benchmark (`benchmarks/reports/round4-lean-beam-mcp/report.md`, [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) closed `not planned`):**
+  - Measured standing MCP token tax on `build`: unisolated legacy `+4,093`, Code Mode `+165` (`-96%`), isolated on `@scientist` `+0`.
+  - Across 32 kernel-verified trials (`beam-1` multi-file repair, `beam-2` large calculus file, `beam-3` IMO 1988 P6 Vieta Jumping, `beam-4` IMO 2019 P1), `sol-direct` (`build` on `gpt-6.2-sol#high`) scored **8/8 (100%)** at **`$0.120`/pass** (`68s`), beating overall cost vs `scientist-beam-mcp` (`$0.125`, `67s`), `sol-beam-codemode` (`$0.125`, `74s`), and `sol-delegated-beam-mcp` (`$0.212`, `+76%`).
+  - Permanently marked `@scientist` as **`rejected`** (CI-blocked) in `manifests/skill-decisions.json` & `docs/SKILL_EVAL_LEDGER.md`, discarded `benchmarks/configs/scientist-candidate.md` and `lean-beam-mcp`, and closed Issue #2.
+
 ## [1.2.1] - 2026-12-13
 ### Fixed
 - **`bin/toolkit attach --profile` dynamic profile support:** Removed stale hardcoded `choices=["science", "extensions"]` so `vector` (`clean-vector-svg`), `blender` (`blender-modeling`), and future profiles under `skills/profiles/` attach cleanly; added path-traversal validation in `lib/toolkit/installer.py` and CLI regression coverage in `tests/test_toolkit_cli.py`.

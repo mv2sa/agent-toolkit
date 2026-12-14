@@ -204,11 +204,13 @@
     },
     {
       "id": "scientist",
-      "status": "deferred_open_issue",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
       "issue": "https://github.com/mv2sa/agent-toolkit/issues/2",
       "model": "github-copilot/gpt-6.2-sol#high",
-      "sol_result": "Real Lean 4 v4.33.1 + Mathlib (4 non-lookup theorems, k=2, 32 trials): sol-direct 8/8 ($0.138/pass, 77s, 11.4 steps) BEAT scientist-sol 8/8 ($0.152, 101s, 19.4 steps, +10% cost/+31% time), sol-only-scientist-sol 8/8 ($0.228, 105s, 27.1 steps, +65% cost), and scientist-neon 8/8 ($0.269, 112s, +95% cost).",
-      "rationale": "On real Lean 4 v4.33.1 + Mathlib kernel-verified proofs, build on gpt-6.2-sol#high beat prompt-wrapped @scientist on every cost/latency/step metric (and fixed self-spawn via subagent(scientist): deny). Recommend closing Issue #2 as not-shipped unless paired with an isolated Lean 4 MCP (e.g. lean-beam-mcp) proven to beat sol-direct on harder open proofs."
+      "sol_result": "64 real Lean 4 + Mathlib kernel-verified trials (0 infra errors): Round 3 (v4.33.1, 32 trials) sol-direct 8/8 ($0.138/pass, 77s, 11.4 steps) BEAT scientist-sol 8/8 ($0.152, 101s, 19.4 steps), sol-only-scientist-sol 8/8 ($0.228, 105s), and scientist-neon 8/8 ($0.269, 112s); Round 4 (v4.36.0 + lean-beam-mcp v0.2.0, 32 trials) sol-direct 8/8 ($0.120/pass, 68s) BEAT overall cost vs scientist-beam-mcp ($0.125, 67s), sol-beam-codemode ($0.125, 74s, +165 standing tokens), and sol-delegated-beam-mcp ($0.212, 106s, +76% cost).",
+      "rationale": "Both prompt-only @scientist and lean-beam-mcp (Code Mode and isolated MCP) failed to deliver pass-rate lift or overall cost savings over plain build on gpt-6.2-sol#high (16/16 across 8 theorems including IMO 1988 P6 and IMO 2019 P1). Unisolated lean-beam-mcp adds +4,093 standing tokens/turn, Code Mode was slower/pricier overall, delegated @scientist exploded cost +65% to +76%, and lean-beam drops Lean v4.33 (blocking pinned v4.33.1 repos). Closed Issue #2 as not planned.",
+      "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam (CLI skill or isolated MCP) proves a genuine pass-rate lift or >=20% cost/time reduction over sol-direct on 100KB+ multi-file open proofs where sol-direct scores <75%."
     }
   ]
 }

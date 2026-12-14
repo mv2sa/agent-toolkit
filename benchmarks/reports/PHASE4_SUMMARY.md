@@ -1,13 +1,27 @@
-# Phase 4, Round 2 & Round 3 Empirical Benchmark Summary (`v1.2.1`)
+# Phase 4, Round 2, Round 3 & Round 4 Empirical Benchmark Summary (`v1.2.1+`)
 
 **Date:** 2026-12-13  
-**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate) + workstation Lean 4 `v4.33.1` / Mathlib kernel verifier  
-**Total Live First-Party Evaluations:** **711** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents, Round 3 real Lean 4 + Mathlib `@scientist` benchmarks, and non-nudged activation checks across all 7 kept skills  
+**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate) + hardened Lean 4 (`v4.33.1` & `v4.36.0`) / Mathlib `CheckEnv.lean` (`importModules(trustLevel := 0)` + `Meta.isDefEq` + `Lean.collectAxioms`) kernel verifier  
+**Total Live First-Party Evaluations:** **743** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents, Round 3 real Lean 4 `v4.33.1` `@scientist` benchmarks, Round 4 real Lean 4 `v4.36.0` + `lean-beam-mcp` benchmarks, and non-nudged activation checks across all 7 kept skills  
 **Infra Errors:** **0** | **Forbidden Artifact Leaks (`*.db*`, `*.jsonl`, `*.stderr*`, `*auth*`):** **0**
 
 ---
 
-## 0. Round 3: All-7-Skills Trigger Eval & Real Lean 4 `v4.33.1` + Mathlib `@scientist` Benchmark (`v1.2.1`, 102 Live Evaluations)
+## 0. Round 4: `lean-beam-mcp` (`v0.2.0`) Evaluation & Final `@scientist` Rejection (32 Live Evaluations)
+
+Source: [`round4-lean-beam-mcp/report.md`](round4-lean-beam-mcp/report.md) | [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) (closed `not planned`)
+
+- **Standing MCP Token Isolation (`opencode v2.5.1`, `gpt-6.2-sol#high`, cold Step 1):** `no_mcp = 10,150` | `unisolated legacy (24 tools) = 14,243 (+4,093)` | `codemode: true = 10,315 (+165, -96%)` | `isolated on @scientist = 10,150 (+0 on build)`.
+- **32 kernel-verified trials on Lean `v4.36.0` + Mathlib `v4.36.0`** (`beam-1-multifile-repair`, `beam-2-large-calculus-holes`, `beam-3-imo1988-q6-vieta-jumping`, `beam-4-imo2019-p1-functional-eq`; `k=2`, all arms `github-copilot/gpt-6.2-sol#high`):
+  - **`sol-direct` (`build`, plain `lake`/`lean`, no MCP):** **8/8 (100.0%)**, **`$0.120`/pass**, `68s`, **`11.1` steps** — **cheapest overall**.
+  - **`scientist-beam-mcp` (standalone `@scientist` + isolated MCP, `+0` on `build`):** **8/8 (100.0%)**, `$0.125`/pass (`+4%`), `67s` (`-1.5%`), `12.4` steps, `4.5` Beam calls / `3.5` shell calls (`-55%`). Beat `sol-direct` only on multi-file `beam-1` (`$0.172` vs `$0.189` `-9%`, `100.5s` vs `112s` `-10%`).
+  - **`sol-beam-codemode` (`build` + Code Mode MCP, `+165` tokens):** **8/8 (100.0%)**, `$0.125`/pass (`+4%`), `74s` (`+9%`), `11.6` steps, `2.9` Beam calls / `7.5` shell calls.
+  - **`sol-delegated-beam-mcp` (`build` → `@scientist` + isolated MCP):** **8/8 (100.0%)**, `$0.212`/pass (`+76%`), `106s` (`+56%`), `27.0` steps, `1.00` kids.
+- **Final Decision:** **Discarded both `@scientist` and `lean-beam-mcp`** (permanently logged as `rejected` in `manifests/skill-decisions.json` & CI-blocked). Across 64 combined Lean 4 + Mathlib trials (Rounds 3 & 4), plain `build` on `gpt-6.2-sol#high` scored **16/16 (100%)** at the lowest cost in both rounds, and `lean-beam` drops Lean `v4.33` (blocking pinned `v4.33.1` repos).
+
+---
+
+## 0A. Round 3: All-7-Skills Trigger Eval & Real Lean 4 `v4.33.1` + Mathlib `@scientist` Benchmark (`v1.2.1`, 102 Live Evaluations)
 
 - **All-7-Skills Non-Nudged Activation ([`v1.2-trigger-eval-all7/report.md`](v1.2-trigger-eval-all7/report.md), `N=35` natural positives / `N=35` hard near-miss negatives, zero meta-nudges):**
   - **Natural Activation (TPR):** **35/35 (100.0%)** — `5/5` on every core and profile skill including `blender-modeling` and `clean-vector-svg`.
@@ -24,7 +38,7 @@
 
 ---
 
-## 0A. Creative 3D/Vector (`c1`–`c4`) & Round 2 Final Cut (`v1.2.0`, 94 Live Evaluations)
+## 0B. Creative 3D/Vector (`c1`–`c4`) & Round 2 Final Cut (`v1.2.0`, 94 Live Evaluations)
 
 - **Zero standing MCP token tax on `build` (`creative-mcp-isolation/summary.json`):** Baseline `10,985` tokens -> unisolated `blender` MCP `11,315` (`+330`) -> **isolated (`blender_*: deny` global, `allow` on `@artist`) `10,982` (`0` standing tax on `build`)**.
 - **`blender-modeling` (`c1`, `c2` — KEEP per-repo profile):** Lifted `c1-blender-enclosure` `1/2 -> 2/2` on BOTH `luna` (`$0.030`/pass) and `sol` (`$0.341`/pass, **-56% cost**, **-39% faster** `292s` vs `481s`).
@@ -35,7 +49,7 @@
 
 ---
 
-## 0A. Isolated 1-on-1 Individual Agent Ablations & `execute-end-to-end` (`v1.1.0`, 106 Live Evaluations)
+## 0C. Isolated 1-on-1 Individual Agent Ablations & `execute-end-to-end` (`v1.1.0`, 106 Live Evaluations)
 
 Each specialist was tested strictly 1-on-1 (`direct` with 0 specialists vs `ONLY @<agent>` via `agent_files` isolation) on both `gpt-6-luna#high` and `gpt-6.2-sol#high`:
 
@@ -51,7 +65,7 @@ Each specialist was tested strictly 1-on-1 (`direct` with 0 specialists vs `ONLY
 
 ---
 
-## 0B. Final `v1.0.0` Isolated 2×2 Skill Matrix (`Luna` vs. `Sol`) & Ruthless Prune
+## 0D. Final `v1.0.0` Isolated 2×2 Skill Matrix (`Luna` vs. `Sol`) & Ruthless Prune
 
 Full permanent rejection ledger: [`docs/SKILL_EVAL_LEDGER.md`](../../docs/SKILL_EVAL_LEDGER.md) & [`manifests/skill-decisions.json`](../../manifests/skill-decisions.json) (CI-enforced).
 

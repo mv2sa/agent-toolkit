@@ -19,7 +19,7 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 | `clean-vector-svg` | `profiles/vector` | `c3: -30%` cost, `-41%` time; `c4: 1/2 -> 2/2` (`$0.010`) | `c3: -28%` faster; `c4: -18%` cost, `-31%` faster, `0` self-crossings | Deterministic `audit_svg_topology.py` catches all 9 real brand-mark SVG pathologies and eliminated `sol-direct` self-crossing authoring defects. |
 | `sciencejournal-safety` | `profiles/science` | `2/2` *(CLI guard)* | `2/2` *(CLI guard)* | Consolidated zero-side-effect deterministic Python guards (`sj_audit_guard.py` + `sj_operator_preflight.py`); 0 global token cost. |
 
-## Agent Decisions (5 Kept V2 Specialists, 1 Rejected, 1 Deferred)
+## Agent Decisions (5 Kept V2 Specialists, 2 Rejected & CI-Blocked)
 
 | Agent | Status | Model & Cap | Evidence / Rationale |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 | `@explorer` | **KEEP** | `github-copilot/gpt-6-luna#high` (`steps: 8`) | Frontier-root heavy recon (`>15` files / `>100 KB` logs); faster on `a4` (`42s` vs `44s`) with structured 3-part handoff. |
 | `@artist` | **KEEP (explicit-only)** | `github-copilot/gemini-4-neon#high` (`steps: 18`) | Quality-first explicit visual specialist; hosts isolated `blender_*` MCP at **0 standing tokens on `build`**. |
 | `@designer` | **REJECTED (CI-blocked)** | `gemini-4-neon#high` | `+134%` Sol cost (`$0.498` vs `$0.213`, up to `$0.694`) on `a5` WCAG/ARIA/responsive dashboard with `0` pass-rate lift; redundant with Sol. |
-| `@scientist` | **DEFERRED / NOT SHIPPED (Issue #2)** | `github-copilot/gpt-6.2-sol#high` | Real Lean 4 `v4.33.1` + Mathlib (32 kernel-verified trials, 4 non-lookup theorems): `sol-direct` **8/8 (`$0.138`/pass, `77s`, `11.4` steps)** beat `scientist-sol` (`8/8`, `$0.152`, `101s`, `19.4` steps), `sol-only-scientist-sol` (`8/8`, `$0.228`, `105s`), and `scientist-neon` (`8/8`, `$0.269`, `112s`). Recommend closing [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) unless paired with an isolated Lean MCP (`lean-beam-mcp`) that beats `sol-direct`. |
+| `@scientist` *(+ `lean-beam-mcp`)* | **REJECTED (CI-blocked, Issue #2 closed)** | `github-copilot/gpt-6.2-sol#high` | **64 real Lean 4 + Mathlib kernel-verified trials (`0` infra errors):** `sol-direct` (`build`) scored **16/16 (100%)** and won total cost in both Round 3 (`v4.33.1`: `$0.138` / `77s` vs `scientist-sol` `$0.152` / `101s` and delegated `$0.228`) and Round 4 (`v4.36.0` + `lean-beam-mcp v0.2.0`: `$0.120` / `68s` vs `scientist-beam-mcp` `$0.125` / `67s`, `sol-beam-codemode` `$0.125` / `74s` / `+165` standing tokens, and delegated `$0.212` / `+76%`). Unisolated legacy `lean-beam-mcp` adds `+4,093` tokens/turn; only `beam-1` multi-file saw modest savings (`-9%` cost / `-10%` time), and Beam drops Lean `v4.33`. Both `@scientist` and `lean-beam-mcp` discarded ([Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2)). |
 
 ## Permanently Rejected Skills (Do Not Re-Add Without New Control-Beating Evidence)
 
