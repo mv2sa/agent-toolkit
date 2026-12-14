@@ -1,7 +1,6 @@
 ---
-description: Independent cross-family read-only code reviewer checking blocking correctness bugs, regressions, edge cases, and missing failure-mode tests
+description: Independent read-only code reviewer checking blocking correctness bugs, regressions, edge cases, and missing failure-mode tests
 mode: subagent
-model: github-copilot/claude-sonnet-5.5#high
 steps: 8
 permissions:
   - action: edit

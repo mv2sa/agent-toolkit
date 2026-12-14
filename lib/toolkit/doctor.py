@@ -13,10 +13,6 @@ from typing import Any
 from .config_merge import redact_text, sha256_file, validate_v2_policies
 from .installer import ToolkitPaths, _load_json, find_attachment_key
 
-LEGACY_OMOS_AGENTS: frozenset[str] = frozenset(
-    {"orchestrator", "fixer", "oracle", "designer", "observer", "council"}
-)
-
 
 def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> dict[str, list[str]]:
     """Discover effective skill IDs across global, compatibility, and ancestor repo paths."""
@@ -131,27 +127,6 @@ def run_doctor(
     if legacy_cfg.exists() or legacy_cfg.is_symlink():
         warnings.append(f"Legacy {legacy_cfg} exists in OpenCode config dir; remove if unused.")
 
-    # 4b. Legacy OMOS migration hygiene (plugins, configs, CLI/TUI pins)
-    for omos_cfg_name in ("oh-my-opencode-slim.jsonc", "oh-my-opencode-slim.json"):
-        p_omos = paths.opencode_config_dir / omos_cfg_name
-        if p_omos.exists() or p_omos.is_symlink():
-            warnings.append(f"Legacy OMOS config still present: {p_omos}")
-    plugins_dir = paths.opencode_config_dir / "plugins"
-    if plugins_dir.is_dir():
-        for pf in sorted(plugins_dir.iterdir()):
-            low = pf.name.lower()
-            if "oh-my-opencode-slim" in low or "omos" in low:
-                warnings.append(f"Legacy OMOS plugin still present: {pf}")
-    for pin_name in ("cli.json", "tui.json"):
-        pin_file = paths.opencode_config_dir / pin_name
-        if pin_file.is_file():
-            try:
-                raw_pin = pin_file.read_text(encoding="utf-8", errors="replace").lower()
-            except OSError:
-                raw_pin = ""
-            if "oh-my-opencode-slim" in raw_pin or "opencode-patches" in raw_pin:
-                warnings.append(f"Legacy OMOS plugin reference still present in {pin_file}")
-
     # 5. Verify skill isolation & duplicate skill IDs
     effective_skills = discover_effective_skills(paths, repo=repo)
     info["effective_skills"] = sorted(effective_skills.keys())
@@ -215,11 +190,6 @@ def run_doctor(
                 missing = sorted(expected_agents - set(visible))
                 if missing:
                     issues.append(f"OpenCode did not register expected agent(s): {missing}")
-                leftover_omos = sorted(LEGACY_OMOS_AGENTS & set(visible))
-                if leftover_omos:
-                    warnings.append(
-                        f"Legacy OMOS agent(s) still active: {', '.join(leftover_omos)}"
-                    )
             except Exception as exc:
                 warnings.append(f"Could not parse opencode debug agents output: {redact_text(str(exc))}")
 

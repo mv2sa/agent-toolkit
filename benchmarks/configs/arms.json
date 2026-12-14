@@ -4,6 +4,13 @@
     "github-copilot",
     "openai"
   ],
+  "default_agent_models": {
+    "architect": { "model": "openai/gpt-6.3-astra", "variant": "high" },
+    "reviewer": { "model": "github-copilot/claude-sonnet-5.5", "variant": "high" },
+    "security-reviewer": { "model": "github-copilot/claude-opus-5.5", "variant": "medium" },
+    "explorer": { "model": "github-copilot/gpt-6-luna", "variant": "high" },
+    "artist": { "model": "github-copilot/gemini-4-neon", "variant": "high" }
+  },
   "suites": {
     "mock-smoke": {
       "local_path": "tasks/smoke",

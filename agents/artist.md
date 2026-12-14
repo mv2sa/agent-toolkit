@@ -1,7 +1,6 @@
 ---
 description: Explicit-only visual asset specialist prioritizing final visual quality and geometric correctness for 3D modeling (Blender / isolated Blender MCP) and clean SVG/vector brand craft (Inkscape)
 mode: subagent
-model: github-copilot/gemini-4-neon#high
 steps: 18
 permissions:
   - action: "blender_*"

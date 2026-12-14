@@ -49,7 +49,10 @@ def test_all_agents_frontmatter_and_permissions():
         text = path.read_text(encoding="utf-8")
         fm, body = parse_frontmatter(text)
         assert fm.get("mode") == "subagent", f"{name} must be mode: subagent"
-        assert fm.get("model") and "/" in fm["model"], f"{name} missing provider/model"
+        assert "model" not in fm, (
+            f"{name} must omit hardcoded model: so subagents inherit the user's active session model "
+            "(configure per-agent model overrides in machine.local.jsonc instead)"
+        )
         assert fm.get("description") and len(fm["description"]) >= 30
         assert "steps:" in text, f"{name} missing V2 steps cap"
         if name in READONLY_AGENTS:
@@ -304,5 +307,29 @@ def test_base_and_example_configs_use_valid_v2_schema_and_policies():
             assert "enabled" not in scfg, f"{cfg_path.name} mcp.servers.{sname} uses V1 'enabled' instead of V2 'disabled'"
 
     base = load_jsonc(REPO_ROOT / "configs" / "base.jsonc")
+    assert "model" not in base, "configs/base.jsonc must omit hardcoded model so users choose their own default"
     assert base["agents"]["explore"]["disabled"] is True
     assert base["agents"]["general"]["disabled"] is True
+
+
+def test_public_runtime_docs_and_governance_have_no_legacy_migration_baggage():
+    assert (REPO_ROOT / "AGENTS.md").is_file(), "Missing root repo-principles AGENTS.md"
+    pr_tmpl = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
+    assert pr_tmpl.is_file(), "Missing .github/PULL_REQUEST_TEMPLATE.md"
+    pr_text = pr_tmpl.read_text(encoding="utf-8").lower()
+    assert "benchmark" in pr_text and "verification" in pr_text
+
+    forbidden_re = re.compile(r"(oh-my-opencode-slim|opencode-patches|legacy_omos)", re.IGNORECASE)
+    scan_targets = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "bin" / "toolkit",
+        REPO_ROOT / "tests" / "test_toolkit_cli.py",
+        *sorted((REPO_ROOT / "lib").rglob("*.py")),
+        *sorted((REPO_ROOT / "configs").rglob("*.jsonc")),
+        *sorted((REPO_ROOT / "agents").glob("*.md")),
+        *sorted((REPO_ROOT / "global").glob("*.md")),
+    ]
+    for fp in scan_targets:
+        text = fp.read_text(encoding="utf-8")
+        m = forbidden_re.search(text)
+        assert m is None, f"Forbidden legacy/personal migration reference {m.group(0)!r} in {fp.relative_to(REPO_ROOT)}"

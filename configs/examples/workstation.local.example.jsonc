@@ -1,7 +1,19 @@
 // Sanitized example workstation machine-local overlay (native OpenCode V2 schema).
 // Copy to ~/.config/agent-toolkit/machine.local.jsonc (chmod 600, NEVER commit).
-// Fill private endpoints/resources locally only; never commit secrets or private URLs.
+// Fill private endpoints/resources and provider/model IDs locally only; never commit secrets.
 {
+  // Optional default model & per-agent model routing overrides.
+  // Agents without an override inherit your active OpenCode session model automatically.
+  // Replace provider/model IDs below with whichever providers you have connected.
+  // "model": "github-copilot/gpt-6.2-sol#high",
+  // "agents": {
+  //   "architect": { "model": "openai/gpt-6.3-astra#high" },
+  //   "reviewer": { "model": "github-copilot/claude-sonnet-5.5#high" },
+  //   "security-reviewer": { "model": "github-copilot/claude-opus-5.5#medium" },
+  //   "explorer": { "model": "github-copilot/gpt-6-luna#high" },
+  //   "artist": { "model": "github-copilot/gemini-4-neon#high" }
+  // },
+
   // Optional personal global instructions loaded alongside AGENTS.md:
   // "instructions": ["~/.config/opencode/instructions.md"],
   "snapshots": true,
@@ -10,29 +22,23 @@
   "tool_output": { "max_lines": 200, "max_bytes": 16384 },
   "share": "disabled",
   "update": "notify",
+
   // Keep blender_* MCP tools hidden from root build (0 standing tokens) while
   // agents/artist.md explicitly allows blender_* when you enable the blender server.
   "permissions": [
     { "action": "blender_*", "resource": "*", "effect": "deny" }
   ],
+
+  // Example native OpenCode V2 policies (see https://opencode.ai/docs/policies):
   "policies": [
-    { "action": "provider.use", "resource": "google*", "effect": "deny" },
-    { "action": "integration.use", "resource": "google*", "effect": "deny" },
-    { "action": "integration.connect", "resource": "google*", "effect": "deny" },
-    { "action": "provider.use", "resource": "*antigravity*", "effect": "deny" },
-    { "action": "integration.use", "resource": "*antigravity*", "effect": "deny" },
-    { "action": "integration.connect", "resource": "*antigravity*", "effect": "deny" },
-    { "action": "plugin.use", "resource": "*antigravity*", "effect": "deny" }
+    { "action": "tool.use", "resource": "read:*/.ssh/*", "effect": "deny" }
   ],
+
   "mcp": {
     "servers": {
       "context7": {
         "type": "remote",
         "url": "https://mcp.context7.com/mcp"
-      },
-      "sentry": {
-        "type": "remote",
-        "url": "https://mcp.sentry.dev/mcp"
       },
       // Leave disabled: true for pure headless bpy CLI, or set disabled: false
       // (with the global blender_* deny permission above) for @artist MCP use.

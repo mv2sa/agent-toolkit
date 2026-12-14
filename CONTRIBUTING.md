@@ -1,6 +1,14 @@
-# Contributing New Agents & Skills
+# Contributing to `mv2sa/agent-toolkit`
 
-`mv2sa/agent-toolkit` enforces a strict evidence-gated lifecycle for every new specialist agent (`agents/*.md`) and skill (`skills/`). No agent or skill is added unbenchmarked, and nothing that fails to beat no-skill / no-agent control is kept.
+`mv2sa/agent-toolkit` treats agent configuration like production software. Every change follows the repository principles in [`AGENTS.md`](AGENTS.md), and every new specialist agent (`agents/*.md`) or skill (`skills/`) must clear the evidence-gated lifecycle below.
+
+## Repository Principles & Pull Request Standards
+
+1. **Public-first & zero migration baggage:** Do not add references to `oh-my-opencode-slim`, `opencode-patches`, personal paths, credentials, raw transcripts, or opinionated personal provider bans to runtime code (`bin/`, `lib/`), `configs/`, `agents/`, `global/`, `README.md`, or CLI tests. Keep `doctor` and installer checks generic.
+2. **Provider-agnostic shipped defaults:** `configs/base.jsonc` and `agents/*.md` omit hardcoded `model:` values so subagents automatically inherit the user's active OpenCode session model. Put optional cross-family model routing in `configs/examples/` and `~/.config/agent-toolkit/machine.local.jsonc` (`agents.<id>.model`).
+3. **Pure OpenCode V2 native schema only:** Validate config, agent, permission, and policy fields against `https://opencode.ai/docs/config`, `/agents`, and `/policies` (CI rejects deprecated V1 keys and invalid policy actions).
+4. **Always benchmark behavior changes:** Any PR that adds or materially changes `agents/`, `skills/`, or `global/AGENTS.md` must include matched benchmark evidence (or explain explicitly why behavior, trigger rates, and standing token overhead are unchanged).
+5. **PR hygiene & independent review:** Use `.github/PULL_REQUEST_TEMPLATE.md`, run the full offline CI suite locally, cite exact commands and outcomes, and complete a bounded independent review (`@security-reviewer` on installer/config/benchmark trust boundaries; `@reviewer` on multi-file refactors) before merging.
 
 ## End-of-Run Session Proposal Flow
 
