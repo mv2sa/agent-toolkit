@@ -23,3 +23,7 @@ These rules govern changes to **this repository itself** (distinct from `global/
 ## 5. Pull Request Hygiene & Verification
 - Every PR must fill out `.github/PULL_REQUEST_TEMPLATE.md`, pass the full offline test suite (`uv run --project benchmarks pytest tests -q`), and include exact verification commands + exit outcomes.
 - Run a bounded local independent review (`@security-reviewer` for `bin/`, `lib/`, installer/config/benchmark trust boundaries; `@reviewer` for multi-file refactors), **wait for GitHub Copilot PR code review (`copilot-pull-request-reviewer`)**, and resolve all actionable findings and review threads before merging.
+
+## 6. Companion Extension Contract Sync (`mv2sa/agent-toolkit-companion`)
+- The OpenChamber companion UI lives in [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion) and consumes the versioned `bin/toolkit` JSON CLI contracts (`toolkit model list|set|clear` at `schema_version: 1` and `toolkit doctor --skip-cli`).
+- Whenever a PR changes `bin/toolkit` subcommands or JSON output shapes, `machine.local.jsonc` model-routing fields, or `state.json` metadata, bump `MODEL_SCHEMA_VERSION` if breaking and check/update [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion) in lockstep (tracked in `.github/PULL_REQUEST_TEMPLATE.md`).
