@@ -1,33 +1,50 @@
-// Sanitized example workstation machine-local overlay.
+// Sanitized example workstation machine-local overlay (native OpenCode V2 schema).
 // Copy to ~/.config/agent-toolkit/machine.local.jsonc (chmod 600, NEVER commit).
 // Fill private endpoints/resources locally only; never commit secrets or private URLs.
 {
-  "snapshot": true,
+  // Optional personal global instructions loaded alongside AGENTS.md:
+  // "instructions": ["~/.config/opencode/instructions.md"],
+  "snapshots": true,
   "compaction": { "auto": true },
   "lsp": true,
   "tool_output": { "max_lines": 200, "max_bytes": 16384 },
   "share": "disabled",
-  "autoupdate": "notify",
+  "update": "notify",
+  // Keep blender_* MCP tools hidden from root build (0 standing tokens) while
+  // agents/artist.md explicitly allows blender_* when you enable the blender server.
+  "permissions": [
+    { "action": "blender_*", "resource": "*", "effect": "deny" }
+  ],
   "policies": [
-    { "action": "*", "resource": "provider:google*", "effect": "deny" },
-    { "action": "*", "resource": "provider:*antigravity*", "effect": "deny" }
+    { "action": "provider.use", "resource": "google*", "effect": "deny" },
+    { "action": "integration.use", "resource": "google*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "google*", "effect": "deny" },
+    { "action": "provider.use", "resource": "*antigravity*", "effect": "deny" },
+    { "action": "integration.use", "resource": "*antigravity*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "*antigravity*", "effect": "deny" },
+    { "action": "plugin.use", "resource": "*antigravity*", "effect": "deny" }
   ],
   "mcp": {
     "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp"
+      },
       "sentry": {
         "type": "remote",
-        "url": "https://mcp.sentry.dev/mcp",
-        "enabled": true
+        "url": "https://mcp.sentry.dev/mcp"
       },
+      // Leave disabled: true for pure headless bpy CLI, or set disabled: false
+      // (with the global blender_* deny permission above) for @artist MCP use.
       "blender": {
         "type": "local",
         "command": ["blender-mcp"],
-        "enabled": false
+        "disabled": true
       },
       "inkscape": {
         "type": "local",
         "command": ["inkscape-mcp"],
-        "enabled": false
+        "disabled": true
       }
     }
   }

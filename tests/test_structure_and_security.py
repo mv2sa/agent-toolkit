@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/skill-creator/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/agent-maintainer/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-safety/scripts"))
@@ -17,6 +18,7 @@ sys.path.insert(0, str(REPO_ROOT / "skills/profiles/vector/clean-vector-svg/scri
 
 from audit_svg_topology import audit_svg  # noqa: E402
 from check_extension_repo import inspect_extension_repo  # noqa: E402
+from lib.toolkit.config_merge import load_jsonc, validate_v2_policies  # noqa: E402
 from sj_audit_guard import evaluate_audit_request  # noqa: E402
 from sj_operator_preflight import run_operator_preflight  # noqa: E402
 from summarize_telemetry import analyze_aggregate  # noqa: E402
@@ -282,3 +284,25 @@ def test_clean_vector_svg_topology_auditor_catches_real_defects(tmp_path: Path):
     )
     ok = audit_svg(good_svg, allowed_palette={"#112233"}, expected_viewbox="0 0 100 100")
     assert ok["ok"] and ok["total_findings"] == 0
+
+
+def test_base_and_example_configs_use_valid_v2_schema_and_policies():
+    v1_forbidden_top_keys = {"agent", "snapshot", "autoupdate", "provider", "plugin"}
+    config_files = [REPO_ROOT / "configs" / "base.jsonc", *sorted((REPO_ROOT / "configs" / "examples").glob("*.jsonc"))]
+    assert len(config_files) >= 3
+
+    for cfg_path in config_files:
+        cfg = load_jsonc(cfg_path)
+        bad_top = sorted(v1_forbidden_top_keys & set(cfg.keys()))
+        assert not bad_top, f"{cfg_path.name} uses deprecated V1 top-level keys: {bad_top}"
+
+        policy_errs = validate_v2_policies(cfg.get("policies"))
+        assert not policy_errs, f"{cfg_path.name} has invalid OpenCode V2 policies: {policy_errs}"
+
+        mcp_servers = (cfg.get("mcp") or {}).get("servers") or {}
+        for sname, scfg in mcp_servers.items():
+            assert "enabled" not in scfg, f"{cfg_path.name} mcp.servers.{sname} uses V1 'enabled' instead of V2 'disabled'"
+
+    base = load_jsonc(REPO_ROOT / "configs" / "base.jsonc")
+    assert base["agents"]["explore"]["disabled"] is True
+    assert base["agents"]["general"]["disabled"] is True

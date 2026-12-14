@@ -65,7 +65,12 @@ def main(argv: list[str] | None = None) -> int:
     p_rb = sub.add_parser("rollback", help="Restore a previous private toolkit backup")
     p_rb.add_argument("backup_id", nargs="?", default=None)
 
-    sub.add_parser("uninstall", help="Remove toolkit-managed symlinks and state")
+    p_un = sub.add_parser("uninstall", help="Remove toolkit-managed symlinks and state")
+    p_un.add_argument(
+        "--detach-all",
+        action="store_true",
+        help="Also detach all journaled per-repo skill profiles before uninstalling",
+    )
 
     args = parser.parse_args(argv)
     paths = ToolkitPaths.from_env(args.home)
@@ -97,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "rollback":
         res = rollback_toolkit(paths, args.backup_id)
     elif args.cmd == "uninstall":
-        res = uninstall_toolkit(paths)
+        res = uninstall_toolkit(paths, detach_all=args.detach_all)
     else:
         parser.error(f"Unknown command {args.cmd}")
 

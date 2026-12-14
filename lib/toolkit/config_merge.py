@@ -21,6 +21,47 @@ _SECRET_VALUE_RE = re.compile(
     r"\b(sk-[A-Za-z0-9_-]{12,}|gh[pou]_[A-Za-z0-9]{16,}|op:[0-9a-f]{32,})\b"
 )
 
+VALID_V2_POLICY_ACTIONS: frozenset[str] = frozenset(
+    {
+        "provider.use",
+        "tool.use",
+        "integration.connect",
+        "integration.use",
+        "mcp.use",
+        "skill.use",
+        "plugin.use",
+        "websearch.use",
+        "experimental.server.pair",
+    }
+)
+VALID_POLICY_EFFECTS: frozenset[str] = frozenset({"allow", "deny"})
+
+
+def validate_v2_policies(policies: Any) -> list[str]:
+    """Validate OpenCode V2 `policies` array so invalid statements cannot be silently dropped."""
+    if policies is None:
+        return []
+    if not isinstance(policies, list):
+        return ["policies must be a list of statement objects"]
+    errors: list[str] = []
+    for idx, stmt in enumerate(policies):
+        if not isinstance(stmt, dict):
+            errors.append(f"policies[{idx}] must be an object")
+            continue
+        action = stmt.get("action")
+        resource = stmt.get("resource")
+        effect = stmt.get("effect")
+        if not isinstance(action, str) or action not in VALID_V2_POLICY_ACTIONS:
+            errors.append(
+                f"policies[{idx}].action {action!r} is not a valid OpenCode V2 policy action "
+                f"(valid: {', '.join(sorted(VALID_V2_POLICY_ACTIONS))})"
+            )
+        if not isinstance(resource, str) or not resource.strip():
+            errors.append(f"policies[{idx}].resource must be a non-empty string")
+        if not isinstance(effect, str) or effect not in VALID_POLICY_EFFECTS:
+            errors.append(f"policies[{idx}].effect {effect!r} must be 'allow' or 'deny'")
+    return errors
+
 
 def strip_jsonc(text: str) -> str:
     """Strip // and /* */ comments and trailing commas ONLY outside string literals."""
