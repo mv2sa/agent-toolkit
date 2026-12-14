@@ -3,6 +3,9 @@
 All notable changes to `mv2sa/agent-toolkit` are documented here.
 
 ## [Unreleased]
+### Changed
+- **Made `skills/core/execute-end-to-end/SKILL.md` and `prompts/master-execution-prompt.md` fully cross-harness portable** (OpenCode, Claude Code, Codex, Copilot, Antigravity, and other Agent Skills clients), removing OpenCode/OpenChamber-only tool names and the stale `@designer` reference while preserving the exact verified trigger frontmatter.
+
 ### Evaluated & Rejected
 - **Round 4 `lean-beam-mcp` (`v0.2.0`, Lean `v4.36.0` + Mathlib) workstation benchmark (`benchmarks/reports/round4-lean-beam-mcp/report.md`, [Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2) closed `not planned`):**
   - Measured standing MCP token tax on `build`: unisolated legacy `+4,093`, Code Mode `+165` (`-96%`), isolated on `@scientist` `+0`.
