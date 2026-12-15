@@ -54,7 +54,13 @@ def test_all_agents_frontmatter_and_permissions():
             "(configure per-agent model overrides in machine.local.jsonc instead)"
         )
         assert fm.get("description") and len(fm["description"]) >= 30
-        assert "steps:" in text, f"{name} missing V2 steps cap"
+        raw_steps = fm.get("steps", "")
+        assert re.fullmatch(r"[1-9]\d*", raw_steps), f"{name} missing valid positive integer V2 steps cap: {raw_steps!r}"
+        steps_cap = int(raw_steps)
+        assert 16 <= steps_cap <= 40, (
+            f"{name} steps cap {steps_cap} out of safe range [16, 40] "
+            "(too-tight caps trip OpenCode #56250 assistant-prefill 400 on final step; unbounded caps risk runaway loops)"
+        )
         if name in READONLY_AGENTS:
             assert "action: edit" in text and "effect: deny" in text, f"{name} must deny edit via V2 permissions"
         assert len(body.splitlines()) <= 45, f"{name} body too long"

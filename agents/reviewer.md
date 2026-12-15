@@ -1,7 +1,7 @@
 ---
 description: Independent read-only code reviewer checking blocking correctness bugs, regressions, edge cases, and missing failure-mode tests
 mode: subagent
-steps: 8
+steps: 20
 permissions:
   - action: edit
     resource: "*"

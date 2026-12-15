@@ -1,7 +1,7 @@
 ---
 description: Explicit-only visual asset specialist prioritizing final visual quality and geometric correctness for 3D modeling (Blender / isolated Blender MCP) and clean SVG/vector brand craft (Inkscape)
 mode: subagent
-steps: 18
+steps: 32
 permissions:
   - action: "blender_*"
     resource: "*"
