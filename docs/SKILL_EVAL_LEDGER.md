@@ -23,11 +23,11 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 
 | Agent | Status | Model & Cap | Evidence / Rationale |
 | --- | --- | --- | --- |
-| `@architect` | **KEEP** | `openai/gpt-6.3-astra#high` (`steps: 10`) | 2-fail escalation only (`$0` routine tax); 14% faster & fewer steps on Sol `a1` MVCC, `6/6` on `s1`. |
-| `@reviewer` | **KEEP** | `github-copilot/claude-sonnet-5.5#high` (`steps: 8`) | Cross-family Sonnet beat same-family Sol reviewer (`-33%` time, `-41%` steps, `-25%` cost); `0/6` routine FP; drove `8/8` multi-turn. |
-| `@security-reviewer` | **KEEP** | `github-copilot/claude-opus-5.5#medium` (`steps: 8`) | Faster on `a3` (`212s` vs `223s`) & `b3` (`-18%` time) for `+$0.055`; `0/6` routine FP; drove `8/8` multi-turn. |
-| `@explorer` | **KEEP** | `github-copilot/gpt-6-luna#high` (`steps: 8`) | Frontier-root heavy recon (`>15` files / `>100 KB` logs); faster on `a4` (`42s` vs `44s`) with structured 3-part handoff. |
-| `@artist` | **KEEP (explicit-only)** | `github-copilot/gemini-4-neon#high` (`steps: 18`) | Quality-first explicit visual specialist; hosts isolated `blender_*` MCP at **0 standing tokens on `build`**. |
+| `@architect` | **KEEP** | `openai/gpt-6.3-astra#high` (`steps: 24`) | 2-fail escalation only (`$0` routine tax); 14% faster & fewer steps on Sol `a1` MVCC, `6/6` on `s1`. |
+| `@reviewer` | **KEEP** | `github-copilot/claude-sonnet-5.5#high` (`steps: 20`) | Cross-family Sonnet beat same-family Sol reviewer (`-33%` time, `-41%` steps, `-25%` cost); `0/6` routine FP; drove `8/8` multi-turn. |
+| `@security-reviewer` | **KEEP** | `github-copilot/claude-opus-5.5#medium` (`steps: 20`) | Faster on `a3` (`212s` vs `223s`) & `b3` (`-18%` time) for `+$0.055`; `0/6` routine FP; drove `8/8` multi-turn. |
+| `@explorer` | **KEEP** | `github-copilot/gpt-6-luna#high` (`steps: 20`) | Frontier-root heavy recon (`>15` files / `>100 KB` logs); faster on `a4` (`42s` vs `44s`) with structured 3-part handoff. |
+| `@artist` | **KEEP (explicit-only)** | `github-copilot/gemini-4-neon#high` (`steps: 32`) | Quality-first explicit visual specialist; hosts isolated `blender_*` MCP at **0 standing tokens on `build`**. |
 | `@designer` | **REJECTED (CI-blocked)** | `gemini-4-neon#high` | `+134%` Sol cost (`$0.498` vs `$0.213`, up to `$0.694`) on `a5` WCAG/ARIA/responsive dashboard with `0` pass-rate lift; redundant with Sol. |
 | `@scientist` *(+ `lean-beam-mcp`)* | **REJECTED (CI-blocked, Issue #2 closed)** | `github-copilot/gpt-6.2-sol#high` | **64 real Lean 4 + Mathlib kernel-verified trials (`0` infra errors):** `sol-direct` (`build`) scored **16/16 (100%)** and won total cost in both Round 3 (`v4.33.1`: `$0.138` / `77s` vs `scientist-sol` `$0.152` / `101s` and delegated `$0.228`) and Round 4 (`v4.36.0` + `lean-beam-mcp v0.2.0`: `$0.120` / `68s` vs `scientist-beam-mcp` `$0.125` / `67s`, `sol-beam-codemode` `$0.125` / `74s` / `+165` standing tokens, and delegated `$0.212` / `+76%`). Unisolated legacy `lean-beam-mcp` adds `+4,093` tokens/turn; only `beam-1` multi-file saw modest savings (`-9%` cost / `-10%` time), and Beam drops Lean `v4.33`. Both `@scientist` and `lean-beam-mcp` discarded ([Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2)). |
 

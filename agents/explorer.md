@@ -1,7 +1,7 @@
 ---
 description: Fast read-only codebase and log reconnaissance specialist for broad discovery across unfamiliar repos (>15 files) or large log corpora (>100 KB) when root build runs a frontier model
 mode: subagent
-steps: 8
+steps: 20
 permissions:
   - action: edit
     resource: "*"

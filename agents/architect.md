@@ -1,7 +1,7 @@
 ---
 description: Escalation-only senior architect for failed implementations (2+ failed attempts), high-risk system design, concurrency/data-integrity trade-offs, and root-cause diagnosis
 mode: subagent
-steps: 10
+steps: 24
 permissions:
   - action: edit
     resource: "*"

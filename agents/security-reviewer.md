@@ -1,7 +1,7 @@
 ---
 description: Independent read-only security reviewer for blocking exploitable vulnerabilities across trust boundaries (auth, permissions, crypto, secrets, untrusted IO)
 mode: subagent
-steps: 8
+steps: 20
 permissions:
   - action: edit
     resource: "*"
