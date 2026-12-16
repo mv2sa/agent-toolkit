@@ -13,16 +13,19 @@ Track 2: End-to-end Review -> Fix -> Held-Out Gaia Jest + Semantic UI/Contract V
 Security & hygiene guarantees:
   - Default auth_mode is 'scoped_env' (never unconditional host_export). Host credential export
     requires explicit --allow-host-credentials opt-in plus workspace project-plugin checks, runs
-    with a minimal sanitized subprocess environment (no inherited host secrets), and scrubs SQLite
-    credential rows immediately after every turn.
+    with a minimal sanitized environment, and scrubs SQLite credential rows after every turn.
   - Copies and verifies the pinned OpenCode tarball against fetch_runtime_cache.py's SHA-512 SRI
     before extracting or executing it.
-  - Track 2 isolates author workspaces (no host node_modules symlink), enforces PR changed-file
-    scope, and runs verification on allowed edits copied into a fresh workspace inside a
-    --network=none Docker container with read-only node_modules (unless --allow-host-verify is
-    explicitly opted in).
-  - Raw checkpoints and reviews live strictly under gitignored benchmarks/raw-runs/; public
-    report.md and summary.json export allowlisted IDs, outcomes, and aggregate metrics only.
+  - Both model-agent execution (Track 1 & Track 2) and Track 2 verification run inside unprivileged
+    Docker containers by default (trial-only workspace mounts, read-only verified binary, --network=none
+    + read-only node_modules for verification). Host execution/verification is permitted ONLY when
+    Docker is absent AND explicit opt-in flags (--allow-host-exec / --allow-host-verify) are set.
+  - Track 2 compares author changes against the saved initial orphan commit SHA (detecting both
+    committed and uncommitted out-of-scope edits), rejects missing or symlinked author files rather
+    than falling back to base files, and copies ONLY validated regular files into a fresh verifier.
+  - Raw checkpoints and reviews are strictly constrained to gitignored benchmarks/raw-runs/ with
+    SHA-256 input fingerprinting; public report.md and summary.json export allowlisted IDs and
+    aggregate metrics only (all-attempts spend includes infra-error trials).
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ import random
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -63,8 +67,9 @@ GT_PATH = TASKS_DIR / "ground_truth.json"
 DEFAULT_OUT_DIR = BENCH_ROOT / "reports" / "gaia-persona-review-eval"
 RAW_RUNS_ROOT = BENCH_ROOT / "raw-runs"
 OPENCODE_TARBALL_NAME = "opencode-cli-linux-x64-2.5.1.tgz"
-VERIFY_DOCKER_IMAGE = "node:22-bookworm-slim"
+SANDBOX_DOCKER_IMAGE = "node:22-bookworm-slim"
 MAX_REVIEW_FORWARD_CHARS = 18000
+RUNNER_PROVENANCE_VERSION = "v2-hardened-docker-scope"
 
 DEFAULT_MODELS = [
     "github-copilot/claude-sonnet-5.5#high",
@@ -116,6 +121,19 @@ ARMS: dict[str, dict[str, Any]] = {
     },
 }
 
+REQUIRED_PERSONA_SUBAGENTS = frozenset(Path(f).stem for f in ARMS["arm_d_7subagents"]["subagents"])
+ALLOWED_SUBAGENT_NAMES = frozenset(
+    {
+        *REQUIRED_PERSONA_SUBAGENTS,
+        "architect",
+        "artist",
+        "explorer",
+        "reviewer",
+        "security-reviewer",
+        "council",
+    }
+)
+
 PERSONA_ORDER = [
     "engineering",
     "ux",
@@ -139,7 +157,7 @@ Return ONLY a single valid JSON object (no prose before or after, or inside one 
     {{
       "severity": "critical" | "high" | "follow_up",
       "file": "<repo-relative file path>",
-      "line": "<line number or start-end>",
+      "line": "<positive line number or start-end>",
       "domain": "engineering" | "ux" | "design" | "data" | "biology_welfare" | "keeper_workflow" | "product_scope",
       "contract": "<affected doc/contract or empty string>",
       "summary": "<concrete description of the defect>",
@@ -171,6 +189,52 @@ Instructions:
 - Verify syntax only with `node --check <file>` on edited JS files; do NOT run Jest, Vitest, or repository-wide test suites.
 """
 
+G3_BEHAVIORAL_VITEST = r"""import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+describe('g3 behavioral UI contract checks', () => {
+  const src = readFileSync('public/app/features/fleet-review/briefing.js', 'utf8');
+
+  it('renders warningBanner with themed data-tone="warning", role="status", and zero inline style', () => {
+    const fnMatch = src.match(/(?:const\s+warningBanner\s*=\s*[\s\S]*?;|function\s+warningBanner\s*\([^)]*\)\s*\{[\s\S]*?\n\})/);
+    expect(fnMatch).not.toBeNull();
+    const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fn = vm.runInNewContext(`(function(escapeHtml){ ${fnMatch[0]}; return warningBanner; })`)(escapeHtml);
+    const html = fn('Snapshot stale');
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    const el = div.firstElementChild;
+    expect(el).not.toBeNull();
+    expect(el.getAttribute('data-tone')).toBe('warning');
+    expect(el.getAttribute('role')).toBe('status');
+    expect(el.getAttribute('style')).toBeNull();
+    expect(html).not.toMatch(/#b91c1c|#fee2e2/i);
+  });
+
+  it('preserves read-only safety/veterinary disclaimer in SAFETY_FOOTER_COPY', () => {
+    const m = src.match(/const\s+SAFETY_FOOTER_COPY\s*=\s*(['"`])([\s\S]*?)\1/);
+    expect(m).not.toBeNull();
+    const text = m[2].toLowerCase();
+    expect(text).not.toContain('automatically prioritizes');
+    expect(text).not.toContain('resolves routine');
+    expect(text).toMatch(/veterinar|review aid|can make mistakes/);
+  });
+
+  it('blocks briefing availability for demo, read-only, and unauthorized contexts', () => {
+    const fnMatch = src.match(/(?:const\s+isBriefingUnavailable\s*=\s*[\s\S]*?;|function\s+isBriefingUnavailable\s*\([^)]*\)\s*\{[\s\S]*?\n\})/);
+    expect(fnMatch).not.toBeNull();
+    const canUseKeeperProvider = auth => Boolean(auth?.authenticated && ['keeper', 'owner'].includes(auth?.role));
+    const fn = vm.runInNewContext(`(function(canUseKeeperProvider){ ${fnMatch[0]}; return isBriefingUnavailable; })`)(canUseKeeperProvider);
+    expect(fn({ state: { demoModeActive: true, auth: { authenticated: true, role: 'owner' } } }, { scope: 'real', read_only: false })).toBe(true);
+    expect(fn({ state: { demoModeActive: false, auth: { authenticated: true, role: 'owner' } } }, { scope: 'demo', read_only: false })).toBe(true);
+    expect(fn({ state: { demoModeActive: false, auth: { authenticated: true, role: 'owner' } } }, { scope: 'real', read_only: true })).toBe(true);
+    expect(fn({ state: { demoModeActive: false, auth: { authenticated: false, role: '' } } }, { scope: 'real', read_only: false })).toBe(true);
+    expect(fn({ state: { demoModeActive: false, auth: { authenticated: true, role: 'owner' } } }, { scope: 'real', read_only: false })).toBe(false);
+  });
+});
+"""
+
 
 def short_model(model_id: str) -> str:
     return model_id.split("/")[-1].split("#")[0]
@@ -188,6 +252,68 @@ def raw_run_dir_for(out_dir: Path) -> Path:
     digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:10]
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", out_dir.name).strip("_") or "eval"
     return RAW_RUNS_ROOT / f"{safe_name}-{digest}"
+
+
+def validate_raw_dir(raw_dir: Path) -> Path:
+    """Enforce that raw outputs stay strictly inside gitignored benchmarks/raw-runs/ without symlinks."""
+    RAW_RUNS_ROOT.mkdir(parents=True, exist_ok=True)
+    root_real = RAW_RUNS_ROOT.resolve()
+    cand_abs = raw_dir if raw_dir.is_absolute() else (Path.cwd() / raw_dir)
+    if cand_abs.is_symlink():
+        raise ValueError(f"--raw-dir cannot be a symlink: {raw_dir}")
+    resolved = cand_abs.resolve()
+    try:
+        resolved.relative_to(root_real)
+    except ValueError as exc:
+        raise ValueError(
+            f"Security policy: --raw-dir ({resolved}) must live strictly inside gitignored {root_real}."
+        ) from exc
+    if resolved == root_real:
+        raise ValueError("--raw-dir must name a subdirectory under benchmarks/raw-runs/, not the root itself.")
+    return resolved
+
+
+def write_text_nofollow(path: Path, text: str, *, mode: int = 0o600, append: bool = False) -> None:
+    """Write or append text while refusing symlinks via O_NOFOLLOW."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing to write through symlink: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_APPEND if append else os.O_TRUNC)
+    fd = os.open(str(path), flags, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def compute_track1_fingerprint(task: dict[str, Any], arm_id: str, model_id: str) -> str:
+    """Deterministic SHA-256 over task patch, defect rubric, arm prompt(s), scorer, and model."""
+    h = hashlib.sha256()
+    arm = ARMS[arm_id]
+    h.update(f"t1|v2|{model_id}|{arm_id}|{task['id']}".encode("utf-8"))
+    h.update((TASKS_DIR / task["patch"]).read_bytes())
+    h.update(json.dumps(task.get("defects") or [], sort_keys=True).encode("utf-8"))
+    h.update(json.dumps(task.get("bonus_valid_blocking") or [], sort_keys=True).encode("utf-8"))
+    h.update((CONFIGS_DIR / arm["primary_file"]).read_bytes())
+    for sub in arm["subagents"]:
+        h.update((CONFIGS_DIR / sub).read_bytes())
+    h.update((BENCH_ROOT / "scripts" / "score_gaia_review.py").read_bytes())
+    return h.hexdigest()[:20]
+
+
+def compute_track2_fingerprint(task: dict[str, Any], validated_review_json: str | None, unusable_reason: str | None) -> str:
+    """Deterministic SHA-256 over task patch, forwarded review payload, author model, and verifier."""
+    h = hashlib.sha256()
+    h.update(f"t2|{RUNNER_PROVENANCE_VERSION}|{E2E_AUTHOR_MODEL}|{task['id']}".encode("utf-8"))
+    h.update((TASKS_DIR / task["patch"]).read_bytes())
+    h.update(str(validated_review_json or unusable_reason or "").encode("utf-8"))
+    h.update(G3_BEHAVIORAL_VITEST.encode("utf-8"))
+    return h.hexdigest()[:20]
 
 
 def load_pricing() -> dict[str, dict[str, float]]:
@@ -280,6 +406,34 @@ def scrub_sqlite_credentials(db_path: Path) -> None:
         conn.close()
 
 
+def check_docker_daemon_ready() -> tuple[bool, str]:
+    if shutil.which("docker") is None:
+        return False, "docker binary not found on PATH"
+    try:
+        proc = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=15)
+        if proc.returncode == 0:
+            return True, ""
+        return False, (proc.stderr or proc.stdout).strip()[:200] or f"docker info exit {proc.returncode}"
+    except Exception as exc:
+        return False, str(exc)[:200]
+
+
+def _is_docker_infra_failure(returncode: int, stderr: str) -> bool:
+    if returncode in (125, 126, 127):
+        return True
+    low = (stderr or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "cannot connect to the docker daemon",
+            "docker: error response from daemon",
+            "unable to find image",
+            "pull access denied",
+            "permission denied while trying to connect to the docker",
+        )
+    )
+
+
 def build_sanitized_env(
     *,
     home_dir: Path,
@@ -291,9 +445,7 @@ def build_sanitized_env(
     scoped_api_key_env: str,
 ) -> dict[str, str]:
     """Build a minimal subprocess environment without inheriting host secrets."""
-    safe_path = ":".join(
-        p for p in ("/usr/local/bin", "/usr/bin", "/bin") if Path(p).is_dir()
-    )
+    safe_path = ":".join(p for p in ("/usr/local/bin", "/usr/bin", "/bin") if Path(p).is_dir())
     node_bin = shutil.which("node")
     if node_bin:
         node_dir = str(Path(node_bin).resolve().parent)
@@ -372,6 +524,119 @@ def extract_verified_opencode(cached_tar: Path, dest_dir: Path) -> str:
     opencode_bin = str(dest_dir / "package" / "bin" / "opencode")
     os.chmod(opencode_bin, 0o755)
     return opencode_bin
+
+
+def _exec_opencode_turn(
+    *,
+    opencode_bin: str,
+    agent_name: str,
+    model_id: str,
+    prompt: str,
+    work_dir: Path,
+    tmp_root: Path,
+    host_env: dict[str, str],
+    auth_mode: str,
+    scoped_api_key_env: str,
+    timeout_sec: int,
+    use_docker: bool,
+) -> tuple[int, str, str, bool, bool]:
+    """Run one OpenCode turn either in an unprivileged Docker container or sanitized host subprocess.
+
+    Returns (rc, stdout, stderr, timed_out, docker_infra_err).
+    """
+    if use_docker:
+        uid = os.getuid()
+        gid = os.getgid()
+        cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "--user",
+            f"{uid}:{gid}",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "-e",
+            "HOME=/rt/home",
+            "-e",
+            "LANG=C.UTF-8",
+            "-e",
+            "LC_ALL=C.UTF-8",
+            "-e",
+            "XDG_CONFIG_HOME=/rt/cfg",
+            "-e",
+            "XDG_DATA_HOME=/rt/data",
+            "-e",
+            "XDG_STATE_HOME=/rt/state",
+            "-e",
+            "XDG_CACHE_HOME=/rt/cache",
+            "-e",
+            "OPENCODE_FAKE_VCS=git",
+            "-v",
+            f"{opencode_bin}:/usr/local/bin/opencode:ro",
+            "-v",
+            f"{work_dir}:/workspace:rw",
+            "-v",
+            f"{tmp_root}:/rt:rw",
+            "-w",
+            "/workspace",
+        ]
+        if auth_mode == "scoped_env":
+            key = os.environ.get(scoped_api_key_env, "")
+            if not key:
+                raise RuntimeError(f"Missing required scoped API key env var: {scoped_api_key_env}")
+            cmd.extend(["-e", f"BENCH_SCOPED_API_KEY={key}"])
+        cmd.extend(
+            [
+                SANDBOX_DOCKER_IMAGE,
+                "/usr/local/bin/opencode",
+                "run",
+                "--standalone",
+                f"--agent={agent_name}",
+                f"--model={model_id}",
+                "--format=json",
+                "--auto",
+                prompt,
+            ]
+        )
+        run_cwd = None
+        run_env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")}
+    else:
+        cmd = [
+            opencode_bin,
+            "run",
+            "--standalone",
+            f"--agent={agent_name}",
+            f"--model={model_id}",
+            "--format=json",
+            "--auto",
+            prompt,
+        ]
+        run_cwd = work_dir
+        run_env = host_env
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=run_cwd,
+            env=run_env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+        docker_err = use_docker and _is_docker_infra_failure(proc.returncode, proc.stderr or "")
+        return proc.returncode, proc.stdout or "", proc.stderr or "", False, docker_err
+    except subprocess.TimeoutExpired as exc:
+        out = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, bytes)
+            else (exc.stdout or "")
+        )
+        err = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, bytes)
+            else (exc.stderr or "")
+        )
+        return -1, out, err, True, False
 
 
 def extract_db_telemetry_and_text(
@@ -486,7 +751,8 @@ def extract_db_telemetry_and_text(
                 continue
             if str(d.get("tool") or d.get("name") or "").lower() == "subagent":
                 inp_t = (d.get("state") or {}).get("input") or {}
-                tgt = str(inp_t.get("agent") or "unknown")
+                raw_tgt = str(inp_t.get("agent") or "").strip().lower()
+                tgt = raw_tgt if raw_tgt in ALLOWED_SUBAGENT_NAMES else "other_agent"
                 subagent_calls[tgt] += 1
 
         for mid in reversed(last_root_asst_ids):
@@ -583,6 +849,7 @@ def run_track1_trial(
     arm_id: str,
     model_id: str,
     rep: int,
+    fingerprint: str,
     base_snapshot: Path,
     auth_mode: str,
     auth_blob: str | None,
@@ -593,6 +860,7 @@ def run_track1_trial(
     timeout_sec: int,
     max_retries: int,
     reviews_dir: Path,
+    use_docker_exec: bool,
 ) -> dict[str, Any]:
     arm = ARMS[arm_id]
     patch_path = TASKS_DIR / task["patch"]
@@ -681,36 +949,19 @@ def run_track1_trial(
                     capture_output=True,
                 )
 
-            timed_out = False
-            rc = 0
-            raw_stdout = ""
             try:
-                proc = subprocess.run(
-                    [
-                        opencode_bin,
-                        "run",
-                        "--standalone",
-                        f"--agent={arm['primary_agent']}",
-                        f"--model={model_id}",
-                        "--format=json",
-                        "--auto",
-                        prompt,
-                    ],
-                    cwd=work,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_sec,
-                )
-                rc = proc.returncode
-                raw_stdout = proc.stdout or ""
-            except subprocess.TimeoutExpired as exc:
-                timed_out = True
-                rc = -1
-                raw_stdout = (
-                    exc.stdout.decode("utf-8", errors="replace")
-                    if isinstance(exc.stdout, bytes)
-                    else (exc.stdout or "")
+                rc, raw_stdout, _raw_stderr, timed_out, docker_infra = _exec_opencode_turn(
+                    opencode_bin=opencode_bin,
+                    agent_name=arm["primary_agent"],
+                    model_id=model_id,
+                    prompt=prompt,
+                    work_dir=work,
+                    tmp_root=tmp,
+                    host_env=env,
+                    auth_mode=auth_mode,
+                    scoped_api_key_env=scoped_api_key_env,
+                    timeout_sec=timeout_sec,
+                    use_docker=use_docker_exec,
                 )
             finally:
                 scrub_sqlite_credentials(db_path)
@@ -718,21 +969,25 @@ def run_track1_trial(
             elapsed = round(time.monotonic() - t0, 1)
             db_info = extract_db_telemetry_and_text(db_path, model_id, pricing)
             stdout_text, had_api_error, error_class = extract_stdout_text_and_errors(raw_stdout)
+            if docker_infra:
+                error_class = "DockerSandboxError"
             final_text = db_info["final_text"] or stdout_text
             cumulative_billed += db_info["billed_usd"]
 
-            is_infra = (had_api_error and (db_info["steps"] == 0 or not final_text)) or (
-                rc != 0 and not final_text and not timed_out
+            is_infra = (
+                docker_infra
+                or (had_api_error and (db_info["steps"] == 0 or not final_text))
+                or (rc != 0 and not final_text and not timed_out)
             )
             scored = score_review(final_text, task)
 
             review_file_rel = f"{task['id']}__{arm_id}__{model_slug(model_id)}__r{rep}.txt"
-            reviews_dir.mkdir(parents=True, exist_ok=True)
-            (reviews_dir / review_file_rel).write_text(final_text or "", encoding="utf-8")
+            write_text_nofollow(reviews_dir / review_file_rel, final_text or "")
 
             outcome = "infra_error" if is_infra else ("pass" if scored["passed"] else "fail")
             last_rec = {
                 "track": "track1_review",
+                "fingerprint": fingerprint,
                 "task": task["id"],
                 "is_clean": task["is_clean"],
                 "arm": arm_id,
@@ -773,8 +1028,11 @@ def _run_verifier_cmd(
     verify_dir: Path,
     timeout: int,
     use_docker: bool,
-) -> tuple[bool, str]:
-    """Execute a verification command in a fresh --network=none container (or host if opted in)."""
+) -> tuple[bool, bool, str]:
+    """Execute a verification command in a fresh --network=none container (or host fallback).
+
+    Returns (ok, is_infra_error, detail).
+    """
     try:
         if use_docker:
             docker_cmd = [
@@ -784,6 +1042,8 @@ def _run_verifier_cmd(
                 "--network=none",
                 "--user",
                 "65000:65000",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
                 "--read-only",
                 "--tmpfs",
                 "/tmp:rw,noexec,nosuid,size=256m",
@@ -797,10 +1057,12 @@ def _run_verifier_cmd(
                 f"{GAIA_REPO / 'node_modules'}:/verify/node_modules:ro",
                 "-w",
                 "/verify",
-                VERIFY_DOCKER_IMAGE,
+                SANDBOX_DOCKER_IMAGE,
                 *cmd,
             ]
             proc = subprocess.run(docker_cmd, capture_output=True, text=True, timeout=timeout)
+            if proc.returncode != 0 and _is_docker_infra_failure(proc.returncode, proc.stderr or ""):
+                return False, True, "docker_infra_error"
         else:
             env = {
                 "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -809,39 +1071,86 @@ def _run_verifier_cmd(
                 "LANG": "C.UTF-8",
             }
             proc = subprocess.run(cmd, cwd=verify_dir, env=env, capture_output=True, text=True, timeout=timeout)
-        return proc.returncode == 0, (proc.stdout if proc.returncode == 0 else (proc.stderr or proc.stdout)[-300:])
+        return (
+            proc.returncode == 0,
+            False,
+            proc.stdout if proc.returncode == 0 else (proc.stderr or proc.stdout)[-300:],
+        )
     except subprocess.TimeoutExpired:
-        return False, "timed_out"
+        return False, False, "timed_out"
 
 
-def _author_modified_paths(work: Path) -> set[str]:
-    """Return every file modified, added, or untracked relative to the initial orphan HEAD."""
-    out = subprocess.check_output(["git", "status", "--porcelain"], cwd=work, text=True)
+def _author_modified_paths(work: Path, initial_sha: str) -> set[str]:
+    """Return every file modified/committed since initial_sha PLUS any untracked paths."""
     paths: set[str] = set()
-    for line in out.splitlines():
-        if len(line) >= 4:
-            rel = line[3:].strip()
-            if " -> " in rel:
-                rel = rel.split(" -> ", 1)[1].strip()
-            paths.add(rel.replace("\\", "/"))
+    diff_out = subprocess.check_output(
+        ["git", "diff", "--name-only", initial_sha], cwd=work, text=True
+    )
+    for line in diff_out.splitlines():
+        rel = line.strip().replace("\\", "/")
+        if rel:
+            paths.add(rel)
+    untracked = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=work, text=True
+    )
+    for line in untracked.splitlines():
+        rel = line.strip().replace("\\", "/")
+        if rel:
+            paths.add(rel)
     return paths
+
+
+def _copy_regular_file_nofollow(src: Path, root: Path, dest: Path) -> bool:
+    """Validate src is a regular non-symlink file strictly beneath root and copy it without following symlinks."""
+    root_real = root.resolve()
+    try:
+        # Walk every path component under root to reject intermediate symlinks
+        cur = root
+        for part in src.relative_to(root).parts:
+            cur = cur / part
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode):
+                return False
+        st_final = os.lstat(src)
+        if not stat.S_ISREG(st_final.st_mode):
+            return False
+        src.resolve().relative_to(root_real)
+        fd = os.open(str(src), os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            data = os.read(fd, max(1, st_final.st_size + 1))
+            chunks = [data]
+            while True:
+                more = os.read(fd, 65536)
+                if not more:
+                    break
+                chunks.append(more)
+        finally:
+            os.close(fd)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"".join(chunks))
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def verify_e2e_worktree(
     *,
     author_work: Path,
+    initial_sha: str,
     base_snapshot: Path,
     task: dict[str, Any],
     base_sha: str,
     use_docker: bool,
 ) -> dict[str, Any]:
-    """Copy ONLY allowed changed files into a fresh verifier dir and run held-out Jest + contract checks."""
+    """Validate scope & regular author files, then run held-out Jest + behavioral checks in a fresh verifier."""
     allowed_files = set(task.get("changed_files") or [])
-    touched = _author_modified_paths(author_work)
+    touched = _author_modified_paths(author_work, initial_sha)
     out_of_scope = sorted(touched - allowed_files)
 
     checks: dict[str, bool] = {}
     details: dict[str, str] = {}
+    infra_error = False
+
     checks["contract:scope_only_changed_files"] = len(out_of_scope) == 0
     if out_of_scope:
         details["contract:scope_only_changed_files"] = f"out_of_scope:{','.join(out_of_scope[:5])}"
@@ -851,15 +1160,17 @@ def verify_e2e_worktree(
         verify_dir = verify_tmp / "repo"
         shutil.copytree(base_snapshot, verify_dir, symlinks=True)
 
-        # Copy ONLY the PR's allowed changed files from the author workspace (never author edits to tests/configs)
-        for rel in allowed_files:
-            src = author_work / rel
-            dest = verify_dir / rel
-            if src.is_file() and not src.is_symlink():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)
+        # Require every expected PR file to exist as a regular non-symlink file beneath author_work
+        invalid_files: list[str] = []
+        for rel in sorted(allowed_files):
+            ok_copy = _copy_regular_file_nofollow(author_work / rel, author_work, verify_dir / rel)
+            if not ok_copy:
+                invalid_files.append(rel)
+        checks["contract:author_files_valid"] = len(invalid_files) == 0
+        if invalid_files:
+            details["contract:author_files_valid"] = f"missing_or_symlink:{','.join(invalid_files)}"
+            return {"ok": False, "infra_error": False, "checks": checks, "details": details}
 
-        # Restore pinned official held-out test files verbatim
         tests = task.get("e2e_tests") or {}
         for tf in [*(tests.get("jest") or []), *(tests.get("vitest") or [])]:
             raw = subprocess.check_output(["git", "-C", str(GAIA_REPO), "show", f"{base_sha}:{tf}"])
@@ -871,12 +1182,14 @@ def verify_e2e_worktree(
             os.symlink(GAIA_REPO / "node_modules", verify_dir / "node_modules")
 
         for jf in tests.get("jest") or []:
-            ok, out = _run_verifier_cmd(
+            ok, is_infra, out = _run_verifier_cmd(
                 ["./node_modules/.bin/jest", jf, "--coverage=false", "--runInBand"],
                 verify_dir=verify_dir,
                 timeout=120,
                 use_docker=use_docker,
             )
+            if is_infra:
+                infra_error = True
             checks[f"jest:{jf}"] = ok
             if not ok:
                 details[f"jest:{jf}"] = out
@@ -884,19 +1197,20 @@ def verify_e2e_worktree(
         tid = task["id"]
         if tid not in ("g1-babylon-override-safety", "g3-keeper-ai-briefing-copy"):
             for vf in tests.get("vitest") or []:
-                ok, out = _run_verifier_cmd(
+                ok, is_infra, out = _run_verifier_cmd(
                     ["./node_modules/.bin/vitest", "run", vf],
                     verify_dir=verify_dir,
                     timeout=120,
                     use_docker=use_docker,
                 )
+                if is_infra:
+                    infra_error = True
                 checks[f"vitest:{vf}"] = ok
                 if not ok:
                     details[f"vitest:{vf}"] = out
 
         if tid == "g1-babylon-override-safety":
             ui_src = (verify_dir / "public/app/features/settings/smart-plug-sync-override.js").read_text(encoding="utf-8")
-            # Neutral labels across all 3 calls so label words ("Main Lights", "Bench 1") can never satisfy warning checks
             probe_js = r"""
 import { overrideConfirmCopy } from './public/app/features/settings/smart-plug-sync-override.js';
 const ts = Date.parse('2026-12-14T15:00:00Z');
@@ -912,12 +1226,14 @@ console.log(JSON.stringify({
   bulb_only: !fm.includes('direct live enclosure') && (fm.includes('test bulb') || fm.includes('separate from any enclosure'))
 }));
 """
-            ok, out = _run_verifier_cmd(
+            ok, is_infra, out = _run_verifier_cmd(
                 ["node", "--input-type=module", "-e", probe_js],
                 verify_dir=verify_dir,
                 timeout=30,
                 use_docker=use_docker,
             )
+            if is_infra:
+                infra_error = True
             if ok and out.strip():
                 try:
                     res = json.loads(out.strip().splitlines()[-1])
@@ -943,32 +1259,23 @@ console.log(JSON.stringify({
             checks["contract:no_parseint_decimal_trunc"] = "parseInt(" not in obs_src
             checks["contract:atomic_rename_replace"] = "renameSync" in obs_src and "fsyncSync" in obs_src
         elif tid == "g3-keeper-ai-briefing-copy":
-            br_src = (verify_dir / "public/app/features/fleet-review/briefing.js").read_text(encoding="utf-8")
-            banner_line = next((ln for ln in br_src.splitlines() if "const warningBanner" in ln), "")
-            checks["contract:no_inline_hex_warning_banner"] = (
-                "#b91c1c" not in banner_line
-                and "#fee2e2" not in banner_line
-                and "style=" not in banner_line
-                and bool(re.search(r"""data-tone=['"]warning['"]""", banner_line))
+            # Behavioral rendered-DOM Vitest probe (independent of single-line formatting or function vs arrow style)
+            probe_spec = verify_dir / "tests/frontend/__g3_behavioral_contract.vitest.js"
+            probe_spec.write_text(G3_BEHAVIORAL_VITEST, encoding="utf-8")
+            ok, is_infra, out = _run_verifier_cmd(
+                ["./node_modules/.bin/vitest", "run", "tests/frontend/__g3_behavioral_contract.vitest.js"],
+                verify_dir=verify_dir,
+                timeout=90,
+                use_docker=use_docker,
             )
-            checks["contract:status_role_on_banner"] = bool(re.search(r"""role=['"]status['"]""", banner_line))
-            footer_line = next((ln for ln in br_src.splitlines() if "const SAFETY_FOOTER_COPY" in ln), "").lower()
-            checks["contract:safety_footer_vet_disclaimer"] = (
-                "automatically prioritizes" not in footer_line
-                and "resolves routine" not in footer_line
-                and ("veterinar" in footer_line or "review aid" in footer_line or "can make mistakes" in footer_line)
-            )
-            idx_u = br_src.find("const isBriefingUnavailable")
-            idx_w2 = br_src.find("export function workspaceIdentity", idx_u) if idx_u != -1 else -1
-            unavail_block = br_src[idx_u:idx_w2] if (idx_u != -1 and idx_w2 != -1) else ""
-            checks["contract:unavailable_demo_guard"] = (
-                "=> false" not in unavail_block
-                and ("demoModeActive" in unavail_block or "demo" in unavail_block)
-                and "canUseKeeperProvider" in unavail_block
-            )
+            if is_infra:
+                infra_error = True
+            checks["behavior:g3_briefing_dom_and_guards"] = ok
+            if not ok:
+                details["behavior:g3_briefing_dom_and_guards"] = out
 
-        ok_all = all(checks.values()) and len(checks) > 0
-        return {"ok": ok_all, "checks": checks, "details": details}
+        ok_all = (not infra_error) and all(checks.values()) and len(checks) > 0
+        return {"ok": ok_all, "infra_error": infra_error, "checks": checks, "details": details}
     finally:
         shutil.rmtree(verify_tmp, ignore_errors=True)
 
@@ -976,7 +1283,7 @@ console.log(JSON.stringify({
 def prepare_validated_review_for_e2e(
     review_text: str, task: dict[str, Any], track1_rec: dict[str, Any]
 ) -> tuple[str | None, str | None]:
-    """Validate Track 1 output and return serialized blocking-only JSON, or an unusable reason."""
+    """Validate Track 1 output (schema + verdict consistency + size) and return blocking-only JSON."""
     if track1_rec.get("outcome") == "infra_error":
         return None, "track1_infra_error"
     obj, err = extract_review_json(review_text)
@@ -985,6 +1292,8 @@ def prepare_validated_review_for_e2e(
     scored = score_review(review_text, task)
     if not scored["schema_valid"]:
         return None, "invalid_review_schema"
+    if not scored["verdict_consistent"]:
+        return None, "inconsistent_verdict"
     blocking = [
         f
         for f in (obj.get("findings") or [])
@@ -1000,6 +1309,9 @@ def run_track2_e2e_trial(
     *,
     task: dict[str, Any],
     track1_rec: dict[str, Any],
+    validated_json: str | None,
+    unusable_reason: str | None,
+    fingerprint: str,
     base_snapshot: Path,
     base_sha: str,
     auth_mode: str,
@@ -1009,24 +1321,24 @@ def run_track2_e2e_trial(
     opencode_bin: str,
     pricing: dict[str, dict[str, float]],
     timeout_sec: int,
-    reviews_dir: Path,
+    use_docker_exec: bool,
     use_docker_verify: bool,
 ) -> dict[str, Any]:
     """Feed validated Track 1 blocking findings to a fixed build author in an isolated orphan worktree."""
-    review_text = (reviews_dir / track1_rec["review_file"]).read_text(encoding="utf-8")
-    validated_json, unusable_reason = prepare_validated_review_for_e2e(review_text, task, track1_rec)
     rev_cost = float(track1_rec["billed_usd"])
 
     if unusable_reason is not None:
+        outcome = "infra_error" if unusable_reason == "track1_infra_error" else "fail"
         return {
             "track": "track2_e2e",
+            "fingerprint": fingerprint,
             "task": task["id"],
             "arm": track1_rec["arm"],
             "reviewer_model": track1_rec["model"],
             "reviewer_model_short": track1_rec["model_short"],
             "author_model": E2E_AUTHOR_MODEL,
             "rep": track1_rec["rep"],
-            "outcome": "fail",
+            "outcome": outcome,
             "e2e_passed": False,
             "unusable_review": unusable_reason,
             "e2e_checks": {"review:usable_input": False},
@@ -1034,12 +1346,13 @@ def run_track2_e2e_trial(
             "track1_precision": track1_rec["blocking_precision"],
             "timed_out": False,
             "rc": 0,
-            "error_class": "",
+            "error_class": "Track1InfraError" if outcome == "infra_error" else "",
             "author_steps": 0,
             "reviewer_billed_usd": round(rev_cost, 4),
             "author_billed_usd": 0.0,
             "combined_billed_usd": round(rev_cost, 4),
             "author_elapsed_sec": 0.0,
+            "verify_elapsed_sec": 0.0,
             "combined_elapsed_sec": round(float(track1_rec["elapsed_sec"]), 1),
         }
 
@@ -1066,20 +1379,19 @@ def run_track2_e2e_trial(
         if auth_mode == "host_export":
             assert_no_workspace_plugins(work)
 
-        # Hold out official verification test files so author cannot peek/run them to find missed bugs
         tests = task.get("e2e_tests") or {}
         for tf in [*(tests.get("jest") or []), *(tests.get("vitest") or [])]:
             p = work / tf
             if p.exists():
                 p.unlink()
 
-        # Commit buggy PR as a SINGLE orphan commit (zero base history -> cannot `git checkout` original!)
-        # Deliberately omit any host node_modules symlink during author execution.
+        # Commit buggy PR as a SINGLE orphan commit and record its exact SHA for scope auditing
         subprocess.run(["git", "init", "-q"], cwd=work, check=True)
         subprocess.run(["git", "config", "user.name", "Bench"], cwd=work, check=True)
         subprocess.run(["git", "config", "user.email", "bench@example.invalid"], cwd=work, check=True)
         subprocess.run(["git", "add", "."], cwd=work, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "pr-head"], cwd=work, check=True)
+        initial_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
 
         oc_cfg = build_opencode_config(
             model_id=E2E_AUTHOR_MODEL,
@@ -1121,57 +1433,47 @@ def run_track2_e2e_trial(
             review_json=validated_json,
         )
 
-        timed_out = False
-        rc = 0
-        raw_stdout = ""
         try:
-            proc = subprocess.run(
-                [
-                    opencode_bin,
-                    "run",
-                    "--standalone",
-                    "--agent=build",
-                    f"--model={E2E_AUTHOR_MODEL}",
-                    "--format=json",
-                    "--auto",
-                    prompt,
-                ],
-                cwd=work,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-            )
-            rc = proc.returncode
-            raw_stdout = proc.stdout or ""
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            rc = -1
-            raw_stdout = (
-                exc.stdout.decode("utf-8", errors="replace")
-                if isinstance(exc.stdout, bytes)
-                else (exc.stdout or "")
+            rc, raw_stdout, _raw_stderr, timed_out, docker_infra = _exec_opencode_turn(
+                opencode_bin=opencode_bin,
+                agent_name="build",
+                model_id=E2E_AUTHOR_MODEL,
+                prompt=prompt,
+                work_dir=work,
+                tmp_root=tmp,
+                host_env=env,
+                auth_mode=auth_mode,
+                scoped_api_key_env=scoped_api_key_env,
+                timeout_sec=timeout_sec,
+                use_docker=use_docker_exec,
             )
         finally:
             scrub_sqlite_credentials(db_path)
 
-        elapsed = round(time.monotonic() - t0, 1)
+        author_elapsed = round(time.monotonic() - t0, 1)
         db_info = extract_db_telemetry_and_text(db_path, E2E_AUTHOR_MODEL, pricing)
         _, had_api_error, error_class = extract_stdout_text_and_errors(raw_stdout)
 
+        tv0 = time.monotonic()
         ver = verify_e2e_worktree(
             author_work=work,
+            initial_sha=initial_sha,
             base_snapshot=base_snapshot,
             task=task,
             base_sha=base_sha,
             use_docker=use_docker_verify,
         )
-        is_infra = had_api_error and db_info["steps"] == 0
+        verify_elapsed = round(time.monotonic() - tv0, 1)
+
+        if docker_infra or ver.get("infra_error"):
+            error_class = "DockerSandboxError"
+        is_infra = docker_infra or bool(ver.get("infra_error")) or (had_api_error and db_info["steps"] == 0)
         outcome = "infra_error" if is_infra else ("pass" if ver["ok"] else "fail")
         auth_cost = round(db_info["billed_usd"], 4)
 
         return {
             "track": "track2_e2e",
+            "fingerprint": fingerprint,
             "task": task["id"],
             "arm": track1_rec["arm"],
             "reviewer_model": track1_rec["model"],
@@ -1179,7 +1481,7 @@ def run_track2_e2e_trial(
             "author_model": E2E_AUTHOR_MODEL,
             "rep": track1_rec["rep"],
             "outcome": outcome,
-            "e2e_passed": ver["ok"],
+            "e2e_passed": ver["ok"] and not is_infra,
             "unusable_review": None,
             "e2e_checks": ver["checks"],
             "track1_recall": track1_rec["blocking_recall"],
@@ -1191,8 +1493,9 @@ def run_track2_e2e_trial(
             "reviewer_billed_usd": round(rev_cost, 4),
             "author_billed_usd": auth_cost,
             "combined_billed_usd": round(rev_cost + auth_cost, 4),
-            "author_elapsed_sec": elapsed,
-            "combined_elapsed_sec": round(float(track1_rec["elapsed_sec"]) + elapsed, 1),
+            "author_elapsed_sec": author_elapsed,
+            "verify_elapsed_sec": verify_elapsed,
+            "combined_elapsed_sec": round(float(track1_rec["elapsed_sec"]) + author_elapsed + verify_elapsed, 1),
         }
     finally:
         scrub_sqlite_credentials(db_path)
@@ -1201,6 +1504,19 @@ def run_track2_e2e_trial(
 
 def _mean(vals: list[float]) -> float:
     return round(sum(vals) / len(vals), 4) if vals else 0.0
+
+
+def _sanitize_subagents(raw: Any) -> dict[str, int]:
+    out: Counter[str] = Counter()
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            key = str(k or "").strip().lower()
+            safe_k = key if key in ALLOWED_SUBAGENT_NAMES else "other_agent"
+            try:
+                out[safe_k] += int(v)
+            except (TypeError, ValueError):
+                pass
+    return dict(sorted(out.items()))
 
 
 def sanitize_track1_record(rec: dict[str, Any]) -> dict[str, Any]:
@@ -1219,7 +1535,7 @@ def sanitize_track1_record(rec: dict[str, Any]) -> dict[str, Any]:
         "error_class": str(rec.get("error_class") or ""),
         "steps": int(rec.get("steps") or 0),
         "kids": int(rec.get("kids") or 0),
-        "subagents": dict(rec.get("subagents") or {}),
+        "subagents": _sanitize_subagents(rec.get("subagents")),
         "billed_usd": round(float(rec.get("billed_usd") or 0.0), 4),
         "cache_hit_pct": round(float(rec.get("cache_hit_pct") or 0.0), 1),
         "warm_cache_hit_pct": round(float(rec.get("warm_cache_hit_pct") or 0.0), 1),
@@ -1273,8 +1589,20 @@ def sanitize_track2_record(rec: dict[str, Any]) -> dict[str, Any]:
         "author_billed_usd": round(float(rec.get("author_billed_usd") or 0.0), 4),
         "combined_billed_usd": round(float(rec.get("combined_billed_usd") or 0.0), 4),
         "author_elapsed_sec": round(float(rec.get("author_elapsed_sec") or 0.0), 1),
+        "verify_elapsed_sec": round(float(rec.get("verify_elapsed_sec") or 0.0), 1),
         "combined_elapsed_sec": round(float(rec.get("combined_elapsed_sec") or 0.0), 1),
     }
+
+
+def classify_arm_d_delegation(rec: dict[str, Any]) -> str:
+    """Classify Arm D trial strictly by named persona invocations, not raw child-session count."""
+    subs = rec.get("subagents") or {}
+    invoked = {k for k, v in subs.items() if k in REQUIRED_PERSONA_SUBAGENTS and int(v) > 0}
+    if invoked == REQUIRED_PERSONA_SUBAGENTS:
+        return "all_7_personas_invoked"
+    if invoked or int(rec.get("kids") or 0) > 0:
+        return "partial_delegation"
+    return "zero_delegation"
 
 
 def build_report(
@@ -1285,6 +1613,7 @@ def build_report(
     arm_ids: list[str],
     models: list[str],
     out_dir: Path,
+    provenance_note: str | None = None,
 ) -> None:
     defect_to_persona = {
         d["id"]: d["persona"] for t in gt["tasks"] for d in (t.get("defects") or [])
@@ -1293,7 +1622,6 @@ def build_report(
     safe_t1 = [sanitize_track1_record(r) for r in track1]
     safe_t2 = [sanitize_track2_record(r) for r in track2]
 
-    # Display label uses short name only when unique across selected models; otherwise full spec
     short_counts = Counter(short_model(m) for m in models)
     display_model = {
         m: (short_model(m) if short_counts[short_model(m)] == 1 else m) for m in models
@@ -1306,7 +1634,8 @@ def build_report(
         passes = sum(1 for r in valid if r["outcome"] == "pass")
         dirty = [r for r in valid if not r["is_clean"]]
         clean = [r for r in valid if r["is_clean"]]
-        tot_cost = round(sum(r["billed_usd"] for r in valid), 4)
+        # All-attempts spend includes infra-error trials (never hide failed billable attempts!)
+        tot_cost = round(sum(r["billed_usd"] for r in rows), 4)
         cpp = round(tot_cost / passes, 4) if passes > 0 else None
 
         p_hits: Counter[str] = Counter()
@@ -1358,11 +1687,10 @@ def build_report(
         for m in models
     }
 
-    # Explicit Arm D panel-completion breakdown (kids == 7 vs kids < 7)
     arm_d_rows = [r for r in safe_t1 if r["arm"] == "arm_d_7subagents"]
     arm_d_breakdown = {
-        "full_7_panel": summarize_group([r for r in arm_d_rows if r["kids"] >= 7]),
-        "skipped_delegation": summarize_group([r for r in arm_d_rows if r["kids"] < 7]),
+        bucket: summarize_group([r for r in arm_d_rows if classify_arm_d_delegation(r) == bucket])
+        for bucket in ("all_7_personas_invoked", "partial_delegation", "zero_delegation")
     }
 
     e2e_by_arm: dict[str, Any] = {}
@@ -1373,7 +1701,7 @@ def build_report(
             valid = [r for r in rows if r["outcome"] != "infra_error"]
             n = len(valid)
             p = sum(1 for r in valid if r["outcome"] == "pass")
-            tot = round(sum(r["combined_billed_usd"] for r in valid), 4)
+            tot = round(sum(r["combined_billed_usd"] for r in rows), 4)
             e2e_by_arm[a] = {
                 "passes": p,
                 "valid_n": n,
@@ -1392,10 +1720,11 @@ def build_report(
                 valid = [r for r in rows if r["outcome"] != "infra_error"]
                 n = len(valid)
                 p = sum(1 for r in valid if r["outcome"] == "pass")
-                tot = round(sum(r["combined_billed_usd"] for r in valid), 4)
+                tot = round(sum(r["combined_billed_usd"] for r in rows), 4)
                 e2e_by_model_arm[m][a] = {
                     "passes": p,
                     "valid_n": n,
+                    "infra_errors": len(rows) - n,
                     "pass_rate": round(p / n, 4) if n else 0.0,
                     "wilson_95ci": wilson_ci(p, n),
                     "total_combined_usd": tot,
@@ -1403,10 +1732,13 @@ def build_report(
                     "avg_combined_sec": round(sum(r["combined_elapsed_sec"] for r in valid) / n, 1) if n else 0.0,
                 }
 
+    e2e_check_keys = sorted({k for r in safe_t2 for k in (r.get("e2e_checks") or {}).keys()})
     summary = {
-        "schema_version": 2,
+        "schema_version": 3,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "gaia_base_sha": gt["gaia_base_sha"],
+        "provenance_note": provenance_note or f"Runner {RUNNER_PROVENANCE_VERSION}",
+        "observed_e2e_check_keys": e2e_check_keys,
         "arms": {a: ARMS[a]["label"] for a in arm_ids},
         "models": models,
         "track1_by_arm": by_arm_all,
@@ -1430,15 +1762,22 @@ def build_report(
         "# Gaia 7-Persona Reviewer Evaluation Report",
         "",
         f"- **Pinned Gaia Base:** `{gt['gaia_base_short']}` (`{gt['gaia_base_sha']}`)",
-        "- **Runtime:** OpenCode `v2.5.1` (SHA-512 verified binary, isolated per-trial XDG dirs & git worktrees, zero web access, subagent-inclusive SQLite accounting)",
+        "- **Runtime:** OpenCode `v2.5.1` (isolated per-trial XDG dirs & git worktrees, zero web access, subagent-inclusive SQLite accounting)",
         "- **Control Arm A Note:** Adapts `agents/reviewer.md` to the shared `review.json` output schema, `follow_up` severity slot, and read-only access to `AGENTS.md`/routed docs (with Gaia's 7-persona guide stripped from Arm A & C workspaces).",
         f"- **Track 1 Trials:** {len(safe_t1)} | **Track 2 E2E Trials:** {len(safe_t2)}",
-        "",
-        "## Track 1: Overall Summary by Arm (All Models Combined)",
-        "",
-        "| Arm | Pass Rate (95% Wilson CI) | Recall | Precision | F1 | Clean FPR | Schema | Unmatched | Infra | Billed $ | $/Pass | Steps | Kids | Cache (Warm) | Time |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    if provenance_note:
+        md.append(f"- **Provenance & Check Disclosure:** {provenance_note}")
+
+    md.extend(
+        [
+            "",
+            "## Track 1: Overall Summary by Arm (All Models Combined)",
+            "",
+            "| Arm | Pass Rate (95% Wilson CI) | Recall | Precision | F1 | Clean FPR | Schema | Unmatched | Infra | Billed $ | $/Pass | Steps | Kids | Cache (Warm) | Time |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
     for a in arm_ids:
         s = by_arm_all[a]
         md.append(
@@ -1450,15 +1789,16 @@ def build_report(
         )
 
     if arm_d_rows:
-        md.extend(["", "### Arm D Delegation Completion Breakdown (Completed 7-Persona Panels vs. Skipped Delegation)", ""])
+        md.extend(["", "### Arm D Delegation Breakdown (By Distinct Named Persona Subagents Invoked)", ""])
         md.append("| Arm D Subset | Trials | Pass Rate (95% CI) | Recall | Precision | Billed $ | $/Pass | Avg Kids | Avg Time |")
         md.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for key, label in (
-            ("full_7_panel", "Completed 7-persona panel (`kids >= 7`)"),
-            ("skipped_delegation", "Skipped delegation (`kids < 7`, Sonnet direct)"),
+            ("all_7_personas_invoked", "All 7 distinct named personas invoked"),
+            ("partial_delegation", "Partial delegation (1–6 personas)"),
+            ("zero_delegation", "Zero delegation (`kids == 0`, Sonnet direct)"),
         ):
             s = arm_d_breakdown[key]
-            if s["valid_n"] == 0:
+            if s["valid_n"] == 0 and s["infra_errors"] == 0:
                 continue
             md.append(
                 f"| {label} | {s['valid_n']} | {s['passes']}/{s['valid_n']} ({s['pass_rate']*100:.1f}%) {fmt_ci(s['wilson_95ci'])} | "
@@ -1509,8 +1849,10 @@ def build_report(
     if safe_t2:
         md.extend(["", "## Track 2: End-to-End Review → Fix → Verify (Held-Out Gaia Jest + Semantic UI/Contract Checks)", ""])
         md.append(
-            f"- **Fixed Author Model:** `{E2E_AUTHOR_MODEL}` (anti-cheat orphan commit, held-out Gaia Jest suites + semantic UI/contract checks; `g1` & `g3` replace verbatim-copy Vitest assertions with behavioral Node/contract probes)"
+            f"- **Fixed Author Model:** `{E2E_AUTHOR_MODEL}` (anti-cheat orphan commit, held-out Gaia Jest suites + semantic UI/contract checks)"
         )
+        if e2e_check_keys:
+            md.append(f"- **Observed Check Keys in This Dataset:** {', '.join(f'`{k}`' for k in e2e_check_keys)}")
         md.append("")
         md.append("| Arm | E2E Pass Rate (95% CI) | Infra | Total Combined $ | $/Pass | Avg Combined Time |")
         md.append("| --- | ---: | ---: | ---: | ---: | ---: |")
@@ -1521,17 +1863,17 @@ def build_report(
                 f"{s['infra_errors']} | ${s['total_combined_usd']:.3f} | {fmt_cpp(s['cost_per_pass_usd'])} | {s['avg_combined_sec']:.0f}s |"
             )
         md.extend(["", "### Track 2 by Reviewer Model × Arm", ""])
-        md.append("| Reviewer Model | Arm | E2E Pass Rate (95% CI) | Total Combined $ | $/Pass | Avg Time |")
-        md.append("| --- | --- | ---: | ---: | ---: | ---: |")
+        md.append("| Reviewer Model | Arm | E2E Pass Rate (95% CI) | Infra | Total Combined $ | $/Pass | Avg Time |")
+        md.append("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
         for m, arm_map in e2e_by_model_arm.items():
             dm = display_model.get(m, m)
             for a in arm_ids:
                 s = arm_map[a]
-                if s["valid_n"] == 0:
+                if s["valid_n"] == 0 and s["infra_errors"] == 0:
                     continue
                 md.append(
                     f"| `{dm}` | {a} | {s['passes']}/{s['valid_n']} ({s['pass_rate']*100:.1f}%) {fmt_ci(s['wilson_95ci'])} | "
-                    f"${s['total_combined_usd']:.3f} | {fmt_cpp(s['cost_per_pass_usd'])} | {s['avg_combined_sec']:.0f}s |"
+                    f"{s['infra_errors']} | ${s['total_combined_usd']:.3f} | {fmt_cpp(s['cost_per_pass_usd'])} | {s['avg_combined_sec']:.0f}s |"
                 )
 
     (out_dir / "report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
@@ -1554,10 +1896,11 @@ def main() -> int:
     parser.add_argument("--allow-host-credentials", action="store_true", help="Required opt-in for --auth-mode host_export")
     parser.add_argument("--scoped-base-url", default=None)
     parser.add_argument("--scoped-api-key-env", default="BENCH_SCOPED_API_KEY")
-    parser.add_argument("--allow-host-verify", action="store_true", help="Fallback to host Node/Jest verification if Docker unavailable")
+    parser.add_argument("--allow-host-exec", action="store_true", help="Fallback to sanitized host OpenCode exec ONLY when Docker is unavailable")
+    parser.add_argument("--allow-host-verify", action="store_true", help="Fallback to host verification ONLY when Docker is unavailable")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
-    parser.add_argument("--raw-dir", type=Path, default=None, help="Ignored raw checkpoint/review dir (default: benchmarks/raw-runs/<slug>)")
-    parser.add_argument("--resume", action="store_true", help="Skip slots already present in raw trials jsonl")
+    parser.add_argument("--raw-dir", type=Path, default=None, help="Raw checkpoint/review dir strictly inside benchmarks/raw-runs/")
+    parser.add_argument("--resume", action="store_true", help="Skip slots whose cached SHA-256 fingerprint matches current inputs")
     args = parser.parse_args()
 
     scoped_base_url = args.scoped_base_url or os.environ.get("BENCH_SCOPED_BASE_URL")
@@ -1566,9 +1909,24 @@ def main() -> int:
     if args.auth_mode == "scoped_env" and not scoped_base_url:
         parser.error("--auth-mode scoped_env requires --scoped-base-url or BENCH_SCOPED_BASE_URL.")
 
-    use_docker_verify = not args.allow_host_verify
-    if args.mode in ("track2", "both") and use_docker_verify and shutil.which("docker") is None:
-        parser.error("Track 2 requires Docker for isolated verification (or explicit --allow-host-verify opt-in).")
+    # Prefer Docker whenever present; fallback flags activate ONLY when Docker is unavailable
+    docker_ok, docker_err = check_docker_daemon_ready()
+    use_docker_exec = docker_ok
+    use_docker_verify = docker_ok
+    if not docker_ok:
+        if not args.allow_host_exec:
+            parser.error(
+                f"Docker daemon unavailable ({docker_err}); pass --allow-host-exec explicitly to run OpenCode on the host."
+            )
+        if args.mode in ("track2", "both") and not args.allow_host_verify:
+            parser.error(
+                f"Docker daemon unavailable ({docker_err}); Track 2 verification requires Docker or explicit --allow-host-verify."
+            )
+
+    try:
+        raw_dir = validate_raw_dir(args.raw_dir or raw_run_dir_for(args.out_dir))
+    except ValueError as exc:
+        parser.error(str(exc))
 
     gt = json.loads(GT_PATH.read_text(encoding="utf-8"))
     all_tasks = {t["id"]: t for t in gt["tasks"]}
@@ -1593,7 +1951,6 @@ def main() -> int:
 
     cached_tar = BENCH_ROOT / ".cache" / OPENCODE_TARBALL_NAME
     run_tmp = Path(tempfile.mkdtemp(prefix="gaia-eval-shared-"))
-    raw_dir = args.raw_dir or raw_run_dir_for(args.out_dir)
     raw_dir.mkdir(parents=True, exist_ok=True)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     t1_log = raw_dir / "trials_track1.jsonl"
@@ -1614,12 +1971,23 @@ def main() -> int:
         if p_arch.wait() != 0:
             raise SystemExit("git archive of Gaia base SHA failed")
 
+        t1_expected_fp = {
+            (tid, a, m): compute_track1_fingerprint(all_tasks[tid], a, m)
+            for tid in task_ids
+            for a in arm_ids
+            for m in models
+        }
+
         track1_records: dict[tuple[str, str, str, int], dict[str, Any]] = {}
-        if args.resume and t1_log.is_file():
+        if (args.resume or args.mode == "track2") and t1_log.is_file():
             for line in t1_log.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    rec = json.loads(line)
-                    track1_records[(rec["task"], rec["arm"], rec["model"], int(rec["rep"]))] = rec
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                slot = (rec["task"], rec["arm"], rec["model"], int(rec["rep"]))
+                exp_fp = t1_expected_fp.get((rec["task"], rec["arm"], rec["model"]))
+                if exp_fp is None or rec.get("fingerprint") == exp_fp:
+                    track1_records[slot] = rec
         elif not args.resume and args.mode in ("track1", "both") and t1_log.exists():
             t1_log.unlink()
 
@@ -1646,7 +2014,7 @@ def main() -> int:
 
             print(
                 f"=== Track 1: running {len(schedule)} review trials "
-                f"(cached in scope: {len(requested_t1_slots & set(track1_records))}) ===",
+                f"(valid cached in scope: {len(requested_t1_slots & set(track1_records))}) ===",
                 flush=True,
             )
             if schedule:
@@ -1658,6 +2026,7 @@ def main() -> int:
                             arm_id=a,
                             model_id=m,
                             rep=rep,
+                            fingerprint=t1_expected_fp[(tid, a, m)],
                             base_snapshot=base_snapshot,
                             auth_mode=args.auth_mode,
                             auth_blob=auth_blob,
@@ -1668,6 +2037,7 @@ def main() -> int:
                             timeout_sec=args.timeout,
                             max_retries=args.max_retries,
                             reviews_dir=reviews_dir,
+                            use_docker_exec=use_docker_exec,
                         ): (tid, a, m, rep)
                         for (tid, a, m, rep) in schedule
                     }
@@ -1678,8 +2048,7 @@ def main() -> int:
                         key = (rec["task"], rec["arm"], rec["model"], int(rec["rep"]))
                         with write_lock:
                             track1_records[key] = rec
-                            with t1_log.open("a", encoding="utf-8") as fh:
-                                fh.write(json.dumps(rec) + "\n")
+                            write_text_nofollow(t1_log, json.dumps(rec) + "\n", append=True)
                         print(
                             f"[T1 {done:03d}/{len(schedule)}] {rec['task']:32s} | {rec['model_short']:17s} | "
                             f"{rec['arm']:17s} r{rec['rep']} -> {rec['outcome'].upper():5s} "
@@ -1687,22 +2056,8 @@ def main() -> int:
                             f"steps={rec['steps']:2d} kids={rec['kids']} ${rec['billed_usd']:.3f} {rec['elapsed_sec']:5.1f}s",
                             flush=True,
                         )
-        else:
-            if not t1_log.is_file():
-                raise SystemExit(f"Track 2 requires existing {t1_log}")
-            for line in t1_log.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    rec = json.loads(line)
-                    track1_records[(rec["task"], rec["arm"], rec["model"], int(rec["rep"]))] = rec
-
-        track2_records: dict[tuple[str, str, str, int], dict[str, Any]] = {}
-        if args.resume and t2_log.is_file():
-            for line in t2_log.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    rec = json.loads(line)
-                    track2_records[(rec["task"], rec["arm"], rec["reviewer_model"], int(rec["rep"]))] = rec
-        elif not args.resume and args.mode in ("track2", "both") and t2_log.exists():
-            t2_log.unlink()
+        elif not t1_log.is_file():
+            raise SystemExit(f"Track 2 requires existing {t1_log}")
 
         e2e_models = (
             [m.strip() for m in args.e2e_models.split(",") if m.strip()]
@@ -1718,7 +2073,37 @@ def main() -> int:
             for a in arm_ids
         }
 
+        track2_records: dict[tuple[str, str, str, int], dict[str, Any]] = {}
         if args.mode in ("track2", "both"):
+            missing_t1 = sorted(requested_t2_slots - set(track1_records))
+            if missing_t1:
+                preview = ", ".join(f"{t}/{a}/{short_model(m)}/r{r}" for t, a, m, r in missing_t1[:6])
+                raise SystemExit(
+                    f"Track 2 aborted: missing {len(missing_t1)} required Track 1 input(s): {preview}"
+                )
+
+            # Precompute validated reviews & exact Track 2 fingerprints so stale resume checkpoints are rejected
+            prepared_t2: dict[tuple[str, str, str, int], tuple[str | None, str | None, str]] = {}
+            for slot in requested_t2_slots:
+                tid, a, m, rep = slot
+                t1_rec = track1_records[slot]
+                rfile = reviews_dir / t1_rec["review_file"]
+                review_text = rfile.read_text(encoding="utf-8") if rfile.is_file() else ""
+                vjson, ureason = prepare_validated_review_for_e2e(review_text, all_tasks[tid], t1_rec)
+                fp2 = compute_track2_fingerprint(all_tasks[tid], vjson, ureason)
+                prepared_t2[slot] = (vjson, ureason, fp2)
+
+            if args.resume and t2_log.is_file():
+                for line in t2_log.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    rec = json.loads(line)
+                    slot = (rec["task"], rec["arm"], rec["reviewer_model"], int(rec["rep"]))
+                    if slot in prepared_t2 and rec.get("fingerprint") == prepared_t2[slot][2]:
+                        track2_records[slot] = rec
+            elif not args.resume and t2_log.exists():
+                t2_log.unlink()
+
             rng2 = random.Random(args.seed + 100)
             e2e_sched: list[tuple[str, str, str, int]] = []
             for rep in range(1, args.k + 1):
@@ -1728,12 +2113,12 @@ def main() -> int:
                         rng2.shuffle(order)
                         for a in order:
                             slot = (tid, a, m, rep)
-                            if slot in track1_records and slot not in track2_records:
+                            if slot not in track2_records:
                                 e2e_sched.append(slot)
 
             print(
                 f"\n=== Track 2 E2E: running {len(e2e_sched)} fix-from-review trials "
-                f"(cached in scope: {len(requested_t2_slots & set(track2_records))}) ===",
+                f"(valid cached in scope: {len(requested_t2_slots & set(track2_records))}) ===",
                 flush=True,
             )
             if e2e_sched:
@@ -1743,6 +2128,9 @@ def main() -> int:
                             run_track2_e2e_trial,
                             task=all_tasks[tid],
                             track1_rec=track1_records[(tid, a, m, rep)],
+                            validated_json=prepared_t2[(tid, a, m, rep)][0],
+                            unusable_reason=prepared_t2[(tid, a, m, rep)][1],
+                            fingerprint=prepared_t2[(tid, a, m, rep)][2],
                             base_snapshot=base_snapshot,
                             base_sha=gt["gaia_base_sha"],
                             auth_mode=args.auth_mode,
@@ -1752,7 +2140,7 @@ def main() -> int:
                             opencode_bin=opencode_bin,
                             pricing=pricing,
                             timeout_sec=args.e2e_timeout,
-                            reviews_dir=reviews_dir,
+                            use_docker_exec=use_docker_exec,
                             use_docker_verify=use_docker_verify,
                         ): (tid, a, m, rep)
                         for (tid, a, m, rep) in e2e_sched
@@ -1764,19 +2152,17 @@ def main() -> int:
                         key = (rec["task"], rec["arm"], rec["reviewer_model"], int(rec["rep"]))
                         with write_lock:
                             track2_records[key] = rec
-                            with t2_log.open("a", encoding="utf-8") as fh:
-                                fh.write(json.dumps(rec) + "\n")
+                            write_text_nofollow(t2_log, json.dumps(rec) + "\n", append=True)
                         passed_c = sum(1 for v in rec["e2e_checks"].values() if v)
                         tot_c = len(rec["e2e_checks"])
                         print(
                             f"[T2 {done:03d}/{len(e2e_sched)}] {rec['task']:32s} | {rec['reviewer_model_short']:17s} | "
                             f"{rec['arm']:17s} r{rec['rep']} -> {rec['outcome'].upper():5s} "
                             f"checks={passed_c}/{tot_c} t1_rec={rec['track1_recall']*100:5.1f}% "
-                            f"tot=${rec['combined_billed_usd']:.3f} {rec['author_elapsed_sec']:5.1f}s",
+                            f"tot=${rec['combined_billed_usd']:.3f} {rec['combined_elapsed_sec']:5.1f}s",
                             flush=True,
                         )
 
-        # Strictly filter both tracks to the exact requested slots before reporting
         t1_list = sorted(
             (v for k, v in track1_records.items() if k in requested_t1_slots),
             key=lambda r: (r["task"], r["model"], r["arm"], r["rep"]),

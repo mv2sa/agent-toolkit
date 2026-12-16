@@ -1,9 +1,10 @@
 # Gaia 7-Persona Reviewer Evaluation Report
 
 - **Pinned Gaia Base:** `b3b2502` (`b3b25022bc4a4a7fc6249bc13dcc3e520d514b33`)
-- **Runtime:** OpenCode `v2.5.1` (SHA-512 verified binary, isolated per-trial XDG dirs & git worktrees, zero web access, subagent-inclusive SQLite accounting)
+- **Runtime:** OpenCode `v2.5.1` (isolated per-trial XDG dirs & git worktrees, zero web access, subagent-inclusive SQLite accounting)
 - **Control Arm A Note:** Adapts `agents/reviewer.md` to the shared `review.json` output schema, `follow_up` severity slot, and read-only access to `AGENTS.md`/routed docs (with Gaia's 7-persona guide stripped from Arm A & C workspaces).
 - **Track 1 Trials:** 240 | **Track 2 E2E Trials:** 72
+- **Provenance & Check Disclosure:** Historical 312-trial dataset collected 2026-12-16 on Gaia b3b2502 using runner v1 (pre-Docker agent sandboxing; Track 2 checks ran held-out Jest suites + semantic UI/contract probes without `contract:scope_only_changed_files`, `contract:author_files_valid`, or `verify_elapsed_sec` timing). Subsequent runs with `run_gaia_persona_eval.py` (v2-hardened-docker-scope) enforce Docker agent/verifier isolation, initial-SHA scope auditing, regular-file copy validation, full verification timing, and stricter scorer line-window/negation matching.
 
 ## Track 1: Overall Summary by Arm (All Models Combined)
 
@@ -14,12 +15,12 @@
 | C: Flat Gaia Contract Checklist | 60/60 (100.0%) [94-100%] | 98.8% | 100.0% | 99.4% | 0/12 (0%) | 100% | 0 | 0 | $5.498 | $0.092 | 7.7 | 0.00 | 80.4% (84.2%) | 49s |
 | D: Council Prompted to Delegate 7 Personas | 60/60 (100.0%) [94-100%] | 98.1% | 100.0% | 98.9% | 0/12 (0%) | 100% | 0 | 0 | $19.196 | $0.320 | 40.4 | 5.60 | 80.8% (83.1%) | 73s |
 
-### Arm D Delegation Completion Breakdown (Completed 7-Persona Panels vs. Skipped Delegation)
+### Arm D Delegation Breakdown (By Distinct Named Persona Subagents Invoked)
 
 | Arm D Subset | Trials | Pass Rate (95% CI) | Recall | Precision | Billed $ | $/Pass | Avg Kids | Avg Time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Completed 7-persona panel (`kids >= 7`) | 48 | 48/48 (100.0%) [93-100%] | 98.1% | 100.0% | $18.776 | $0.391 | 7.00 | 88s |
-| Skipped delegation (`kids < 7`, Sonnet direct) | 12 | 12/12 (100.0%) [76-100%] | 97.8% | 100.0% | $0.420 | $0.035 | 0.00 | 14s |
+| All 7 distinct named personas invoked | 48 | 48/48 (100.0%) [93-100%] | 98.1% | 100.0% | $18.776 | $0.391 | 7.00 | 88s |
+| Zero delegation (`kids == 0`, Sonnet direct) | 12 | 12/12 (100.0%) [76-100%] | 97.8% | 100.0% | $0.420 | $0.035 | 0.00 | 14s |
 
 ## Track 1: Summary by Model × Arm
 
@@ -88,7 +89,8 @@
 
 ## Track 2: End-to-End Review → Fix → Verify (Held-Out Gaia Jest + Semantic UI/Contract Checks)
 
-- **Fixed Author Model:** `github-copilot/gpt-6.2-sol#high` (anti-cheat orphan commit, held-out Gaia Jest suites + semantic UI/contract checks; `g1` & `g3` replace verbatim-copy Vitest assertions with behavioral Node/contract probes)
+- **Fixed Author Model:** `github-copilot/gpt-6.2-sol#high` (anti-cheat orphan commit, held-out Gaia Jest suites + semantic UI/contract checks)
+- **Observed Check Keys in This Dataset:** `behavior:heat_safety_warning`, `behavior:light_photoperiod_notice`, `contract:atomic_rename_replace`, `contract:bulb_only_copy`, `contract:native_cancel_button`, `contract:no_default_fallback`, `contract:no_inline_hex_warning_banner`, `contract:no_parseint_decimal_trunc`, `contract:safety_footer_vet_disclaimer`, `contract:status_role_on_banner`, `contract:unavailable_demo_guard`, `jest:tests/backup-export-line-filter-v2.test.js`, `jest:tests/keeper-ai-fleet-briefing-validation.test.js`, `jest:tests/observation-log-store.test.js`, `jest:tests/smart-plug-sync-override.test.js`
 
 | Arm | E2E Pass Rate (95% CI) | Infra | Total Combined $ | $/Pass | Avg Combined Time |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -99,17 +101,17 @@
 
 ### Track 2 by Reviewer Model × Arm
 
-| Reviewer Model | Arm | E2E Pass Rate (95% CI) | Total Combined $ | $/Pass | Avg Time |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `claude-sonnet-5.5` | arm_a_regular | 5/6 (83.3%) [44-97%] | $1.086 | $0.217 | 54s |
-| `claude-sonnet-5.5` | arm_b_7personas | 6/6 (100.0%) [61-100%] | $1.119 | $0.186 | 57s |
-| `claude-sonnet-5.5` | arm_c_flat_checks | 5/6 (83.3%) [44-97%] | $1.337 | $0.268 | 68s |
-| `claude-sonnet-5.5` | arm_d_7subagents | 6/6 (100.0%) [61-100%] | $1.445 | $0.241 | 62s |
-| `gpt-6.2-sol` | arm_a_regular | 4/6 (66.7%) [30-90%] | $1.689 | $0.422 | 104s |
-| `gpt-6.2-sol` | arm_b_7personas | 4/6 (66.7%) [30-90%] | $2.861 | $0.715 | 128s |
-| `gpt-6.2-sol` | arm_c_flat_checks | 4/6 (66.7%) [30-90%] | $2.335 | $0.584 | 134s |
-| `gpt-6.2-sol` | arm_d_7subagents | 4/6 (66.7%) [30-90%] | $5.381 | $1.345 | 151s |
-| `gpt-6-luna` | arm_a_regular | 1/6 (16.7%) [3-56%] | $0.934 | $0.934 | 108s |
-| `gpt-6-luna` | arm_b_7personas | 1/6 (16.7%) [3-56%] | $0.936 | $0.936 | 126s |
-| `gpt-6-luna` | arm_c_flat_checks | 4/6 (66.7%) [30-90%] | $1.104 | $0.276 | 137s |
-| `gpt-6-luna` | arm_d_7subagents | 2/6 (33.3%) [10-70%] | $1.496 | $0.748 | 205s |
+| Reviewer Model | Arm | E2E Pass Rate (95% CI) | Infra | Total Combined $ | $/Pass | Avg Time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `claude-sonnet-5.5` | arm_a_regular | 5/6 (83.3%) [44-97%] | 0 | $1.086 | $0.217 | 54s |
+| `claude-sonnet-5.5` | arm_b_7personas | 6/6 (100.0%) [61-100%] | 0 | $1.119 | $0.186 | 57s |
+| `claude-sonnet-5.5` | arm_c_flat_checks | 5/6 (83.3%) [44-97%] | 0 | $1.337 | $0.268 | 68s |
+| `claude-sonnet-5.5` | arm_d_7subagents | 6/6 (100.0%) [61-100%] | 0 | $1.445 | $0.241 | 62s |
+| `gpt-6.2-sol` | arm_a_regular | 4/6 (66.7%) [30-90%] | 0 | $1.689 | $0.422 | 104s |
+| `gpt-6.2-sol` | arm_b_7personas | 4/6 (66.7%) [30-90%] | 0 | $2.861 | $0.715 | 128s |
+| `gpt-6.2-sol` | arm_c_flat_checks | 4/6 (66.7%) [30-90%] | 0 | $2.335 | $0.584 | 134s |
+| `gpt-6.2-sol` | arm_d_7subagents | 4/6 (66.7%) [30-90%] | 0 | $5.381 | $1.345 | 151s |
+| `gpt-6-luna` | arm_a_regular | 1/6 (16.7%) [3-56%] | 0 | $0.934 | $0.934 | 108s |
+| `gpt-6-luna` | arm_b_7personas | 1/6 (16.7%) [3-56%] | 0 | $0.936 | $0.936 | 126s |
+| `gpt-6-luna` | arm_c_flat_checks | 4/6 (66.7%) [30-90%] | 0 | $1.104 | $0.276 | 137s |
+| `gpt-6-luna` | arm_d_7subagents | 2/6 (33.3%) [10-70%] | 0 | $1.496 | $0.748 | 205s |

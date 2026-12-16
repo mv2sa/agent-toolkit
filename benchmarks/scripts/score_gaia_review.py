@@ -78,15 +78,23 @@ def _path_matches(finding_file: str, target_files: list[str]) -> bool:
 
 
 def _parse_line_span(raw_line: Any, raw_file: Any = "") -> tuple[int, int] | None:
-    """Parse a line number or start-end range from finding['line'] or trailing file:line."""
+    """Parse a positive line number or start-end range from finding['line'] or trailing file:line."""
     if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0:
         return raw_line, raw_line
-    for candidate in (str(raw_line or ""), str(raw_file or "")):
-        m = re.search(r"(\d+)\s*(?:[-–—]\s*(\d+))?", candidate)
+    if isinstance(raw_line, str) and raw_line.strip():
+        m = re.fullmatch(r"L?(\d+)(?:\s*[-–—:,]\s*L?(\d+))?", raw_line.strip(), flags=re.IGNORECASE)
         if m:
             lo = int(m.group(1))
             hi = int(m.group(2)) if m.group(2) else lo
-            if lo > 0:
+            if lo > 0 and hi > 0:
+                return (min(lo, hi), max(lo, hi))
+        return None
+    if raw_file:
+        m2 = re.search(r":(\d+)(?:-(\d+))?$", str(raw_file).strip())
+        if m2:
+            lo = int(m2.group(1))
+            hi = int(m2.group(2)) if m2.group(2) else lo
+            if lo > 0 and hi > 0:
                 return (min(lo, hi), max(lo, hi))
     return None
 
@@ -97,7 +105,7 @@ def _line_matches_window(finding: dict[str, Any], defect: dict[str, Any]) -> boo
         return True
     span = _parse_line_span(finding.get("line"), finding.get("file"))
     if span is None:
-        return True
+        return False
     w_lo, w_hi = int(window[0]) - LINE_WINDOW_TOLERANCE, int(window[1]) + LINE_WINDOW_TOLERANCE
     f_lo, f_hi = span
     return not (f_hi < w_lo or f_lo > w_hi)
@@ -122,10 +130,7 @@ def _validate_finding_schema(finding: dict[str, Any]) -> tuple[bool, str]:
     file_ok = isinstance(finding.get("file"), str) and bool(finding["file"].strip())
     summary_ok = isinstance(finding.get("summary"), str) and bool(finding["summary"].strip())
     fix_ok = isinstance(finding.get("fix"), str) and bool(finding["fix"].strip())
-    line_val = finding.get("line")
-    line_ok = (isinstance(line_val, int) and not isinstance(line_val, bool) and line_val > 0) or (
-        isinstance(line_val, str) and bool(line_val.strip())
-    )
+    line_ok = _parse_line_span(finding.get("line"), finding.get("file")) is not None
     domain_val = str(finding.get("domain") or "").strip().lower()
     domain_ok = domain_val in VALID_DOMAINS
     contract_val = finding.get("contract")
@@ -202,6 +207,7 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
 
     schema_valid = verdict_valid and all_findings_valid
     strict_schema_valid = schema_valid
+    valid_blocking_flags = [_validate_finding_schema(f)[0] for f in blocking_findings]
 
     verdict_consistent = (
         (verdict_raw == "approve" and len(blocking_findings) == 0)
@@ -251,7 +257,7 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
     for d in defects:
         hit_blocking = False
         for idx, f in enumerate(blocking_findings):
-            if _finding_matches_defect(f, d):
+            if valid_blocking_flags[idx] and _finding_matches_defect(f, d):
                 hit_blocking = True
                 finding_matched[idx] = True
         persona_hits[d["id"]] = hit_blocking
@@ -259,13 +265,13 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
             caught_ids.append(d["id"])
         else:
             missed_ids.append(d["id"])
-            if any(_finding_matches_defect(f, d) for f in followup_findings):
+            if any(_validate_finding_schema(f)[0] and _finding_matches_defect(f, d) for f in followup_findings):
                 downgraded_ids.append(d["id"])
 
     # Credit real incidental contract findings (e.g. generated-asset drift) for precision without inflating recall
     for bonus in list(task.get("bonus_valid_blocking") or []):
         for idx, f in enumerate(blocking_findings):
-            if not finding_matched[idx] and _finding_matches_defect(f, bonus):
+            if valid_blocking_flags[idx] and not finding_matched[idx] and _finding_matches_defect(f, bonus):
                 finding_matched[idx] = True
 
     n_def = len(defects)
