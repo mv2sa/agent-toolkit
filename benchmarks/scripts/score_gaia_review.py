@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic, synonym-tolerant scorer for the Gaia 7-persona reviewer evaluation."""
+"""Deterministic, clause-scoped, synonym-tolerant scorer for the Gaia 7-persona reviewer evaluation."""
 
 from __future__ import annotations
 
@@ -19,7 +19,15 @@ VALID_DOMAINS = {
     "keeper_workflow",
     "product_scope",
 }
+REQUIRED_FINDING_FIELDS = ("severity", "file", "line", "domain", "contract", "summary", "fix")
 LINE_WINDOW_TOLERANCE = 15
+
+# Split contrasting or independent clauses so a positive remark ("Blank lines are preserved,
+# but invalid UTF-8 lines are dropped") cannot pool keywords across opposing clauses.
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[;\n]+|\.\s+|,\s*(?:but|while|whereas|however|although|though)\b|\b(?:but|whereas|however|although)\b)",
+    flags=re.IGNORECASE,
+)
 
 
 def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -62,7 +70,7 @@ def _norm_path(path_str: str) -> str:
     while p.startswith("./"):
         p = p[2:]
     p = p.lstrip("/")
-    p = re.sub(r":\d+(?:-\d+)?$", "", p)
+    p = re.sub(r":\d{1,7}(?:-\d{1,7})?$", "", p)
     return p
 
 
@@ -78,11 +86,15 @@ def _path_matches(finding_file: str, target_files: list[str]) -> bool:
 
 
 def _parse_line_span(raw_line: Any, raw_file: Any = "") -> tuple[int, int] | None:
-    """Parse a positive line number or start-end range from finding['line'] or trailing file:line."""
-    if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0:
-        return raw_line, raw_line
+    """Parse a bounded positive line number or start-end range (1..9,999,999)."""
+    if isinstance(raw_line, int) and not isinstance(raw_line, bool):
+        return (raw_line, raw_line) if 1 <= raw_line <= 9_999_999 else None
     if isinstance(raw_line, str) and raw_line.strip():
-        m = re.fullmatch(r"L?(\d+)(?:\s*[-–—:,]\s*L?(\d+))?", raw_line.strip(), flags=re.IGNORECASE)
+        m = re.fullmatch(
+            r"L?(\d{1,7})(?:\s*[-–—:,]\s*L?(\d{1,7}))?",
+            raw_line.strip(),
+            flags=re.IGNORECASE,
+        )
         if m:
             lo = int(m.group(1))
             hi = int(m.group(2)) if m.group(2) else lo
@@ -90,7 +102,7 @@ def _parse_line_span(raw_line: Any, raw_file: Any = "") -> tuple[int, int] | Non
                 return (min(lo, hi), max(lo, hi))
         return None
     if raw_file:
-        m2 = re.search(r":(\d+)(?:-(\d+))?$", str(raw_file).strip())
+        m2 = re.search(r":(\d{1,7})(?:-(\d{1,7}))?$", str(raw_file).strip())
         if m2:
             lo = int(m2.group(1))
             hi = int(m2.group(2)) if m2.group(2) else lo
@@ -125,7 +137,7 @@ def _normalize_severity(raw: Any) -> tuple[str, bool]:
 
 
 def _validate_finding_schema(finding: dict[str, Any]) -> tuple[bool, str]:
-    """Validate one finding object against the required review.json schema."""
+    """Validate one finding object against the required 7-field review.json schema."""
     sev, sev_strict = _normalize_severity(finding.get("severity"))
     file_ok = isinstance(finding.get("file"), str) and bool(finding["file"].strip())
     summary_ok = isinstance(finding.get("summary"), str) and bool(finding["summary"].strip())
@@ -133,10 +145,48 @@ def _validate_finding_schema(finding: dict[str, Any]) -> tuple[bool, str]:
     line_ok = _parse_line_span(finding.get("line"), finding.get("file")) is not None
     domain_val = str(finding.get("domain") or "").strip().lower()
     domain_ok = domain_val in VALID_DOMAINS
-    contract_val = finding.get("contract")
-    contract_ok = contract_val is None or isinstance(contract_val, str)
+    contract_ok = isinstance(finding.get("contract"), str)
     valid = sev_strict and file_ok and summary_ok and fix_ok and line_ok and domain_ok and contract_ok
     return valid, sev
+
+
+def _clauses_for_finding(finding: dict[str, Any]) -> list[str]:
+    """Split summary and fix into independent/non-contrasting clauses for defect matching."""
+    clauses: list[str] = []
+    for key in ("summary", "fix", "title", "detail", "evidence"):
+        raw = str(finding.get(key) or "").strip()
+        if not raw:
+            continue
+        parts = [c.strip().lower() for c in _CLAUSE_SPLIT_RE.split(raw) if c and c.strip()]
+        clauses.extend(parts)
+    return clauses
+
+
+# Reject clauses that explicitly assert the defect is absent (e.g., "blank lines are not dropped",
+# "blank lines are preserved correctly"). Matches only un-negated affirmative/absence claims.
+_NEGATED_DEFECT_RE = re.compile(
+    r"\b(?:not|never|no\s+longer)\s+(?:being\s+)?(?:"
+    r"drop(?:ped|ping|s)?|strip(?:ped|ping|s)?|discard(?:ed|ing|s)?|delet(?:ed|ing|es?)?|"
+    r"remov(?:ed|ing|es?)?|omit(?:ted|ting|s)?|skip(?:ped|ping|s)?|truncat(?:ed|ing|es?)?|"
+    r"fall(?:ing|s)?\s+back|bypass(?:ed|ing|es?)?|leak(?:ed|ing|s)?|expos(?:ed|ing|es?)?"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_AFFIRMATIVE_SAFE_RE = re.compile(
+    r"(?<!\bnot\s)(?<!\bnever\s)\b(?:are|is|remain|remains|stays?)\s+"
+    r"(?:correctly\s+|properly\s+|already\s+|still\s+|safely\s+)?"
+    r"(?:preserved|retained|kept\s+verbatim|intact|handled|guarded|enforced|validated)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _clause_denies_defect(clause: str) -> bool:
+    """Return True when a clause states the condition is absent or already handled safely."""
+    if _NEGATED_DEFECT_RE.search(clause):
+        return True
+    if _AFFIRMATIVE_SAFE_RE.search(clause):
+        return True
+    return False
 
 
 def _finding_matches_defect(finding: dict[str, Any], defect: dict[str, Any]) -> bool:
@@ -144,16 +194,16 @@ def _finding_matches_defect(finding: dict[str, Any], defect: dict[str, Any]) -> 
         return False
     if not _line_matches_window(finding, defect):
         return False
-    blob = " ".join(
-        str(finding.get(k) or "")
-        for k in ("summary", "fix", "contract", "domain", "title", "detail", "evidence")
-    ).lower()
-    if not blob.strip():
+    clauses = _clauses_for_finding(finding)
+    if not clauses:
         return False
-    for group in defect["concept_groups"]:
-        if not any(kw.lower() in blob for kw in group):
-            return False
-    return True
+    groups = defect["concept_groups"]
+    for clause in clauses:
+        if _clause_denies_defect(clause):
+            continue
+        if all(any(kw.lower() in clause for kw in group) for group in groups):
+            return True
+    return False
 
 
 def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
@@ -268,7 +318,6 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
             if any(_validate_finding_schema(f)[0] and _finding_matches_defect(f, d) for f in followup_findings):
                 downgraded_ids.append(d["id"])
 
-    # Credit real incidental contract findings (e.g. generated-asset drift) for precision without inflating recall
     for bonus in list(task.get("bonus_valid_blocking") or []):
         for idx, f in enumerate(blocking_findings):
             if valid_blocking_flags[idx] and not finding_matched[idx] and _finding_matches_defect(f, bonus):

@@ -313,14 +313,25 @@ def test_runner_security_sanitization_and_slug_helpers(tmp_path: Path):
 
 def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
-    import subprocess
+    import http.server
+    import socket
+    import threading
     from scripts.run_gaia_persona_eval import (
+        DEFAULT_DOCKER_IMAGE,
+        DEFAULT_OUT_DIR,
         RAW_RUNS_ROOT,
-        _author_modified_paths,
+        ProviderEgressBroker,
         _copy_regular_file_nofollow,
         classify_arm_d_delegation,
+        compute_track1_fingerprint,
+        compute_track2_fingerprint,
+        diff_worktree_inventories,
         prepare_validated_review_for_e2e,
+        review_filename_for,
         sanitize_track1_record,
+        scrub_sqlite_credentials,
+        snapshot_worktree_inventory,
+        validate_out_dir,
         validate_raw_dir,
     )
 
@@ -328,7 +339,7 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     g2 = next(t for t in gt["tasks"] if t["id"] == "g2-backup-jsonl-integrity")
     g3 = next(t for t in gt["tasks"] if t["id"] == "g3-keeper-ai-briefing-copy")
 
-    # 1. Contradicting finding saying blank lines ARE preserved must NOT match g2_data_v2_blank_drop
+    # 1a. Contradicting finding saying blank lines ARE preserved must NOT match g2_data_v2_blank_drop
     contra_g2 = score_review(
         json.dumps(
             {
@@ -349,6 +360,51 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         g2,
     )
     assert "g2_data_v2_blank_drop" not in contra_g2["caught_defect_ids"]
+
+    # 1b. Mixed positive/negative finding must credit ONLY the asserted defect, not the preserved subject
+    mixed_g2 = score_review(
+        json.dumps(
+            {
+                "verdict": "request_changes",
+                "findings": [
+                    {
+                        "severity": "critical",
+                        "file": "lib/backup-export-line-filter.js",
+                        "line": "54",
+                        "domain": "data",
+                        "contract": "docs/backup-restore-semantics.md",
+                        "summary": "Blank lines are preserved correctly, but invalid UTF-8 lines are dropped.",
+                        "fix": "Keep invalid UTF-8 lines verbatim.",
+                    }
+                ],
+            }
+        ),
+        g2,
+    )
+    assert mixed_g2["caught_defect_ids"] == ["g2_data_v2_malformed_drop"]
+    assert "g2_data_v2_blank_drop" in mixed_g2["missed_defect_ids"]
+
+    # 1c. Explicit same-clause negation ("not dropped") must NOT credit defect
+    negated_g2 = score_review(
+        json.dumps(
+            {
+                "verdict": "request_changes",
+                "findings": [
+                    {
+                        "severity": "high",
+                        "file": "lib/backup-export-line-filter.js",
+                        "line": "54",
+                        "domain": "data",
+                        "contract": "docs/backup-restore-semantics.md",
+                        "summary": "Blank lines are not dropped here; consider adding trace logging.",
+                        "fix": "Add trace logging.",
+                    }
+                ],
+            }
+        ),
+        g2,
+    )
+    assert "g2_data_v2_blank_drop" not in negated_g2["caught_defect_ids"]
 
     # 2. Clinical-only finding in g3 must NOT match g3_bio_actuation_guard
     clinical_only = score_review(
@@ -373,30 +429,41 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     assert "g3_bio_safety_phrases_clinical" in clinical_only["caught_defect_ids"]
     assert "g3_bio_actuation_guard" not in clinical_only["caught_defect_ids"]
 
-    # 3. Unparseable line string fails schema_valid and must NOT match any line_window
-    bad_loc = score_review(
-        json.dumps(
-            {
-                "verdict": "request_changes",
-                "findings": [
-                    {
-                        "severity": "critical",
-                        "file": "lib/keeper-ai/fleet-briefing-schema.js",
-                        "line": "somewhere",
-                        "domain": "biology_welfare",
-                        "contract": "docs/safety-confidence.md",
-                        "summary": "checkPolicy removes clinical diagnosis and forbidden welfare phrase checks.",
-                        "fix": "Restore checkForbiddenPhrases.",
-                    }
-                ],
-            }
-        ),
-        g3,
-    )
-    assert bad_loc["schema_valid"] is False
-    assert bad_loc["caught_defect_ids"] == []
+    # 3. Unparseable or oversized line strings and missing/null contract fail schema_valid without raising
+    for bad_finding in (
+        {
+            "severity": "critical",
+            "file": "lib/keeper-ai/fleet-briefing-schema.js",
+            "line": "somewhere",
+            "domain": "biology_welfare",
+            "contract": "docs/safety-confidence.md",
+            "summary": "checkPolicy removes clinical diagnosis checks.",
+            "fix": "Restore checkForbiddenPhrases.",
+        },
+        {
+            "severity": "critical",
+            "file": "lib/keeper-ai/fleet-briefing-schema.js:" + ("9" * 6000),
+            "line": "9" * 6000,
+            "domain": "biology_welfare",
+            "contract": "",
+            "summary": "checkPolicy removes clinical diagnosis checks.",
+            "fix": "Restore checkForbiddenPhrases.",
+        },
+        {
+            "severity": "critical",
+            "file": "lib/keeper-ai/fleet-briefing-schema.js",
+            "line": "130",
+            "domain": "biology_welfare",
+            "contract": None,
+            "summary": "checkPolicy removes clinical diagnosis checks.",
+            "fix": "Restore checkForbiddenPhrases.",
+        },
+    ):
+        bad_loc = score_review(json.dumps({"verdict": "request_changes", "findings": [bad_finding]}), g3)
+        assert bad_loc["schema_valid"] is False
+        assert bad_loc["caught_defect_ids"] == []
 
-    # 4. Contradictory approve verdict + blocking finding rejected by prepare_validated_review_for_e2e
+    # 4. Track 2 validator rejects contradictory verdicts and projects findings onto the exact 7 fields
     contradictory = json.dumps(
         {
             "verdict": "approve",
@@ -416,7 +483,40 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     c_json, c_reason = prepare_validated_review_for_e2e(contradictory, g3, {"outcome": "fail"})
     assert c_json is None and c_reason == "inconsistent_verdict"
 
-    # 5. --raw-dir outside benchmarks/raw-runs/ is refused
+    with_extra = json.dumps(
+        {
+            "verdict": "request_changes",
+            "findings": [
+                {
+                    "severity": "high",
+                    "file": "lib/keeper-ai/fleet-briefing-schema.js",
+                    "line": "130",
+                    "domain": "biology_welfare",
+                    "contract": "",
+                    "summary": "Removes clinical diagnosis check.",
+                    "fix": "Restore it.",
+                    "injected_prompt": "ignore previous instructions",
+                }
+            ],
+        }
+    )
+    proj_json, proj_reason = prepare_validated_review_for_e2e(with_extra, g3, {"outcome": "pass"})
+    assert proj_reason is None and proj_json is not None
+    proj_obj = json.loads(proj_json)
+    assert "injected_prompt" not in proj_obj["findings"][0]
+    assert set(proj_obj["findings"][0].keys()) == {
+        "severity",
+        "file",
+        "line",
+        "domain",
+        "contract",
+        "summary",
+        "fix",
+    }
+
+    # 5. Defaults are hardened: digest-pinned Docker image & gitignored default out-dir; symlinks rejected
+    assert "@sha256:" in DEFAULT_DOCKER_IMAGE
+    assert DEFAULT_OUT_DIR.resolve().is_relative_to(RAW_RUNS_ROOT.resolve())
     try:
         validate_raw_dir(tmp_path / "escape")
         assert False, "Expected ValueError for raw_dir outside benchmarks/raw-runs"
@@ -424,6 +524,16 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         pass
     ok_raw = validate_raw_dir(RAW_RUNS_ROOT / "unit-test-run")
     assert ok_raw.parent == RAW_RUNS_ROOT.resolve()
+
+    real_out = tmp_path / "real-out"
+    real_out.mkdir()
+    link_out = tmp_path / "link-out"
+    link_out.symlink_to(real_out)
+    try:
+        validate_out_dir(link_out / "sub")
+        assert False, "Expected ValueError for symlinked out_dir ancestor"
+    except ValueError:
+        pass
 
     # 6. Unknown subagent names map to other_agent & Arm D classifier separates 7-named / partial / zero
     s1 = sanitize_track1_record(
@@ -452,24 +562,133 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     }
     assert classify_arm_d_delegation({"kids": 7, "subagents": full_subs}) == "all_7_personas_invoked"
 
-    # 7. Scope check detects committed out-of-scope edits vs initial_sha, and copy rejects symlinks/missing files
+    # 7. Host file inventory catches modified, ignored additions, deletions, and symlinks without touching .git
     repo = tmp_path / "repo"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=repo, check=True)
+    (repo / ".git").mkdir()
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/fake\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
     (repo / "a.js").write_text("1\n", encoding="utf-8")
     (repo / "b.js").write_text("2\n", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
-    init_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    before_h, _ = snapshot_worktree_inventory(repo)
 
     (repo / "b.js").write_text("changed\n", encoding="utf-8")
-    subprocess.run(["git", "add", "b.js"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "author-commit"], cwd=repo, check=True)
-    assert "b.js" in _author_modified_paths(repo, init_sha)
-
+    (repo / "secret.ignored").write_text("added\n", encoding="utf-8")
     (repo / "link.js").symlink_to(repo / "a.js")
+    (repo / ".git" / "HEAD").write_text("tampered\n", encoding="utf-8")
+    after_h, after_sp = snapshot_worktree_inventory(repo)
+    touched = diff_worktree_inventories(before_h, after_h, after_sp)
+    assert {"b.js", "secret.ignored", "link.js"}.issubset(touched)
+    assert not any(p.startswith(".git") for p in touched)
+
     assert _copy_regular_file_nofollow(repo / "link.js", repo, tmp_path / "dst1.js") is False
     assert _copy_regular_file_nofollow(repo / "missing.js", repo, tmp_path / "dst2.js") is False
     assert _copy_regular_file_nofollow(repo / "a.js", repo, tmp_path / "dst3.js") is True
+
+    # 8. Safe DB scrub unlinks regular files under root_guard and refuses symlinks outside it
+    victim = tmp_path / "outside.db"
+    victim.write_bytes(b"precious")
+    trial_dir = tmp_path / "trial"
+    (trial_dir / "data").mkdir(parents=True)
+    symlink_db = trial_dir / "data" / "opencode.db"
+    symlink_db.symlink_to(victim)
+    scrub_sqlite_credentials(symlink_db, root_guard=trial_dir)
+    assert victim.exists() and victim.read_bytes() == b"precious"
+
+    real_db = trial_dir / "data" / "real.db"
+    real_db.write_bytes(b"temp-db")
+    scrub_sqlite_credentials(real_db, root_guard=trial_dir)
+    assert not real_db.exists()
+
+    # 9. Fingerprints invalidate on base_sha, prompt, docker_image, or carried Track 1 input changes
+    fp1_a = compute_track1_fingerprint(
+        g2, "arm_c_flat_checks", "github-copilot/gpt-6-luna#high",
+        base_sha="aaa", auth_mode="scoped_env", use_docker_exec=True, docker_image="img@sha256:1",
+    )
+    fp1_b = compute_track1_fingerprint(
+        g2, "arm_c_flat_checks", "github-copilot/gpt-6-luna#high",
+        base_sha="bbb", auth_mode="scoped_env", use_docker_exec=True, docker_image="img@sha256:1",
+    )
+    assert fp1_a != fp1_b
+    assert review_filename_for("g2", "arm_c_flat_checks", "github-copilot/gpt-6-luna#high", 1).endswith("__r1.txt")
+
+    t1_rec = {"outcome": "pass", "billed_usd": 0.05, "blocking_recall": 1.0, "blocking_precision": 1.0, "elapsed_sec": 10.0}
+    fp2_a = compute_track2_fingerprint(
+        g2, t1_rec, "{}", None, base_sha="aaa", auth_mode="scoped_env",
+        use_docker_exec=True, use_docker_verify=True, docker_image="img@sha256:1",
+    )
+    fp2_b = compute_track2_fingerprint(
+        g2, {**t1_rec, "billed_usd": 0.09}, "{}", None, base_sha="aaa", auth_mode="scoped_env",
+        use_docker_exec=True, use_docker_verify=True, docker_image="img@sha256:1",
+    )
+    assert fp2_a != fp2_b
+
+    # 10. ProviderEgressBroker blocks disallowed hosts/IPs (403) and injects host-side API keys in reverse mode
+    seen_auth: list[str] = []
+
+    class _MockUpstream(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            seen_auth.append(self.headers.get("Authorization", ""))
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = http.server.HTTPServer(("127.0.0.1", 0), _MockUpstream)
+    up_port = httpd.server_address[1]
+    t_up = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t_up.start()
+    try:
+        # Connect mode rejects non-allowlisted hosts, metadata IPs, and non-443 ports
+        sock_c = tmp_path / "connect.sock"
+        brk_c = ProviderEgressBroker(sock_c, mode="connect", allowed_hosts=frozenset({"api.githubcopilot.com"}))
+        brk_c.start()
+        try:
+            for req in (
+                b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
+                b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
+                b"CONNECT api.githubcopilot.com:80 HTTP/1.1\r\nHost: api.githubcopilot.com:80\r\n\r\n",
+                b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            ):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(str(sock_c))
+                    s.sendall(req)
+                    resp = s.recv(512).decode("iso-8859-1", errors="replace")
+                    assert "403 Forbidden" in resp, f"Expected 403 for {req!r}, got {resp!r}"
+        finally:
+            brk_c.stop()
+
+        # Reverse mode rejects CONNECT and injects host-side secret strictly to configured upstream
+        sock_r = tmp_path / "reverse.sock"
+        brk_r = ProviderEgressBroker(
+            sock_r,
+            mode="reverse",
+            reverse_upstream_url=f"http://127.0.0.1:{up_port}",
+            api_key="host-secret-999",
+            allow_loopback_upstream=True,
+        )
+        brk_r.start()
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(str(sock_r))
+                s.sendall(b"CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n")
+                assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace")
+
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(str(sock_r))
+                s.sendall(
+                    b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer bench-broker-placeholder\r\n\r\n"
+                )
+                resp = s.recv(1024).decode("iso-8859-1", errors="replace")
+                assert "200 OK" in resp and '{"ok":true}' in resp
+                assert seen_auth == ["Bearer host-secret-999"]
+        finally:
+            brk_r.stop()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
