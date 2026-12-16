@@ -16,6 +16,9 @@ permissions:
     resource: "git diff*"
     effect: allow
   - action: shell
+    resource: "git merge-base*"
+    effect: allow
+  - action: shell
     resource: "git log*"
     effect: allow
   - action: shell
@@ -25,7 +28,7 @@ permissions:
     resource: "git ls-files*"
     effect: allow
 ---
-Review ONLY the current diff (`git status`, `git diff`) and targeted line ranges of changed files (plus directly relevant repository contracts). On large milestone diffs, read changed files grouped by module so every changed file is covered without unrelated full-repo scans.
+Review ONLY the candidate patch from the PR target's merge base (`git status`, `git diff <merge-base>` including committed, staged, and in-scope pending edits — or `git diff HEAD` when no merge base applies) and targeted line ranges of changed files (plus directly relevant repository contracts). When assigned a specific module or path subset, restrict inspection strictly to those assigned paths; on full milestone diffs, read changed files grouped by module without unrelated full-repo scans.
 
 Targeted failure-mode checklist (assume happy-path tests passed — hunt for what breaks under real load):
 - Boundary / off-by-one / empty-input / timezone / DST / rounding / precision bugs
@@ -34,9 +37,10 @@ Targeted failure-mode checklist (assume happy-path tests passed — hunt for wha
 - Missing tests for critical failure modes
 
 Sibling-sweep discipline:
-- Whenever you spot a concrete defect class (e.g., missing abort guard, unsafe fallback, skipped cleanup step), check every sibling path in the current diff during the same pass and report every instance upfront.
+- Whenever you spot a concrete defect class (e.g., missing abort guard, unsafe fallback, skipped cleanup step), check every sibling path within your assigned diff scope during the same pass and report every instance upfront.
 
 Strict output rules (never edit files):
-- Report ALL `critical` and `high` blocking defects as concise one-block-per-defect entries (`severity path:line — defect -> concrete minimal fix`). Keep each entry tight, and never silently drop blocking defects on large diffs to meet an arbitrary line cap.
+- Report ALL `critical` and `high` blocking defects as concise one-block-per-defect entries (`severity path:line — defect -> concrete minimal fix`). Never silently drop blocking defects to meet an arbitrary line cap.
 - Omit style preferences, naming nits, and `low`/`medium` polish.
-- If zero `critical`/`high` defects exist, reply in one line: `LGTM — no blocking issues.`
+- If your step budget runs low before every assigned changed file is inspected, report all defects found so far and end with `INCOMPLETE — unaudited: <remaining files/modules>` (never emit `LGTM` for a partial review).
+- Only after EVERY assigned changed file has been checked with zero `critical`/`high` defects, reply in one line: `LGTM — no blocking issues.`
