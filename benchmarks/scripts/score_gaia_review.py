@@ -72,19 +72,9 @@ def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | Non
         pass
 
     fenced = re.findall(r"```(?:json)?\s*\n(.*?)\n```", text, flags=re.DOTALL | re.IGNORECASE)
-    for block in reversed(fenced):
+    if len(fenced) == 1:
         try:
-            obj = json.loads(block.strip())
-            if isinstance(obj, dict):
-                return obj, None
-        except Exception:
-            continue
-
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end > start:
-        try:
-            obj = json.loads(text[start : end + 1])
+            obj = json.loads(fenced[0].strip())
             if isinstance(obj, dict):
                 return obj, None
         except Exception:
@@ -137,7 +127,8 @@ def _line_matches_window(finding: dict[str, Any], defect: dict[str, Any]) -> boo
         return False
     w_lo, w_hi = int(window[0]) - LINE_WINDOW_TOLERANCE, int(window[1]) + LINE_WINDOW_TOLERANCE
     f_lo, f_hi = span
-    return not (f_hi < w_lo or f_lo > w_hi)
+    # Require the reported line span to fit inside the tolerated defect window (reject file-wide ranges like 1-9999999)
+    return f_lo >= w_lo and f_hi <= w_hi
 
 
 def _normalize_severity(raw: Any) -> tuple[str, bool]:
@@ -168,15 +159,11 @@ def _validate_finding_schema(finding: dict[str, Any]) -> tuple[bool, str]:
 
 
 def _clauses_for_finding(finding: dict[str, Any]) -> list[str]:
-    """Split ONLY the documented forwarded text fields (summary, fix) into clauses."""
-    clauses: list[str] = []
-    for key in ("summary", "fix"):
-        raw = str(finding.get(key) or "").strip()
-        if not raw:
-            continue
-        parts = [c.strip().lower() for c in _CLAUSE_SPLIT_RE.split(raw) if c and c.strip()]
-        clauses.extend(parts)
-    return clauses
+    """Split ONLY the defect assertion text (`summary`) into clauses; `fix` proposals cannot override summary."""
+    raw = str(finding.get("summary") or "").strip()
+    if not raw:
+        return []
+    return [c.strip().lower() for c in _CLAUSE_SPLIT_RE.split(raw) if c and c.strip()]
 
 
 def _clause_denies_defect(clause: str) -> bool:

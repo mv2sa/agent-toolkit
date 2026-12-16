@@ -276,12 +276,15 @@ try:
         sess_rows = conn.execute("SELECT id, parent_id, agent, model FROM session_v2").fetchall()
         by_id = {}
         root_sids = set()
+        child_agents = Counter()
         kids = 0
         for r in sess_rows:
             sid = str(r["id"])
             by_id[sid] = dict(r)
             if r["parent_id"]:
                 kids += 1
+                raw_a = str(r["agent"] or "").strip().lower()
+                child_agents[raw_a if raw_a in allowed_subagents else "other_agent"] += 1
             else:
                 root_sids.add(sid)
 
@@ -381,6 +384,7 @@ print(json.dumps({
     "ok": True,
     "steps": total_steps,
     "kids": kids,
+    "child_agents": dict(child_agents),
     "subagents": dict(subagent_calls),
     "models": dict(models_used),
     "billed_usd": round(billed_usd, 6),
@@ -914,8 +918,76 @@ def diff_worktree_inventories(
     return touched
 
 
+MAX_CONTAINER_OUTPUT_BYTES = 8 * 1024 * 1024  # 8 MiB cap across container stdout/stderr
+
+
+def _run_bounded_subprocess(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    timeout: int,
+    max_bytes: int = MAX_CONTAINER_OUTPUT_BYTES,
+) -> tuple[int, str, str, bool, bool]:
+    """Run subprocess while capping combined stdout/stderr memory; terminates process on overflow or timeout.
+
+    Returns (returncode, stdout_text, stderr_text, timed_out, overflowed).
+    """
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    lock = threading.Lock()
+    state = {"total": 0, "overflow": False}
+
+    def _drain(pipe: Any, dest: list[bytes]) -> None:
+        if pipe is None:
+            return
+        try:
+            while True:
+                chunk = pipe.read(16384)
+                if not chunk:
+                    break
+                with lock:
+                    if state["total"] + len(chunk) > max_bytes:
+                        state["overflow"] = True
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                        break
+                    state["total"] += len(chunk)
+                    dest.append(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+    timed_out = False
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait(timeout=10)
+        rc = -1
+    t_out.join(timeout=5)
+    t_err.join(timeout=5)
+    stdout_text = b"".join(out_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(err_chunks).decode("utf-8", errors="replace")
+    return rc, stdout_text, stderr_text, timed_out, state["overflow"]
+
+
 def validate_verify_deps_dir(deps_dir: Path, *, base_sha: str) -> tuple[Path, str]:
-    """Validate pinned Track 2 node_modules snapshot against pinned lockfile and return (resolved_path, digest)."""
+    """Validate Track 2 node_modules snapshot against the full pinned lockfile and hash mounted executables."""
     abs_deps = _assert_no_symlinks_in_path(deps_dir).resolve()
     if not abs_deps.is_dir():
         raise ValueError(f"Track 2 dependency directory missing: {abs_deps}")
@@ -936,22 +1008,38 @@ def validate_verify_deps_dir(deps_dir: Path, *, base_sha: str) -> tuple[Path, st
     except Exception as exc:
         raise ValueError(f"Unparseable package-lock metadata for Track 2 dependencies: {exc}") from exc
 
-    # Verify installed node_modules lockfile matches the pinned Gaia revision for jest & vitest trees
-    for pkg_key in ("node_modules/jest", "node_modules/vitest"):
-        p_meta = pinned_pkgs.get(pkg_key)
+    # Verify EVERY non-root package in the pinned lockfile matches the installed snapshot's version & integrity
+    mismatches: list[str] = []
+    for pkg_key, p_meta in pinned_pkgs.items():
+        if not pkg_key or not isinstance(p_meta, dict) or p_meta.get("optional"):
+            continue
         i_meta = inst_pkgs.get(pkg_key)
-        if not p_meta or not i_meta or p_meta.get("version") != i_meta.get("version") or p_meta.get("integrity") != i_meta.get("integrity"):
-            raise ValueError(
-                f"Track 2 dependency mismatch for {pkg_key}: installed version/integrity does not match pinned {base_sha}:package-lock.json."
-            )
+        if not isinstance(i_meta, dict) or p_meta.get("version") != i_meta.get("version") or p_meta.get("integrity") != i_meta.get("integrity"):
+            mismatches.append(pkg_key)
+            if len(mismatches) >= 5:
+                break
+    if mismatches:
+        raise ValueError(
+            f"Track 2 dependency snapshot does not match pinned {base_sha}:package-lock.json (mismatches: {', '.join(mismatches)})."
+        )
 
     h = hashlib.sha256()
     h.update(hashlib.sha256(pinned_lock_bytes).digest())
     h.update(hashlib.sha256(installed_lock_bytes).digest())
-    for rel_manifest in ("jest/package.json", "vitest/package.json"):
-        mp = abs_deps / rel_manifest
-        if mp.is_file() and not mp.is_symlink():
-            h.update(hashlib.sha256(mp.read_bytes()).digest())
+    # Hash installed package.json & .bin entrypoints so on-disk mutations invalidate cached Track 2 fingerprints
+    bin_dir = abs_deps / ".bin"
+    for entry in sorted(bin_dir.iterdir()):
+        h.update(entry.name.encode("utf-8"))
+        try:
+            target = entry.resolve()
+            if target.is_file() and target.is_relative_to(abs_deps):
+                h.update(hashlib.sha256(target.read_bytes()).digest())
+        except OSError:
+            pass
+    for pkg_json in sorted(abs_deps.glob("*/package.json")) + sorted(abs_deps.glob("@*/*/package.json")):
+        if pkg_json.is_file() and not pkg_json.is_symlink():
+            h.update(pkg_json.relative_to(abs_deps).as_posix().encode("utf-8"))
+            h.update(hashlib.sha256(pkg_json.read_bytes()).digest())
     return abs_deps, h.hexdigest()[:24]
 
 
@@ -1334,7 +1422,9 @@ class ProviderEgressBroker:
                     break
                 if hc.sock is not None:
                     hc.sock.settimeout(min(30.0, rem))
-                chunk = resp.read(16384)
+                # Use read1 so incremental SSE events flush immediately without waiting to fill 16 KiB
+                read_fn = getattr(resp, "read1", resp.read)
+                chunk = read_fn(16384)
                 if not chunk:
                     conn.sendall(b"0\r\n\r\n")
                     break
@@ -1654,6 +1744,7 @@ def _collect_telemetry_from_staged_copy(
     empty = {
         "steps": 0,
         "kids": 0,
+        "child_agents": {},
         "subagents": {},
         "models": {},
         "billed_usd": 0.0,
@@ -1718,8 +1809,8 @@ def _collect_telemetry_from_staged_copy(
             proc = subprocess.run(cmd, env=_docker_client_env(), capture_output=True, text=True, timeout=60)
         finally:
             teardown_ok = _force_remove_container(container_name)
-        if not teardown_ok:
-            raise ContainerTeardownError(f"Collector container {container_name} teardown unconfirmed")
+            if not teardown_ok:
+                raise ContainerTeardownError(f"Collector container {container_name} teardown unconfirmed")
         if proc.returncode != 0 or not proc.stdout.strip():
             return empty, False
         parsed = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -1864,21 +1955,11 @@ def _exec_opencode_turn(
             ]
         )
 
-        proc = subprocess.run(cmd, env=run_env, capture_output=True, text=True, timeout=timeout_sec)
-        docker_err = _is_docker_infra_failure(proc.returncode, proc.stderr or "")
-        return proc.returncode, proc.stdout or "", proc.stderr or "", False, docker_err, broker.request_count
-    except subprocess.TimeoutExpired as exc:
-        out = (
-            exc.stdout.decode("utf-8", errors="replace")
-            if isinstance(exc.stdout, bytes)
-            else (exc.stdout or "")
+        rc, out_txt, err_txt, timed_out, overflowed = _run_bounded_subprocess(
+            cmd, env=run_env, timeout=timeout_sec
         )
-        err = (
-            exc.stderr.decode("utf-8", errors="replace")
-            if isinstance(exc.stderr, bytes)
-            else (exc.stderr or "")
-        )
-        return -1, out, err, True, False, (broker.request_count if broker else 0)
+        docker_err = overflowed or _is_docker_infra_failure(rc, err_txt)
+        return rc, out_txt, err_txt, timed_out, docker_err, broker.request_count
     finally:
         teardown_ok = _force_remove_container(container_name)
         if broker is not None:
@@ -2038,6 +2119,7 @@ def run_track1_trial(
     cumulative_billed = 0.0
     attempts = 0
     last_rec: dict[str, Any] = {}
+    slot_t0 = time.monotonic()
 
     for attempt in range(1, max_retries + 2):
         attempts = attempt
@@ -2046,7 +2128,6 @@ def run_track1_trial(
                 prefix=f"gp-{task['id'][:6]}-{arm_id[:6]}-{short_model(model_id)[:6]}-r{rep}-",
             )
         )
-        t0 = time.monotonic()
         teardown_confirmed = True
         try:
             home_dir = tmp / "home"
@@ -2130,7 +2211,7 @@ def run_track1_trial(
                 docker_image=docker_image,
             )
 
-            elapsed = round(time.monotonic() - t0, 1)
+            elapsed = round(time.monotonic() - slot_t0, 1)
             db_info, telemetry_ok = _collect_telemetry_from_staged_copy(
                 data_dir=xdg_data,
                 expected_data_identity=data_identity,
@@ -2144,8 +2225,8 @@ def run_track1_trial(
             elif not telemetry_ok:
                 error_class = error_class or "TelemetryCollectorError"
 
-            # Prefer host-captured OpenCode JSON stdout stream over agent-writable SQLite text
-            final_text = stdout_text or db_info["final_text"]
+            # Score ONLY host-captured assistant stdout text (never agent-writable SQLite text)
+            final_text = stdout_text
             cumulative_billed += db_info["billed_usd"]
 
             is_infra = (
@@ -2181,6 +2262,7 @@ def run_track1_trial(
                 "error_class": error_class,
                 "steps": db_info["steps"],
                 "kids": db_info["kids"],
+                "child_agents": db_info.get("child_agents") or {},
                 "subagents": db_info["subagents"],
                 "models": db_info["models"],
                 "billed_usd": round(cumulative_billed, 4),
@@ -2198,6 +2280,8 @@ def run_track1_trial(
                 "track": "track1_review",
                 "fingerprint": fingerprint,
                 "review_sha256": "",
+                "telemetry_source": "container_sqlite_unverified",
+                "broker_requests": 0,
                 "task": task["id"],
                 "is_clean": task["is_clean"],
                 "arm": arm_id,
@@ -2211,12 +2295,13 @@ def run_track1_trial(
                 "error_class": "ContainerTeardownError",
                 "steps": 0,
                 "kids": 0,
+                "child_agents": {},
                 "subagents": {},
                 "models": {},
                 "billed_usd": round(cumulative_billed, 4),
                 "cache_hit_pct": 0.0,
                 "warm_cache_hit_pct": 0.0,
-                "elapsed_sec": round(time.monotonic() - t0, 1),
+                "elapsed_sec": round(time.monotonic() - slot_t0, 1),
                 **scored,
             }
         finally:
@@ -2269,16 +2354,20 @@ def _run_verifier_cmd(
             docker_image,
             *cmd,
         ]
-        proc = subprocess.run(docker_cmd, env=_docker_client_env(), capture_output=True, text=True, timeout=timeout)
-        if proc.returncode != 0 and _is_docker_infra_failure(proc.returncode, proc.stderr or ""):
+        rc, out_txt, err_txt, timed_out, overflowed = _run_bounded_subprocess(
+            docker_cmd, env=_docker_client_env(), timeout=timeout
+        )
+        if timed_out:
+            return False, False, "timed_out"
+        if overflowed:
+            return False, True, "output_overflow_error"
+        if rc != 0 and _is_docker_infra_failure(rc, err_txt):
             return False, True, "docker_infra_error"
         return (
-            proc.returncode == 0,
+            rc == 0,
             False,
-            proc.stdout if proc.returncode == 0 else (proc.stderr or proc.stdout)[-300:],
+            out_txt if rc == 0 else (err_txt or out_txt)[-300:],
         )
-    except subprocess.TimeoutExpired:
-        return False, False, "timed_out"
     finally:
         teardown_ok = _force_remove_container(container_name)
         if not teardown_ok:
@@ -2773,6 +2862,7 @@ def sanitize_track1_record(rec: dict[str, Any]) -> dict[str, Any]:
         "broker_requests": int(rec.get("broker_requests") or 0),
         "steps": int(rec.get("steps") or 0),
         "kids": int(rec.get("kids") or 0),
+        "child_agents": _sanitize_subagents(rec.get("child_agents")),
         "subagents": _sanitize_subagents(rec.get("subagents")),
         "billed_usd": round(float(rec.get("billed_usd") or 0.0), 4),
         "cache_hit_pct": round(float(rec.get("cache_hit_pct") or 0.0), 1),
@@ -2833,14 +2923,16 @@ def sanitize_track2_record(rec: dict[str, Any]) -> dict[str, Any]:
 
 
 def classify_arm_d_delegation(rec: dict[str, Any]) -> str:
-    """Classify Arm D trial strictly by named persona invocations, not raw child-session count."""
-    subs = rec.get("subagents") or {}
-    invoked = {k for k, v in subs.items() if k in REQUIRED_PERSONA_SUBAGENTS and int(v) > 0}
-    if invoked == REQUIRED_PERSONA_SUBAGENTS:
+    """Classify Arm D trial from actual named child sessions (falling back to subagents only when kids > 0)."""
+    kids = int(rec.get("kids") or 0)
+    if kids <= 0:
+        return "zero_delegation"
+    child_agents = rec.get("child_agents")
+    source = child_agents if isinstance(child_agents, dict) and child_agents else (rec.get("subagents") or {})
+    invoked = {k for k, v in source.items() if k in REQUIRED_PERSONA_SUBAGENTS and int(v) > 0}
+    if invoked == REQUIRED_PERSONA_SUBAGENTS and kids >= len(REQUIRED_PERSONA_SUBAGENTS):
         return "all_7_personas_invoked"
-    if invoked or int(rec.get("kids") or 0) > 0:
-        return "partial_delegation"
-    return "zero_delegation"
+    return "partial_delegation"
 
 
 def build_report(
@@ -3396,7 +3488,7 @@ def main() -> int:
                     expected_sha = str(t1_rec.get("review_sha256") or "")
                     if rbytes is None:
                         vjson, ureason, bcount = None, "missing_review_file", 0
-                    elif expected_sha and hashlib.sha256(rbytes).hexdigest() != expected_sha:
+                    elif not expected_sha or hashlib.sha256(rbytes).hexdigest() != expected_sha:
                         vjson, ureason, bcount = None, "review_digest_mismatch", 0
                     else:
                         review_text = rbytes.decode("utf-8", errors="replace")

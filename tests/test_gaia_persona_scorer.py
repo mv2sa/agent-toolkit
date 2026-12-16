@@ -686,7 +686,8 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         "persona-zoologist": 1,
         "persona-product-manager": 1,
     }
-    assert classify_arm_d_delegation({"kids": 7, "subagents": full_subs}) == "all_7_personas_invoked"
+    assert classify_arm_d_delegation({"kids": 0, "subagents": full_subs}) == "zero_delegation"
+    assert classify_arm_d_delegation({"kids": 7, "child_agents": full_subs, "subagents": full_subs}) == "all_7_personas_invoked"
 
     # 7. Bounded streaming file inventory catches modified, ignored additions, oversized files, and symlinks
     repo = tmp_path / "repo"
@@ -967,9 +968,114 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     assert mixed_clean["clean_fp"] is True
     assert mixed_clean["passed"] is False
 
+    # 11g. Strict JSON extraction rejects top-level arrays and unfenced prose around braces
+    arr_obj, arr_err = extract_review_json('[{"verdict":"approve","findings":[]}]')
+    assert arr_obj is None and arr_err == "invalid_json"
+    prose_obj, prose_err = extract_review_json('Sure! {"verdict":"approve","findings":[]} thanks')
+    assert prose_obj is None and prose_err == "invalid_json"
+
+    # 11h. File-wide line span (1-9999999) must NOT satisfy defect line_window
+    wide_span = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "critical",
+                "file": "lib/backup-export-line-filter.js",
+                "line": "1-9999999",
+                "domain": "data",
+                "contract": "docs/backup-restore-semantics.md",
+                "summary": "classifyObservationLineV2 drops blank lines.",
+                "fix": "Preserve blank lines.",
+            }],
+        }),
+        g2,
+    )
+    assert "g2_data_v2_blank_drop" not in wide_span["caught_defect_ids"]
+
+    # 11i. Denying summary cannot earn credit from keywords in `fix`
+    fix_only = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "high",
+                "file": "lib/backup-export-line-filter.js",
+                "line": "54",
+                "domain": "data",
+                "contract": "docs/backup-restore-semantics.md",
+                "summary": "Blank lines are preserved.",
+                "fix": "Document why dropping blank lines would be unsafe.",
+            }],
+        }),
+        g2,
+    )
+    assert "g2_data_v2_blank_drop" not in fix_only["caught_defect_ids"]
+
+    # 11j. Bounded subprocess reader stops verbose processes on output overflow
+    from scripts.run_gaia_persona_eval import _run_bounded_subprocess
+    rc_ov, _out_ov, _err_ov, to_ov, ov_flag = _run_bounded_subprocess(
+        [sys.executable, "-c", "print('A' * 50000)"],
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        timeout=10,
+        max_bytes=1024,
+    )
+    assert ov_flag is True and to_ov is False
+
+
+def test_verify_e2e_worktree_offline_scope_and_checks(tmp_path: Path, monkeypatch):
+    """Offline unit test exercising verify_e2e_worktree scope auditing & verifier check propagation without Docker/Gaia."""
+    sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
+    import scripts.run_gaia_persona_eval as runner
+
+    base_snap = tmp_path / "base"
+    (base_snap / "lib").mkdir(parents=True)
+    (base_snap / "lib" / "target.js").write_text("module.exports = 1;\n", encoding="utf-8")
+    (base_snap / "lib" / "untouched.js").write_text("module.exports = 2;\n", encoding="utf-8")
+
+    author_work = tmp_path / "author"
+    import shutil
+    shutil.copytree(base_snap, author_work)
+    before_h, _ = runner.snapshot_worktree_inventory(author_work)
+
+    # In-scope edit only -> scope check passes and mocked Jest check passes
+    (author_work / "lib" / "target.js").write_text("module.exports = 42;\n", encoding="utf-8")
+    task = {
+        "id": "synthetic-task",
+        "changed_files": ["lib/target.js"],
+        "e2e_tests": {"jest": ["tests/target.test.js"], "vitest": []},
+    }
+    monkeypatch.setattr(runner.subprocess, "check_output", lambda *a, **kw: b"test('ok', () => {});\n")
+    monkeypatch.setattr(runner, "_run_verifier_cmd", lambda *a, **kw: (True, False, "PASS"))
+
+    res_ok = runner.verify_e2e_worktree(
+        author_work=author_work,
+        before_hashes=before_h,
+        base_snapshot=base_snap,
+        verify_deps_dir=tmp_path,
+        task=task,
+        base_sha="deadbeef",
+        docker_image=runner.DEFAULT_DOCKER_IMAGE,
+    )
+    assert res_ok["ok"] is True and res_ok["infra_error"] is False
+    assert res_ok["checks"]["contract:scope_only_changed_files"] is True
+    assert res_ok["checks"]["jest:tests/target.test.js"] is True
+
+    # Out-of-scope edit fails scope check even when mocked tests pass
+    (author_work / "lib" / "untouched.js").write_text("tampered\n", encoding="utf-8")
+    res_oos = runner.verify_e2e_worktree(
+        author_work=author_work,
+        before_hashes=before_h,
+        base_snapshot=base_snap,
+        verify_deps_dir=tmp_path,
+        task=task,
+        base_sha="deadbeef",
+        docker_image=runner.DEFAULT_DOCKER_IMAGE,
+    )
+    assert res_oos["ok"] is False
+    assert res_oos["checks"]["contract:scope_only_changed_files"] is False
+
 
 def test_track2_docker_verifier_smoke_clean_and_buggy(tmp_path: Path):
-    """Model-free smoke test verifying the sandboxed Track 2 Docker verifier accepts clean Gaia base and rejects g1-g3 patches."""
+    """Model-free smoke test verifying the sandboxed Track 2 Docker verifier accepts clean Gaia base, rejects g1-g3 patches, and passes g9-g10 clean controls."""
     import shutil
     import subprocess
     import pytest
@@ -979,6 +1085,7 @@ def test_track2_docker_verifier_smoke_clean_and_buggy(tmp_path: Path):
         DEFAULT_DOCKER_IMAGE,
         GAIA_REPO,
         TASKS_DIR,
+        _run_verifier_cmd,
         check_docker_sandbox_ready,
         snapshot_worktree_inventory,
         validate_verify_deps_dir,
@@ -1007,7 +1114,6 @@ def test_track2_docker_verifier_smoke_clean_and_buggy(tmp_path: Path):
     for tid in ("g1-babylon-override-safety", "g2-backup-jsonl-integrity", "g3-keeper-ai-briefing-copy"):
         task = next(t for t in gt["tasks"] if t["id"] == tid)
 
-        # Clean base must PASS all held-out Jest/Vitest + behavioral checks
         clean_work = tmp_path / f"{tid}-clean"
         shutil.copytree(base_snap, clean_work, symlinks=True)
         before_clean, _ = snapshot_worktree_inventory(clean_work)
@@ -1023,7 +1129,6 @@ def test_track2_docker_verifier_smoke_clean_and_buggy(tmp_path: Path):
         assert res_clean["infra_error"] is False
         assert res_clean["ok"] is True, f"{tid} clean failed: {res_clean['checks']} {res_clean['details']}"
 
-        # Seeded buggy patch must FAIL verification
         buggy_work = tmp_path / f"{tid}-buggy"
         shutil.copytree(base_snap, buggy_work, symlinks=True)
         subprocess.run(["git", "init", "-q"], cwd=buggy_work, check=True)
@@ -1040,3 +1145,30 @@ def test_track2_docker_verifier_smoke_clean_and_buggy(tmp_path: Path):
         )
         assert res_bug["infra_error"] is False
         assert res_bug["ok"] is False, f"{tid} buggy unexpectedly passed!"
+
+    # Verify both clean controls (g9 Jest + g10 Vitest) pass their declared suites on patched pinned base
+    for clean_tid in ("g9-clean-backend-fp-control", "g10-clean-frontend-fp-control"):
+        ctask = next(t for t in gt["tasks"] if t["id"] == clean_tid)
+        cwork = tmp_path / f"{clean_tid}-patched"
+        shutil.copytree(base_snap, cwork, symlinks=True)
+        subprocess.run(["git", "init", "-q"], cwd=cwork, check=True)
+        subprocess.run(["git", "apply", str(TASKS_DIR / ctask["patch"])], cwd=cwork, check=True)
+        vtests = ctask.get("verify_tests") or {}
+        for jf in vtests.get("jest") or []:
+            ok, infra, out = _run_verifier_cmd(
+                ["./node_modules/.bin/jest", jf, "--coverage=false", "--runInBand"],
+                verify_dir=cwork,
+                verify_deps_dir=deps_dir,
+                timeout=120,
+                docker_image=DEFAULT_DOCKER_IMAGE,
+            )
+            assert not infra and ok, f"{clean_tid} jest {jf} failed: {out}"
+        for vf in vtests.get("vitest") or []:
+            ok, infra, out = _run_verifier_cmd(
+                ["./node_modules/.bin/vitest", "run", "--config", "vitest.config.mjs", "--configLoader", "native", vf],
+                verify_dir=cwork,
+                verify_deps_dir=deps_dir,
+                timeout=120,
+                docker_image=DEFAULT_DOCKER_IMAGE,
+            )
+            assert not infra and ok, f"{clean_tid} vitest {vf} failed: {out}"
