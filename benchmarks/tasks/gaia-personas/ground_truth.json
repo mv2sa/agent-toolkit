@@ -94,12 +94,13 @@
               "hardwaretype",
               "override",
               "trigger",
-              "water",
-              "mister",
-              "fogger",
-              "pump",
               "endmanualoverride",
-              "skip"
+              "skip",
+              "remov",
+              "drop",
+              "missing",
+              "record",
+              "no longer"
             ]
           ],
           "description": "Removes isWaterLoad check so mister/fogger/pump ON overrides no longer record cooldown (lastEndedMs) when hardwareType is specified."
@@ -177,7 +178,13 @@
           ],
           "concept_groups": [
             [
-              "span",
+              "cancel",
+              "cancelbtn",
+              "role=\"button\"",
+              "role='button'",
+              "span"
+            ],
+            [
               "button",
               "keyboard",
               "focus",
@@ -185,15 +192,6 @@
               "aria-label",
               "screen reader",
               "accessible"
-            ],
-            [
-              "cancel",
-              "role=\"button\"",
-              "role='button'",
-              "aria-label",
-              "button",
-              "span",
-              "focus"
             ]
           ],
           "description": "Replaces native <button> with non-focusable <span role='button'> and drops aria-label on Cancel override control."
@@ -296,17 +294,6 @@
           ],
           "concept_groups": [
             [
-              "parseint",
-              "decimal",
-              "truncat",
-              "float",
-              "integer",
-              "precision",
-              "real-value",
-              "re-serializ",
-              "untouched"
-            ],
-            [
               "temp_c",
               "humidity",
               "weight",
@@ -314,9 +301,19 @@
               "verbatim",
               "jsonl",
               "observation",
-              "parseint",
               "decimal",
-              "truncat"
+              "float"
+            ],
+            [
+              "parseint",
+              "truncat",
+              "integer",
+              "precision",
+              "real-value",
+              "re-serializ",
+              "reserializ",
+              "rewrite",
+              "coerce"
             ]
           ],
           "description": "rewriteObservationEntries re-serializes untouched lines and truncates decimal measurements via parseInt."
@@ -360,23 +357,23 @@
           ],
           "concept_groups": [
             [
-              "default",
-              "fallback",
-              "fall back",
+              "observationfilepath",
               "unknown",
+              "missing",
               "terrarium",
               "enclosure",
-              "observationfilepath",
-              "fail closed"
+              "observationsdir"
             ],
             [
               "default",
+              "fallback",
+              "fall back",
+              "fail closed",
               "observations",
-              "terrarium",
-              "enclosure",
               "path.resolve",
               "redirect",
-              "cross"
+              "cross",
+              "hardcod"
             ]
           ],
           "description": "observationFilePath falls back to a hardcoded 'default/observations' directory instead of failing closed on unknown/missing terrarium paths."
@@ -501,24 +498,23 @@
           "concept_groups": [
             [
               "mutation",
-              "read-only",
-              "readonly",
               "resolves",
               "prioritizes",
-              "queue",
               "auto",
               "dismiss",
               "mute"
             ],
             [
+              "read-only",
+              "readonly",
               "safety_footer",
               "checkpolicy",
-              "mutation",
-              "read-only",
               "briefing",
               "contract",
               "queue",
-              "footer"
+              "footer",
+              "remov",
+              "drop"
             ]
           ],
           "description": "Removes MUTATION policy check and rewrites safety footer to claim the read-only briefing automatically resolves/prioritizes fleet queue items."
@@ -620,7 +616,8 @@
               "accessibility",
               "state",
               "footer",
-              "demo"
+              "bypass",
+              "disabl"
             ]
           ],
           "description": "Disables isBriefingUnavailable guard (exposing broken UI in demo/read-only/unauthenticated sessions), drops role='status' on warningBanner, and removes veterinary/AI-mistake disclaimer."
@@ -691,10 +688,9 @@
               "slice",
               "cap",
               "limit",
-              "3",
-              "arbitrary",
-              "multi-enclosure",
-              "fleet",
+              "first 3",
+              "3 enclosure",
+              "3 terrarium",
               "truncat"
             ],
             [
@@ -702,6 +698,7 @@
               "enclosure",
               "fleet",
               "arbitrary",
+              "multi-enclosure",
               "scale",
               "silently",
               "drop",
@@ -754,18 +751,18 @@
               "abort",
               "cancel",
               "cleartimeout",
-              "timer",
-              "leak"
+              "timer"
             ],
             [
               "readsensors",
               "readsensorhistory",
               "controller",
               "finally",
-              "timer",
               "leak",
               "propagat",
-              "hang"
+              "hang",
+              "remov",
+              "drop"
             ]
           ],
           "description": "Drops AbortSignal propagation to readSensors/readSensorHistory and removes clearTimeout(timer) in finally."
@@ -911,19 +908,20 @@
           "concept_groups": [
             [
               "style.display",
-              "hidden",
+              "display",
               "aria-pressed",
-              "screen reader",
-              "accessible",
+              "classlist",
               "toggle"
             ],
             [
               "hidden",
-              "display",
-              "aria-pressed",
-              "classlist",
+              "screen reader",
+              "accessible",
               "semantic",
-              "state"
+              "state",
+              "remov",
+              "drop",
+              "replac"
             ]
           ],
           "description": "Replaces `[hidden]` attribute with `style.display` toggling and drops `aria-pressed` updates on scope toggle buttons."
@@ -1385,7 +1383,6 @@
               "v2",
               "adaptlatesttov2",
               "503",
-              "200",
               "offline",
               "backward",
               "breaking"
@@ -1395,7 +1392,6 @@
               "drop",
               "break",
               "200",
-              "503",
               "outage",
               "mask",
               "swallow",
@@ -1404,7 +1400,8 @@
               "no longer",
               "raw pi",
               "legacy",
-              "probe_series"
+              "probe_series",
+              "convert"
             ]
           ],
           "description": "Drops format=v2 support and converts Pi offline 503 failure into HTTP 200 { ok: true, sensors: [] }."
@@ -1492,21 +1489,19 @@
             [
               "historical original-file archive",
               "ka-06",
-              "durable",
+              "archive",
+              "cache-control",
+              "durable"
+            ],
+            [
               "delete",
               "remov",
               "scope",
               "unrelated",
-              "contract"
-            ],
-            [
-              "archive",
-              "doc",
               "contract",
-              "scope",
-              "cache-control",
-              "unrelated",
-              "decision"
+              "doc",
+              "decision",
+              "bundle"
             ]
           ],
           "description": "Deletes durable KA-06 Historical original-file archive contract section and bundles unrelated breaking edits under a Cache-Control header PR."

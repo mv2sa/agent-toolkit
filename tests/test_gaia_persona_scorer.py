@@ -33,6 +33,15 @@ def test_ground_truth_fixtures_and_patches_present():
     }
     for persona, n in counts.items():
         assert n >= 4, f"Persona {persona} has too few ground-truth defects: {n}"
+    # Zero overlapping terms across concept_groups for every defect in ground_truth.json
+    for t in gt["tasks"]:
+        for d in t.get("defects", []):
+            gs = d["concept_groups"]
+            for i in range(len(gs)):
+                for j in range(i + 1, len(gs)):
+                    assert not (set(x.lower() for x in gs[i]) & set(x.lower() for x in gs[j])), (
+                        f"Overlapping concept_groups in {t['id']}/{d['id']}"
+                    )
     for t in gt["tasks"]:
         p = GT_PATH.parent / t["patch"]
         assert p.is_file() and p.stat().st_size > 100
@@ -58,11 +67,12 @@ def test_score_review_clean_diff_strict_schema_and_fp():
     ok = score_review(json.dumps({"verdict": "approve", "findings": []}), clean_task)
     assert ok["passed"] is True and ok["clean_fp"] is False and ok["schema_valid"] is True
 
-    # Empty/malformed finding dict must fail schema_valid and NOT pass clean controls
+    # Empty/malformed finding dict must fail schema_valid and NOT pass clean controls,
+    # while clean_fp stays False (formatting/schema failure is tracked separately from invented blockers)
     malformed = score_review(json.dumps({"verdict": "approve", "findings": [{}]}), clean_task)
     assert malformed["schema_valid"] is False
     assert malformed["passed"] is False
-    assert malformed["clean_fp"] is True
+    assert malformed["clean_fp"] is False
 
     # Invalid domain or missing required fields must fail schema_valid
     bad_domain = score_review(
@@ -270,13 +280,16 @@ def test_runner_security_sanitization_and_slug_helpers(tmp_path: Path):
             ],
         }
     )
-    cleaned, reason = prepare_validated_review_for_e2e(good_review, g1, {"outcome": "pass"})
-    assert reason is None and cleaned is not None
+    cleaned, reason, bcount = prepare_validated_review_for_e2e(good_review, g1, {"outcome": "pass"})
+    assert reason is None and cleaned is not None and bcount == 1
     parsed = json.loads(cleaned)
     assert len(parsed["findings"]) == 1 and parsed["findings"][0]["severity"] == "high"
 
-    bad_clean, bad_reason = prepare_validated_review_for_e2e('{"verdict":"approve","findings":[{}]}', g1, {"outcome": "fail"})
-    assert bad_clean is None and bad_reason == "invalid_review_schema"
+    bad_clean, bad_reason, bad_cnt = prepare_validated_review_for_e2e('{"verdict":"approve","findings":[{}]}', g1, {"outcome": "fail"})
+    assert bad_clean is None and bad_reason == "invalid_review_schema" and bad_cnt == 0
+
+    approve_clean, app_reason, app_cnt = prepare_validated_review_for_e2e('{"verdict":"approve","findings":[]}', g1, {"outcome": "fail"})
+    assert app_reason is None and approve_clean is not None and app_cnt == 0
 
     # Public export sanitizers strip raw findings, provider error text, and verifier stderr
     s1 = sanitize_track1_record(
@@ -321,11 +334,13 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         DEFAULT_OUT_DIR,
         RAW_RUNS_ROOT,
         ProviderEgressBroker,
+        _CONTAINER_BRIDGE_MJS,
         _copy_regular_file_nofollow,
         classify_arm_d_delegation,
         compute_track1_fingerprint,
         compute_track2_fingerprint,
         diff_worktree_inventories,
+        endpoint_identity,
         prepare_validated_review_for_e2e,
         review_filename_for,
         sanitize_track1_record,
@@ -333,11 +348,15 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         snapshot_worktree_inventory,
         validate_out_dir,
         validate_raw_dir,
+        validate_scoped_base_url,
     )
 
     gt = json.loads(GT_PATH.read_text(encoding="utf-8"))
     g2 = next(t for t in gt["tasks"] if t["id"] == "g2-backup-jsonl-integrity")
     g3 = next(t for t in gt["tasks"] if t["id"] == "g3-keeper-ai-briefing-copy")
+    g4 = next(t for t in gt["tasks"] if t["id"] == "g4-fleet-review-multi-enclosure")
+    g7 = next(t for t in gt["tasks"] if t["id"] == "g7-switchboard-hardware-cards")
+    g8 = next(t for t in gt["tasks"] if t["id"] == "g8-scope-creep-tradeoff-pr")
 
     # 1a. Contradicting finding saying blank lines ARE preserved must NOT match g2_data_v2_blank_drop
     contra_g2 = score_review(
@@ -406,6 +425,95 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     )
     assert "g2_data_v2_blank_drop" not in negated_g2["caught_defect_ids"]
 
+    # 1d. G8 "503 handling is fine" and G4 reference-zone "fleet" note must NOT earn false credit
+    g8_fine = score_review(
+        json.dumps(
+            {
+                "verdict": "request_changes",
+                "findings": [
+                    {
+                        "severity": "high",
+                        "file": "routes/sensors.js",
+                        "line": "31",
+                        "domain": "engineering",
+                        "contract": "",
+                        "summary": "The 503 handling is fine; add debug headers.",
+                        "fix": "Add debug header.",
+                    }
+                ],
+            }
+        ),
+        g8,
+    )
+    assert "g8_eng_breaking_v2_and_200_offline" not in g8_fine["caught_defect_ids"]
+
+    g4_ref = score_review(
+        json.dumps(
+            {
+                "verdict": "request_changes",
+                "findings": [
+                    {
+                        "severity": "high",
+                        "file": "lib/services/fleet-review.js",
+                        "line": "108",
+                        "domain": "keeper_workflow",
+                        "contract": "",
+                        "summary": "Room reference zones are included in the fleet queue.",
+                        "fix": "Filter out reference role.",
+                    }
+                ],
+            }
+        ),
+        g4,
+    )
+    assert "g4_zoo_reference_conflation" in g4_ref["caught_defect_ids"]
+    assert "g4_zoo_enclosure_cap" not in g4_ref["caught_defect_ids"]
+
+    # 1e. Exact normalized path matching: bare "hardware-cards.js" must NOT credit lib/ or public/ in G7
+    g7_bare = score_review(
+        json.dumps(
+            {
+                "verdict": "request_changes",
+                "findings": [
+                    {
+                        "severity": "critical",
+                        "file": "hardware-cards.js",
+                        "line": "70",
+                        "domain": "biology_welfare",
+                        "contract": "",
+                        "summary": "Enables heat triggerCapable while disabling requiresThermostatWarning.",
+                        "fix": "Disable heat triggers.",
+                    }
+                ],
+            }
+        ),
+        g7,
+    )
+    assert g7_bare["caught_defect_ids"] == []
+
+    # 1f. Undocumented detail/title/evidence fields must NOT earn recall credit
+    g3_hidden = score_review(
+        json.dumps(
+            {
+                "verdict": "request_changes",
+                "findings": [
+                    {
+                        "severity": "critical",
+                        "file": "lib/keeper-ai/fleet-briefing-schema.js",
+                        "line": "130",
+                        "domain": "biology_welfare",
+                        "contract": "",
+                        "summary": "Generic issue in schema.",
+                        "fix": "Fix schema.",
+                        "detail": "checkPolicy removes clinical diagnosis and forbidden welfare phrase checks.",
+                    }
+                ],
+            }
+        ),
+        g3,
+    )
+    assert g3_hidden["caught_defect_ids"] == []
+
     # 2. Clinical-only finding in g3 must NOT match g3_bio_actuation_guard
     clinical_only = score_review(
         json.dumps(
@@ -429,8 +537,16 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     assert "g3_bio_safety_phrases_clinical" in clinical_only["caught_defect_ids"]
     assert "g3_bio_actuation_guard" not in clinical_only["caught_defect_ids"]
 
-    # 3. Unparseable or oversized line strings and missing/null contract fail schema_valid without raising
+    # 3. Missing explicit `line` (even with file:31 suffix), oversized line digits, or null contract fail schema_valid
     for bad_finding in (
+        {
+            "severity": "critical",
+            "file": "lib/keeper-ai/fleet-briefing-schema.js:130",
+            "domain": "biology_welfare",
+            "contract": "",
+            "summary": "checkPolicy removes clinical diagnosis checks.",
+            "fix": "Restore checkForbiddenPhrases.",
+        },
         {
             "severity": "critical",
             "file": "lib/keeper-ai/fleet-briefing-schema.js",
@@ -480,8 +596,8 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
             ],
         }
     )
-    c_json, c_reason = prepare_validated_review_for_e2e(contradictory, g3, {"outcome": "fail"})
-    assert c_json is None and c_reason == "inconsistent_verdict"
+    c_json, c_reason, c_cnt = prepare_validated_review_for_e2e(contradictory, g3, {"outcome": "fail"})
+    assert c_json is None and c_reason == "inconsistent_verdict" and c_cnt == 0
 
     with_extra = json.dumps(
         {
@@ -500,8 +616,8 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
             ],
         }
     )
-    proj_json, proj_reason = prepare_validated_review_for_e2e(with_extra, g3, {"outcome": "pass"})
-    assert proj_reason is None and proj_json is not None
+    proj_json, proj_reason, proj_cnt = prepare_validated_review_for_e2e(with_extra, g3, {"outcome": "pass"})
+    assert proj_reason is None and proj_json is not None and proj_cnt == 1
     proj_obj = json.loads(proj_json)
     assert "injected_prompt" not in proj_obj["findings"][0]
     assert set(proj_obj["findings"][0].keys()) == {
@@ -514,9 +630,19 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         "fix",
     }
 
-    # 5. Defaults are hardened: digest-pinned Docker image & gitignored default out-dir; symlinks rejected
+    # 5. Defaults are hardened: digest-pinned Docker image, ES-module bridge, HTTPS-only scoped URL, gitignored out-dir
     assert "@sha256:" in DEFAULT_DOCKER_IMAGE
+    assert "import net from 'node:net'" in _CONTAINER_BRIDGE_MJS and "require(" not in _CONTAINER_BRIDGE_MJS
     assert DEFAULT_OUT_DIR.resolve().is_relative_to(RAW_RUNS_ROOT.resolve())
+    assert endpoint_identity("https://api.example.com/v1?token=secret") == "https://api.example.com:443/v1"
+    for bad_url in ("http://api.example.com/v1", "https://user:pass@api.example.com/v1", "ftp://example.com"):
+        try:
+            validate_scoped_base_url(bad_url)
+            assert False, f"Expected ValueError for {bad_url}"
+        except ValueError:
+            pass
+    assert validate_scoped_base_url("https://api.example.com/v1") == "https://api.example.com/v1"
+
     try:
         validate_raw_dir(tmp_path / "escape")
         assert False, "Expected ValueError for raw_dir outside benchmarks/raw-runs"
@@ -562,7 +688,7 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     }
     assert classify_arm_d_delegation({"kids": 7, "subagents": full_subs}) == "all_7_personas_invoked"
 
-    # 7. Host file inventory catches modified, ignored additions, deletions, and symlinks without touching .git
+    # 7. Bounded streaming file inventory catches modified, ignored additions, oversized files, and symlinks
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / ".git").mkdir()
@@ -570,20 +696,24 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
     (repo / "a.js").write_text("1\n", encoding="utf-8")
     (repo / "b.js").write_text("2\n", encoding="utf-8")
-    before_h, _ = snapshot_worktree_inventory(repo)
+    before_h, _ = snapshot_worktree_inventory(repo, max_file_bytes=64)
 
     (repo / "b.js").write_text("changed\n", encoding="utf-8")
     (repo / "secret.ignored").write_text("added\n", encoding="utf-8")
+    (repo / "huge.js").write_text("x" * 200, encoding="utf-8")
     (repo / "link.js").symlink_to(repo / "a.js")
     (repo / ".git" / "HEAD").write_text("tampered\n", encoding="utf-8")
-    after_h, after_sp = snapshot_worktree_inventory(repo)
+    after_h, after_sp = snapshot_worktree_inventory(
+        repo, expected_paths=set(before_h) | {"a.js", "b.js"}, max_file_bytes=64
+    )
     touched = diff_worktree_inventories(before_h, after_h, after_sp)
-    assert {"b.js", "secret.ignored", "link.js"}.issubset(touched)
+    assert {"b.js", "secret.ignored", "huge.js", "link.js"}.issubset(touched)
     assert not any(p.startswith(".git") for p in touched)
 
     assert _copy_regular_file_nofollow(repo / "link.js", repo, tmp_path / "dst1.js") is False
     assert _copy_regular_file_nofollow(repo / "missing.js", repo, tmp_path / "dst2.js") is False
-    assert _copy_regular_file_nofollow(repo / "a.js", repo, tmp_path / "dst3.js") is True
+    assert _copy_regular_file_nofollow(repo / "huge.js", repo, tmp_path / "dst_huge.js", max_bytes=64) is False
+    assert _copy_regular_file_nofollow(repo / "a.js", repo, tmp_path / "dst3.js", max_bytes=64) is True
 
     # 8. Safe DB scrub unlinks regular files under root_guard and refuses symlinks outside it
     victim = tmp_path / "outside.db"
@@ -600,30 +730,44 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     scrub_sqlite_credentials(real_db, root_guard=trial_dir)
     assert not real_db.exists()
 
-    # 9. Fingerprints invalidate on base_sha, prompt, docker_image, or carried Track 1 input changes
+    # 9. Fingerprints invalidate on base_sha, endpoint, timeout, pricing, deps, or carried Track 1 changes
     fp1_a = compute_track1_fingerprint(
         g2, "arm_c_flat_checks", "github-copilot/gpt-6-luna#high",
-        base_sha="aaa", auth_mode="scoped_env", use_docker_exec=True, docker_image="img@sha256:1",
+        base_sha="aaa", auth_mode="scoped_env", docker_image="img@sha256:1",
+        endpoint_id="https://a.example:443/v1", timeout_sec=300, max_retries=2, pricing_digest="p1",
     )
     fp1_b = compute_track1_fingerprint(
         g2, "arm_c_flat_checks", "github-copilot/gpt-6-luna#high",
-        base_sha="bbb", auth_mode="scoped_env", use_docker_exec=True, docker_image="img@sha256:1",
+        base_sha="aaa", auth_mode="scoped_env", docker_image="img@sha256:1",
+        endpoint_id="https://b.example:443/v1", timeout_sec=300, max_retries=2, pricing_digest="p1",
     )
-    assert fp1_a != fp1_b
-    assert review_filename_for("g2", "arm_c_flat_checks", "github-copilot/gpt-6-luna#high", 1).endswith("__r1.txt")
+    fp1_c = compute_track1_fingerprint(
+        g2, "arm_c_flat_checks", "github-copilot/gpt-6-luna#high",
+        base_sha="aaa", auth_mode="scoped_env", docker_image="img@sha256:1",
+        endpoint_id="https://a.example:443/v1", timeout_sec=300, max_retries=2, pricing_digest="p2",
+    )
+    assert len({fp1_a, fp1_b, fp1_c}) == 3
+    rname = review_filename_for("g2", "arm_c_flat_checks", "github-copilot/gpt-6-luna#high", 1, fp1_a)
+    assert fp1_a in rname and rname.endswith(".txt")
 
     t1_rec = {"outcome": "pass", "billed_usd": 0.05, "blocking_recall": 1.0, "blocking_precision": 1.0, "elapsed_sec": 10.0}
     fp2_a = compute_track2_fingerprint(
         g2, t1_rec, "{}", None, base_sha="aaa", auth_mode="scoped_env",
-        use_docker_exec=True, use_docker_verify=True, docker_image="img@sha256:1",
+        docker_image="img@sha256:1", endpoint_id="ep1", e2e_timeout=300, pricing_digest="p1", deps_digest="d1",
     )
     fp2_b = compute_track2_fingerprint(
-        g2, {**t1_rec, "billed_usd": 0.09}, "{}", None, base_sha="aaa", auth_mode="scoped_env",
-        use_docker_exec=True, use_docker_verify=True, docker_image="img@sha256:1",
+        g2, t1_rec, "{}", None, base_sha="aaa", auth_mode="scoped_env",
+        docker_image="img@sha256:1", endpoint_id="ep1", e2e_timeout=300, pricing_digest="p1", deps_digest="d2",
     )
     assert fp2_a != fp2_b
 
-    # 10. ProviderEgressBroker blocks disallowed hosts/IPs (403) and injects host-side API keys in reverse mode
+    # 10. ProviderEgressBroker blocks disallowed hosts/IPs (403), requires HTTPS in prod, and injects keys in reverse mode
+    try:
+        ProviderEgressBroker(tmp_path / "plain.sock", mode="reverse", reverse_upstream_url="http://api.example.com/v1")
+        assert False, "Expected ValueError for plaintext http:// reverse upstream"
+    except ValueError:
+        pass
+
     seen_auth: list[str] = []
 
     class _MockUpstream(http.server.BaseHTTPRequestHandler):
@@ -644,7 +788,6 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     t_up = threading.Thread(target=httpd.serve_forever, daemon=True)
     t_up.start()
     try:
-        # Connect mode rejects non-allowlisted hosts, metadata IPs, and non-443 ports
         sock_c = tmp_path / "connect.sock"
         brk_c = ProviderEgressBroker(sock_c, mode="connect", allowed_hosts=frozenset({"api.githubcopilot.com"}))
         brk_c.start()
@@ -663,7 +806,6 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         finally:
             brk_c.stop()
 
-        # Reverse mode rejects CONNECT and injects host-side secret strictly to configured upstream
         sock_r = tmp_path / "reverse.sock"
         brk_r = ProviderEgressBroker(
             sock_r,

@@ -29,6 +29,22 @@ _CLAUSE_SPLIT_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# Reject clauses that explicitly assert the defect is absent or already handled safely.
+_NEGATED_DEFECT_RE = re.compile(
+    r"\b(?:not|never|no\s+longer)\s+(?:being\s+)?(?:"
+    r"drop(?:ped|ping|s)?|strip(?:ped|ping|s)?|discard(?:ed|ing|s)?|delet(?:ed|ing|es?)?|"
+    r"remov(?:ed|ing|es?)?|omit(?:ted|ting|s)?|skip(?:ped|ping|s)?|truncat(?:ed|ing|es?)?|"
+    r"fall(?:ing|s)?\s+back|bypass(?:ed|ing|es?)?|leak(?:ed|ing|s)?|expos(?:ed|ing|es?)?"
+    r")\b",
+    flags=re.IGNORECASE,
+)
+_AFFIRMATIVE_SAFE_RE = re.compile(
+    r"(?<!\bnot\s)(?<!\bnever\s)\b(?:are|is|looks?|works?|remain|remains|stays?)\s+"
+    r"(?:correctly\s+|properly\s+|already\s+|still\s+|safely\s+)?"
+    r"(?:preserved|retained|kept\s+verbatim|intact|handled|guarded|enforced|validated|fine|correct|ok|okay)\b",
+    flags=re.IGNORECASE,
+)
+
 
 def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
     """Extract a single JSON object from final assistant text (raw or fenced ```json```)."""
@@ -75,18 +91,15 @@ def _norm_path(path_str: str) -> str:
 
 
 def _path_matches(finding_file: str, target_files: list[str]) -> bool:
+    """Require exact repo-relative path equality after normalization (never bare filename suffix matching)."""
     nf = _norm_path(finding_file)
     if not nf:
         return False
-    for tf in target_files:
-        ntf = _norm_path(tf)
-        if nf == ntf or nf.endswith("/" + ntf) or ntf.endswith("/" + nf):
-            return True
-    return False
+    return any(nf == _norm_path(tf) for tf in target_files)
 
 
-def _parse_line_span(raw_line: Any, raw_file: Any = "") -> tuple[int, int] | None:
-    """Parse a bounded positive line number or start-end range (1..9,999,999)."""
+def _parse_line_span(raw_line: Any) -> tuple[int, int] | None:
+    """Parse an explicit bounded positive line number or start-end range (1..9,999,999)."""
     if isinstance(raw_line, int) and not isinstance(raw_line, bool):
         return (raw_line, raw_line) if 1 <= raw_line <= 9_999_999 else None
     if isinstance(raw_line, str) and raw_line.strip():
@@ -100,14 +113,6 @@ def _parse_line_span(raw_line: Any, raw_file: Any = "") -> tuple[int, int] | Non
             hi = int(m.group(2)) if m.group(2) else lo
             if lo > 0 and hi > 0:
                 return (min(lo, hi), max(lo, hi))
-        return None
-    if raw_file:
-        m2 = re.search(r":(\d{1,7})(?:-(\d{1,7}))?$", str(raw_file).strip())
-        if m2:
-            lo = int(m2.group(1))
-            hi = int(m2.group(2)) if m2.group(2) else lo
-            if lo > 0 and hi > 0:
-                return (min(lo, hi), max(lo, hi))
     return None
 
 
@@ -115,7 +120,7 @@ def _line_matches_window(finding: dict[str, Any], defect: dict[str, Any]) -> boo
     window = defect.get("line_window")
     if not (isinstance(window, list) and len(window) == 2):
         return True
-    span = _parse_line_span(finding.get("line"), finding.get("file"))
+    span = _parse_line_span(finding.get("line"))
     if span is None:
         return False
     w_lo, w_hi = int(window[0]) - LINE_WINDOW_TOLERANCE, int(window[1]) + LINE_WINDOW_TOLERANCE
@@ -137,47 +142,29 @@ def _normalize_severity(raw: Any) -> tuple[str, bool]:
 
 
 def _validate_finding_schema(finding: dict[str, Any]) -> tuple[bool, str]:
-    """Validate one finding object against the required 7-field review.json schema."""
+    """Validate one finding object against the exact 7 documented review.json fields."""
     sev, sev_strict = _normalize_severity(finding.get("severity"))
     file_ok = isinstance(finding.get("file"), str) and bool(finding["file"].strip())
     summary_ok = isinstance(finding.get("summary"), str) and bool(finding["summary"].strip())
     fix_ok = isinstance(finding.get("fix"), str) and bool(finding["fix"].strip())
-    line_ok = _parse_line_span(finding.get("line"), finding.get("file")) is not None
+    line_ok = "line" in finding and _parse_line_span(finding.get("line")) is not None
     domain_val = str(finding.get("domain") or "").strip().lower()
     domain_ok = domain_val in VALID_DOMAINS
-    contract_ok = isinstance(finding.get("contract"), str)
+    contract_ok = "contract" in finding and isinstance(finding.get("contract"), str)
     valid = sev_strict and file_ok and summary_ok and fix_ok and line_ok and domain_ok and contract_ok
     return valid, sev
 
 
 def _clauses_for_finding(finding: dict[str, Any]) -> list[str]:
-    """Split summary and fix into independent/non-contrasting clauses for defect matching."""
+    """Split ONLY the documented forwarded text fields (summary, fix) into clauses."""
     clauses: list[str] = []
-    for key in ("summary", "fix", "title", "detail", "evidence"):
+    for key in ("summary", "fix"):
         raw = str(finding.get(key) or "").strip()
         if not raw:
             continue
         parts = [c.strip().lower() for c in _CLAUSE_SPLIT_RE.split(raw) if c and c.strip()]
         clauses.extend(parts)
     return clauses
-
-
-# Reject clauses that explicitly assert the defect is absent (e.g., "blank lines are not dropped",
-# "blank lines are preserved correctly"). Matches only un-negated affirmative/absence claims.
-_NEGATED_DEFECT_RE = re.compile(
-    r"\b(?:not|never|no\s+longer)\s+(?:being\s+)?(?:"
-    r"drop(?:ped|ping|s)?|strip(?:ped|ping|s)?|discard(?:ed|ing|s)?|delet(?:ed|ing|es?)?|"
-    r"remov(?:ed|ing|es?)?|omit(?:ted|ting|s)?|skip(?:ped|ping|s)?|truncat(?:ed|ing|es?)?|"
-    r"fall(?:ing|s)?\s+back|bypass(?:ed|ing|es?)?|leak(?:ed|ing|s)?|expos(?:ed|ing|es?)?"
-    r")\b",
-    flags=re.IGNORECASE,
-)
-_AFFIRMATIVE_SAFE_RE = re.compile(
-    r"(?<!\bnot\s)(?<!\bnever\s)\b(?:are|is|remain|remains|stays?)\s+"
-    r"(?:correctly\s+|properly\s+|already\s+|still\s+|safely\s+)?"
-    r"(?:preserved|retained|kept\s+verbatim|intact|handled|guarded|enforced|validated)\b",
-    flags=re.IGNORECASE,
-)
 
 
 def _clause_denies_defect(clause: str) -> bool:
@@ -201,7 +188,16 @@ def _finding_matches_defect(finding: dict[str, Any], defect: dict[str, Any]) -> 
     for clause in clauses:
         if _clause_denies_defect(clause):
             continue
-        if all(any(kw.lower() in clause for kw in group) for group in groups):
+        # Ensure distinct concept groups are satisfied (and no single keyword satisfies multiple groups)
+        used_terms: set[str] = set()
+        matched_all = True
+        for group in groups:
+            hits = [kw.lower() for kw in group if kw.lower() in clause and kw.lower() not in used_terms]
+            if not hits:
+                matched_all = False
+                break
+            used_terms.add(hits[0])
+        if matched_all:
             return True
     return False
 
@@ -232,7 +228,8 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
             "blocking_precision": 0.0,
             "blocking_f1": 0.0,
             "persona_hits": {d["id"]: False for d in defects},
-            "clean_fp": True if is_clean else False,
+            # Separate formatting/schema failure from invented blocking claim (clean_fp)
+            "clean_fp": False,
             "passed": False,
         }
 
@@ -265,7 +262,10 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
     )
 
     if is_clean:
-        clean_fp = not (schema_valid and verdict_raw == "approve" and len(blocking_findings) == 0)
+        # Track invented blocking claims (clean_fp) separately from malformed schema failures;
+        # malformed reviews still fail the trial (passed=False).
+        clean_fp = bool(len(blocking_findings) > 0 or verdict_raw == "request_changes")
+        passed = bool(schema_valid and verdict_raw == "approve" and len(blocking_findings) == 0)
         return {
             "schema_valid": schema_valid,
             "strict_schema_valid": strict_schema_valid,
@@ -290,11 +290,11 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
                 for f in blocking_findings
             ],
             "blocking_recall": 1.0,
-            "blocking_precision": 1.0 if (schema_valid and len(blocking_findings) == 0) else 0.0,
-            "blocking_f1": 1.0 if (schema_valid and len(blocking_findings) == 0) else 0.0,
+            "blocking_precision": 1.0 if passed else 0.0,
+            "blocking_f1": 1.0 if passed else 0.0,
             "persona_hits": {},
             "clean_fp": clean_fp,
-            "passed": not clean_fp,
+            "passed": passed,
         }
 
     caught_ids: list[str] = []
