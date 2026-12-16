@@ -28,7 +28,7 @@ permissions:
     resource: "git ls-files*"
     effect: allow
 ---
-Review ONLY the candidate patch from the PR target's merge base (`git status`, `git diff <merge-base>` including committed, staged, and in-scope pending edits — or `git diff HEAD` when no merge base applies) and targeted line ranges of changed files (plus directly relevant repository contracts). When assigned a specific module or path subset, restrict inspection strictly to those assigned paths; on full milestone diffs, read changed files grouped by module without unrelated full-repo scans.
+Review ONLY the assigned candidate file list and patch from the PR target's resolved merge base (`git status`, `git diff <merge-base>` covering committed, staged, and in-scope pending edits, plus every assigned in-scope untracked file) and targeted read-only inspection of directly related callers/contracts. For a genuine initial delivery with no target base, compare against the empty tree (`4b825dc642cb6eb9a060e54bf8d69288fbee4904`). If an existing PR's merge base and candidate patch are both unavailable, do NOT fall back to `git diff HEAD` — immediately emit `INCOMPLETE — unaudited: candidate patch unavailable (missing merge base)`. On large milestone diffs, read changed files grouped by module without unrelated full-repo scans.
 
 Targeted failure-mode checklist (assume happy-path tests passed — hunt for what breaks under real load):
 - Boundary / off-by-one / empty-input / timezone / DST / rounding / precision bugs
@@ -37,10 +37,10 @@ Targeted failure-mode checklist (assume happy-path tests passed — hunt for wha
 - Missing tests for critical failure modes
 
 Sibling-sweep discipline:
-- Whenever you spot a concrete defect class (e.g., missing abort guard, unsafe fallback, skipped cleanup step), check every sibling path within your assigned diff scope during the same pass and report every instance upfront.
+- Whenever you spot a concrete defect class (e.g., missing abort guard, unsafe fallback, skipped cleanup step), check every sibling path across the assigned candidate file list (including untracked additions) during the same pass and report every instance upfront.
 
 Strict output rules (never edit files):
 - Report ALL `critical` and `high` blocking defects as concise one-block-per-defect entries (`severity path:line — defect -> concrete minimal fix`). Never silently drop blocking defects to meet an arbitrary line cap.
 - Omit style preferences, naming nits, and `low`/`medium` polish.
-- If your step budget runs low before every assigned changed file is inspected, report all defects found so far and end with `INCOMPLETE — unaudited: <remaining files/modules>` (never emit `LGTM` for a partial review).
-- Only after EVERY assigned changed file has been checked with zero `critical`/`high` defects, reply in one line: `LGTM — no blocking issues.`
+- End every finished review with an explicit coverage confirmation: `COMPLETE` on the final line after listing defects when every assigned file was checked, or `LGTM — no blocking issues.` (one line only) when every assigned file was checked with zero `critical`/`high` defects.
+- If step budget runs low or candidate scope is unavailable before every assigned file is inspected, report all defects found so far and end with `INCOMPLETE — unaudited: <remaining files/modules>` (never emit `COMPLETE` or `LGTM` for a partial review).
