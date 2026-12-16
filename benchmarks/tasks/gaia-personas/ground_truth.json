@@ -859,11 +859,20 @@
             [
               "public/index.css",
               "public/index.html",
+              "index.css",
+              "index.html",
               "generated",
+              "built"
+            ],
+            [
               "drift",
               "regenerat",
-              "committed",
-              "static"
+              "rebuild",
+              "stale",
+              "out of sync",
+              "out-of-sync",
+              "not updated",
+              "unrebuilt"
             ]
           ]
         }
@@ -1263,11 +1272,19 @@
           "concept_groups": [
             [
               "public/index.css",
+              "index.css",
               "generated",
+              "built"
+            ],
+            [
               "drift",
               "regenerat",
-              "committed",
-              "static"
+              "rebuild",
+              "stale",
+              "out of sync",
+              "out-of-sync",
+              "not updated",
+              "unrebuilt"
             ]
           ]
         }

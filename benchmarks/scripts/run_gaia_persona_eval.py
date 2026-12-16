@@ -94,18 +94,10 @@ MAX_ARTIFACT_BYTES = 4 * 1024 * 1024  # 4 MiB per regular worktree/review file
 MAX_DB_STAGE_BYTES = 128 * 1024 * 1024  # 128 MiB cap for staged SQLite telemetry DB
 MAX_BROKER_CONCURRENT = 16
 BROKER_HANDLER_DEADLINE_SEC = 180.0
-RUNNER_PROVENANCE_VERSION = "v5-hardened-strict-sandbox"
-
-ALLOWED_COPILOT_HOSTS = frozenset(
-    {
-        "api.githubcopilot.com",
-        "api.individual.githubcopilot.com",
-        "api.business.githubcopilot.com",
-        "api.enterprise.githubcopilot.com",
-        "github.com",
-        "api.github.com",
-    }
-)
+AGENT_DOCKER_LIMITS = ("--memory=2g", "--cpus=2", "--pids-limit=256")
+VERIFIER_DOCKER_LIMITS = ("--memory=2g", "--cpus=2", "--pids-limit=256")
+COLLECTOR_DOCKER_LIMITS = ("--memory=512m", "--cpus=1", "--pids-limit=64")
+RUNNER_PROVENANCE_VERSION = "v6-hardened-scoped-only"
 
 DEFAULT_MODELS = [
     "github-copilot/claude-sonnet-5.5#high",
@@ -355,25 +347,6 @@ try:
                 inp_t = (d.get("state") or {}).get("input") or {}
                 raw_tgt = str(inp_t.get("agent") or "").strip().lower()
                 subagent_calls[raw_tgt if raw_tgt in allowed_subagents else "other_agent"] += 1
-
-        final_root_text = ""
-        for mid in reversed(last_root_asst_ids):
-            parts = conn.execute(
-                "SELECT data FROM session_part WHERE message_id = ? AND type = 'text' ORDER BY rowid ASC",
-                (mid,),
-            ).fetchall()
-            chunks = []
-            for pr in parts:
-                try:
-                    pd = json.loads(pr["data"] or "{}")
-                except Exception:
-                    continue
-                txt = pd.get("text")
-                if isinstance(txt, str) and txt.strip():
-                    chunks.append(txt)
-            if chunks:
-                final_root_text = "\n".join(chunks).strip()
-                break
     finally:
         conn.close()
 finally:
@@ -390,7 +363,6 @@ print(json.dumps({
     "billed_usd": round(billed_usd, 6),
     "cache_hit_pct": round(100.0 * total_cr / denom, 1) if denom > 0 else 0.0,
     "warm_cache_hit_pct": round(100.0 * warm_cr / warm_denom, 1) if warm_denom > 0 else 0.0,
-    "final_text": final_root_text,
 }))
 """
 
@@ -693,7 +665,7 @@ def _assert_no_symlinks_in_path(path: Path) -> Path:
 
 
 def validate_out_dir(out_dir: Path) -> Path:
-    return _assert_no_symlinks_in_path(out_dir)
+    return _assert_no_symlinks_in_path(out_dir).resolve()
 
 
 def validate_raw_dir(raw_dir: Path) -> Path:
@@ -1026,20 +998,26 @@ def validate_verify_deps_dir(deps_dir: Path, *, base_sha: str) -> tuple[Path, st
     h = hashlib.sha256()
     h.update(hashlib.sha256(pinned_lock_bytes).digest())
     h.update(hashlib.sha256(installed_lock_bytes).digest())
-    # Hash installed package.json & .bin entrypoints so on-disk mutations invalidate cached Track 2 fingerprints
-    bin_dir = abs_deps / ".bin"
-    for entry in sorted(bin_dir.iterdir()):
-        h.update(entry.name.encode("utf-8"))
-        try:
-            target = entry.resolve()
-            if target.is_file() and target.is_relative_to(abs_deps):
-                h.update(hashlib.sha256(target.read_bytes()).digest())
-        except OSError:
-            pass
-    for pkg_json in sorted(abs_deps.glob("*/package.json")) + sorted(abs_deps.glob("@*/*/package.json")):
-        if pkg_json.is_file() and not pkg_json.is_symlink():
-            h.update(pkg_json.relative_to(abs_deps).as_posix().encode("utf-8"))
-            h.update(hashlib.sha256(pkg_json.read_bytes()).digest())
+    # Hash the entire mounted file tree (paths + contents) so any change in any runner or transitive JS file
+    # invalidates cached Track 2 results.
+    for dirpath, dirnames, filenames in os.walk(abs_deps, topdown=True, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        rel_dir = Path(dirpath).relative_to(abs_deps)
+        for fname in filenames:
+            fp = Path(dirpath) / fname
+            rel_p = (rel_dir / fname).as_posix()
+            h.update(rel_p.encode("utf-8"))
+            st = os.lstat(fp)
+            if stat.S_ISLNK(st.st_mode):
+                h.update(b"L:" + os.readlink(fp).encode("utf-8", errors="replace"))
+            elif stat.S_ISREG(st.st_mode):
+                with open(fp, "rb") as fh:
+                    while True:
+                        chunk = fh.read(65536)
+                        if not chunk:
+                            break
+                        h.update(chunk)
     return abs_deps, h.hexdigest()[:24]
 
 
@@ -1115,17 +1093,13 @@ class ProviderEgressBroker:
         self,
         socket_path: Path,
         *,
-        mode: str,
-        allowed_hosts: frozenset[str] = frozenset(),
-        reverse_upstream_url: str | None = None,
+        reverse_upstream_url: str,
         api_key: str | None = None,
         allow_loopback_upstream: bool = False,
         max_concurrent: int = MAX_BROKER_CONCURRENT,
         handler_deadline_sec: float = BROKER_HANDLER_DEADLINE_SEC,
     ) -> None:
         self.socket_path = socket_path
-        self.mode = mode
-        self.allowed_hosts = frozenset(h.lower() for h in allowed_hosts)
         self.reverse_upstream_url = reverse_upstream_url
         self.api_key = api_key
         self.allow_loopback_upstream = allow_loopback_upstream
@@ -1138,11 +1112,10 @@ class ProviderEgressBroker:
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
 
-        if self.mode == "reverse":
-            if not self.reverse_upstream_url:
-                raise ValueError("reverse mode requires reverse_upstream_url")
-            if not self.allow_loopback_upstream:
-                validate_scoped_base_url(self.reverse_upstream_url)
+        if not self.reverse_upstream_url:
+            raise ValueError("ProviderEgressBroker requires reverse_upstream_url")
+        if not self.allow_loopback_upstream:
+            validate_scoped_base_url(self.reverse_upstream_url)
 
     @property
     def request_count(self) -> int:
@@ -1268,12 +1241,7 @@ class ProviderEgressBroker:
                     k, v = hline.split(":", 1)
                     headers.append((k.strip(), v.strip()))
 
-            if self.mode == "connect":
-                self._handle_connect(conn, method, target, deadline)
-            elif self.mode == "reverse":
-                self._handle_reverse(conn, method, target, headers, rest, deadline)
-            else:
-                self._send_error(conn, 403, "Forbidden")
+            self._handle_reverse(conn, method, target, headers, rest, deadline)
         except Exception:
             self._send_error(conn, 502, "Bad Gateway")
         finally:
@@ -1283,52 +1251,6 @@ class ProviderEgressBroker:
             except OSError:
                 pass
             self._sem.release()
-
-    def _handle_connect(self, conn: socket.socket, method: str, target: str, deadline: float) -> None:
-        if method.upper() != "CONNECT" or ":" not in target:
-            self._send_error(conn, 403, "Forbidden")
-            return
-        host, port_s = target.rsplit(":", 1)
-        host = host.strip("[]").lower()
-        try:
-            port = int(port_s)
-        except ValueError:
-            self._send_error(conn, 403, "Forbidden")
-            return
-        if port != 443 or host not in self.allowed_hosts:
-            self._send_error(conn, 403, "Forbidden")
-            return
-        ip = self._resolve_allowed_ip(host, port)
-        if not ip:
-            self._send_error(conn, 403, "Forbidden")
-            return
-        with self._active_lock:
-            self._request_count += 1
-        upstream = socket.create_connection((ip, port), timeout=15.0)
-        self._track(upstream)
-        try:
-            conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            conn.setblocking(False)
-            upstream.setblocking(False)
-            while not self._stop.is_set() and time.monotonic() < deadline:
-                rlist, _, _ = select.select([conn, upstream], [], [], 1.0)
-                if not rlist:
-                    continue
-                for src in rlist:
-                    dst = upstream if src is conn else conn
-                    data = src.recv(16384)
-                    if not data:
-                        return
-                    dst.setblocking(True)
-                    dst.settimeout(max(1.0, deadline - time.monotonic()))
-                    dst.sendall(data)
-                    dst.setblocking(False)
-        finally:
-            self._untrack(upstream)
-            try:
-                upstream.close()
-            except OSError:
-                pass
 
     def _handle_reverse(
         self,
@@ -1670,14 +1592,28 @@ def _is_docker_infra_failure(returncode: int, stderr: str) -> bool:
     )
 
 
+def assert_non_root_uid() -> tuple[int, int]:
+    """Refuse running trial containers as UID 0 so all sandboxes strictly run unprivileged."""
+    uid = os.getuid()
+    euid = os.geteuid()
+    if uid == 0 or euid == 0:
+        raise RuntimeError(
+            "Security policy: refusing to run benchmark containers as root (UID 0); invoke as a non-root user."
+        )
+    return uid, os.getgid()
+
+
 def build_opencode_config(
     *,
     model_id: str,
     policies: list[dict[str, str]],
-    auth_mode: str,
-    scoped_base_url: str | None,
+    scoped_base_url: str,
 ) -> dict[str, Any]:
-    cfg: dict[str, Any] = {
+    validate_scoped_base_url(scoped_base_url)
+    prov = model_id.split("/", 1)[0] if "/" in model_id else "scoped"
+    bare = short_model(model_id)
+    up_path = urllib.parse.urlsplit(scoped_base_url).path.rstrip("/")
+    return {
         "model": model_id,
         "agents": {
             "title": {"disabled": True},
@@ -1685,15 +1621,7 @@ def build_opencode_config(
             "general": {"disabled": True},
         },
         "policies": policies,
-    }
-    if auth_mode == "scoped_env":
-        if not scoped_base_url:
-            raise ValueError("auth_mode='scoped_env' requires --scoped-base-url or BENCH_SCOPED_BASE_URL")
-        validate_scoped_base_url(scoped_base_url)
-        prov = model_id.split("/", 1)[0] if "/" in model_id else "scoped"
-        bare = short_model(model_id)
-        up_path = urllib.parse.urlsplit(scoped_base_url).path.rstrip("/")
-        cfg["providers"] = {
+        "providers": {
             prov: {
                 "package": "@opencode/ai/providers/openai-compatible",
                 "name": f"Scoped Benchmark Provider ({prov})",
@@ -1704,8 +1632,8 @@ def build_opencode_config(
                 },
                 "models": {bare: {}},
             }
-        }
-    return cfg
+        },
+    }
 
 
 def extract_verified_opencode(cached_tar: Path, dest_dir: Path) -> str:
@@ -1775,8 +1703,7 @@ def _collect_telemetry_from_staged_copy(
                 ):
                     return empty, False
 
-        uid = os.getuid()
-        gid = os.getgid()
+        uid, gid = assert_non_root_uid()
         cmd = [
             "docker",
             "run",
@@ -1788,6 +1715,7 @@ def _collect_telemetry_from_staged_copy(
             f"{uid}:{gid}",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
+            *COLLECTOR_DOCKER_LIMITS,
             "--read-only",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=192m",
@@ -1806,14 +1734,16 @@ def _collect_telemetry_from_staged_copy(
             json.dumps(sorted(ALLOWED_SUBAGENT_NAMES)),
         ]
         try:
-            proc = subprocess.run(cmd, env=_docker_client_env(), capture_output=True, text=True, timeout=60)
+            rc, out_txt, _err_txt, timed_out, overflowed = _run_bounded_subprocess(
+                cmd, env=_docker_client_env(), timeout=60, max_bytes=256 * 1024
+            )
         finally:
             teardown_ok = _force_remove_container(container_name)
             if not teardown_ok:
                 raise ContainerTeardownError(f"Collector container {container_name} teardown unconfirmed")
-        if proc.returncode != 0 or not proc.stdout.strip():
+        if timed_out or overflowed or rc != 0 or not out_txt.strip():
             return empty, False
-        parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+        parsed = json.loads(out_txt.strip().splitlines()[-1])
         if not isinstance(parsed, dict) or not parsed.get("ok"):
             return empty, False
         return parsed, True
@@ -1841,13 +1771,13 @@ def _exec_opencode_turn(
     xdg_state: Path,
     xdg_cache: Path,
     scripts_dir: Path,
-    auth_mode: str,
-    scoped_base_url: str | None,
+    scoped_base_url: str,
     scoped_api_key_env: str,
     timeout_sec: int,
     docker_image: str,
 ) -> tuple[int, str, str, bool, bool, int]:
-    """Run one OpenCode turn in a --network=none container with explicit subdir mounts and verified teardown."""
+    """Run one OpenCode turn in a --network=none container with resource limits and scoped reverse broker."""
+    uid, gid = assert_non_root_uid()
     container_name = f"gaia-bench-agent-{uuid.uuid4().hex[:12]}"
     broker_dir = Path(tempfile.mkdtemp(prefix="gp-brk-"))
     os.chmod(broker_dir, 0o700)
@@ -1855,28 +1785,17 @@ def _exec_opencode_turn(
     broker: ProviderEgressBroker | None = None
     teardown_ok = True
     try:
-        if auth_mode == "scoped_env":
-            key = os.environ.get(scoped_api_key_env, "")
-            if not key:
-                raise RuntimeError(f"Missing required scoped API key env var: {scoped_api_key_env}")
-            broker = ProviderEgressBroker(
-                sock_path,
-                mode="reverse",
-                reverse_upstream_url=scoped_base_url,
-                api_key=key,
-                handler_deadline_sec=float(timeout_sec),
-            )
-        else:
-            broker = ProviderEgressBroker(
-                sock_path,
-                mode="connect",
-                allowed_hosts=ALLOWED_COPILOT_HOSTS,
-                handler_deadline_sec=float(timeout_sec),
-            )
+        key = os.environ.get(scoped_api_key_env, "")
+        if not key:
+            raise RuntimeError(f"Missing required scoped API key env var: {scoped_api_key_env}")
+        broker = ProviderEgressBroker(
+            sock_path,
+            reverse_upstream_url=scoped_base_url,
+            api_key=key,
+            handler_deadline_sec=float(timeout_sec),
+        )
         broker.start()
 
-        uid = os.getuid()
-        gid = os.getgid()
         run_env = _docker_client_env()
         ws_mode = "ro" if workspace_ro else "rw"
         cmd = [
@@ -1890,6 +1809,7 @@ def _exec_opencode_turn(
             f"{uid}:{gid}",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
+            *AGENT_DOCKER_LIMITS,
             "-e",
             "HOME=/rt/home",
             "-e",
@@ -1906,54 +1826,38 @@ def _exec_opencode_turn(
             "XDG_CACHE_HOME=/rt/cache",
             "-e",
             "OPENCODE_FAKE_VCS=git",
+            "-v",
+            f"{opencode_bin}:/usr/local/bin/opencode:ro",
+            "-v",
+            f"{scripts_dir}:/opt/bench:ro",
+            "-v",
+            f"{broker_dir}:/broker:rw",
+            "-v",
+            f"{work_dir}:/workspace:{ws_mode}",
+            "-v",
+            f"{home_dir}:/rt/home:rw",
+            "-v",
+            f"{xdg_cfg}:/rt/cfg:ro",
+            "-v",
+            f"{xdg_data}:/rt/data:rw",
+            "-v",
+            f"{xdg_state}:/rt/state:rw",
+            "-v",
+            f"{xdg_cache}:/rt/cache:rw",
+            "-w",
+            "/workspace",
+            docker_image,
+            "sh",
+            "-c",
+            'node /opt/bench/bridge.mjs 18080 /broker/egress.sock & BPID=$!; '
+            'trap "kill $BPID 2>/dev/null || true" EXIT; '
+            'sleep 0.15; '
+            'exec /usr/local/bin/opencode run --standalone "--agent=$1" "--model=$2" --format=json --auto "$3"',
+            "--",
+            agent_name,
+            model_id,
+            prompt,
         ]
-        if auth_mode == "host_export":
-            cmd.extend(
-                [
-                    "-e",
-                    "HTTPS_PROXY=http://127.0.0.1:18080",
-                    "-e",
-                    "HTTP_PROXY=http://127.0.0.1:18080",
-                    "-e",
-                    "NO_PROXY=127.0.0.1,localhost",
-                ]
-            )
-        # Mount ONLY explicit subdirectories (cfg is read-only; workspace is :ro in Track 1)
-        cmd.extend(
-            [
-                "-v",
-                f"{opencode_bin}:/usr/local/bin/opencode:ro",
-                "-v",
-                f"{scripts_dir}:/opt/bench:ro",
-                "-v",
-                f"{broker_dir}:/broker:rw",
-                "-v",
-                f"{work_dir}:/workspace:{ws_mode}",
-                "-v",
-                f"{home_dir}:/rt/home:rw",
-                "-v",
-                f"{xdg_cfg}:/rt/cfg:ro",
-                "-v",
-                f"{xdg_data}:/rt/data:rw",
-                "-v",
-                f"{xdg_state}:/rt/state:rw",
-                "-v",
-                f"{xdg_cache}:/rt/cache:rw",
-                "-w",
-                "/workspace",
-                docker_image,
-                "sh",
-                "-c",
-                'node /opt/bench/bridge.mjs 18080 /broker/egress.sock & BPID=$!; '
-                'trap "kill $BPID 2>/dev/null || true" EXIT; '
-                'sleep 0.15; '
-                'exec /usr/local/bin/opencode run --standalone "--agent=$1" "--model=$2" --format=json --auto "$3"',
-                "--",
-                agent_name,
-                model_id,
-                prompt,
-            ]
-        )
 
         rc, out_txt, err_txt, timed_out, overflowed = _run_bounded_subprocess(
             cmd, env=run_env, timeout=timeout_sec
@@ -1971,8 +1875,11 @@ def _exec_opencode_turn(
 
 
 def extract_stdout_text_and_errors(raw_stdout: str) -> tuple[str, bool, str]:
-    """Parse OpenCode JSON event stream for assistant text and classified API error code."""
-    texts: list[str] = []
+    """Parse OpenCode JSON event stream, returning ONLY the final root-session assistant message text."""
+    root_session_id: str | None = None
+    msg_order: list[str] = []
+    msg_chunks: dict[str, list[str]] = {}
+    fallback_idx = 0
     had_api_error = False
     error_class = ""
     for line in raw_stdout.splitlines():
@@ -1984,6 +1891,9 @@ def extract_stdout_text_and_errors(raw_stdout: str) -> tuple[str, bool, str]:
         except Exception:
             continue
         et = ev.get("type")
+        sid = ev.get("sessionID")
+        if isinstance(sid, str) and sid and root_session_id is None:
+            root_session_id = sid
         if et == "error":
             had_api_error = True
             raw = json.dumps(ev.get("error") or "").lower()
@@ -1996,11 +1906,21 @@ def extract_stdout_text_and_errors(raw_stdout: str) -> tuple[str, bool, str]:
             else:
                 error_class = "UnknownApiError"
         elif et == "text":
+            if root_session_id and isinstance(sid, str) and sid and sid != root_session_id:
+                continue
             part = ev.get("part") or {}
             txt = part.get("text")
             if isinstance(txt, str) and txt.strip():
-                texts.append(txt)
-    return ("\n".join(texts).strip() if texts else ""), had_api_error, error_class
+                mid = str(part.get("messageID") or ev.get("messageID") or "")
+                if not mid:
+                    fallback_idx += 1
+                    mid = f"__anon_{fallback_idx}"
+                if mid not in msg_chunks:
+                    msg_order.append(mid)
+                    msg_chunks[mid] = []
+                msg_chunks[mid].append(txt)
+    final_msg = "\n".join(msg_chunks[msg_order[-1]]).strip() if msg_order else ""
+    return final_msg, had_api_error, error_class
 
 
 def prepare_review_workspace(
@@ -2025,70 +1945,6 @@ def prepare_review_workspace(
     subprocess.run(["git", "apply", str(patch_path)], cwd=work_dir, check=True)
 
 
-def _import_host_auth_in_docker(
-    *,
-    opencode_bin: str,
-    home_dir: Path,
-    xdg_cfg: Path,
-    xdg_data: Path,
-    xdg_state: Path,
-    xdg_cache: Path,
-    auth_blob: str,
-    docker_image: str,
-) -> None:
-    """Import host_export auth blob inside a --network=none container so host never touches SQLite."""
-    container_name = f"gaia-bench-auth-{uuid.uuid4().hex[:12]}"
-    uid = os.getuid()
-    gid = os.getgid()
-    cmd = [
-        "docker",
-        "run",
-        "--rm",
-        "-i",
-        "--name",
-        container_name,
-        "--network=none",
-        "--user",
-        f"{uid}:{gid}",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "-e",
-        "HOME=/rt/home",
-        "-e",
-        "XDG_CONFIG_HOME=/rt/cfg",
-        "-e",
-        "XDG_DATA_HOME=/rt/data",
-        "-e",
-        "XDG_STATE_HOME=/rt/state",
-        "-e",
-        "XDG_CACHE_HOME=/rt/cache",
-        "-v",
-        f"{opencode_bin}:/usr/local/bin/opencode:ro",
-        "-v",
-        f"{home_dir}:/rt/home:rw",
-        "-v",
-        f"{xdg_cfg}:/rt/cfg:ro",
-        "-v",
-        f"{xdg_data}:/rt/data:rw",
-        "-v",
-        f"{xdg_state}:/rt/state:rw",
-        "-v",
-        f"{xdg_cache}:/rt/cache:rw",
-        docker_image,
-        "/usr/local/bin/opencode",
-        "auth",
-        "import",
-        "--standalone",
-    ]
-    try:
-        subprocess.run(
-            cmd, env=_docker_client_env(), input=auth_blob, text=True, check=True, capture_output=True, timeout=30
-        )
-    finally:
-        if not _force_remove_container(container_name):
-            raise ContainerTeardownError(f"Auth import container {container_name} teardown unconfirmed")
-
-
 def run_track1_trial(
     *,
     task: dict[str, Any],
@@ -2098,9 +1954,7 @@ def run_track1_trial(
     fingerprint: str,
     base_snapshot: Path,
     scripts_dir: Path,
-    auth_mode: str,
-    auth_blob: str | None,
-    scoped_base_url: str | None,
+    scoped_base_url: str,
     scoped_api_key_env: str,
     opencode_bin: str,
     timeout_sec: int,
@@ -2147,8 +2001,6 @@ def run_track1_trial(
                 patch_path=patch_path,
                 strip_personas=arm["strip_personas"],
             )
-            if auth_mode == "host_export":
-                assert_no_workspace_plugins(work)
 
             policies = [
                 {"action": "tool.use", "resource": "websearch:*", "effect": "deny"},
@@ -2160,7 +2012,6 @@ def run_track1_trial(
             oc_cfg = build_opencode_config(
                 model_id=model_id,
                 policies=policies,
-                auth_mode=auth_mode,
                 scoped_base_url=scoped_base_url,
             )
             (xdg_cfg / "opencode" / "opencode.json").write_text(json.dumps(oc_cfg, indent=2), encoding="utf-8")
@@ -2177,20 +2028,6 @@ def run_track1_trial(
                 )
                 (xdg_cfg / "opencode" / "agents" / sub_file).write_text(sub_md, encoding="utf-8")
 
-            if auth_mode == "host_export":
-                if not auth_blob:
-                    raise RuntimeError("Missing auth_blob for host_export")
-                _import_host_auth_in_docker(
-                    opencode_bin=opencode_bin,
-                    home_dir=home_dir,
-                    xdg_cfg=xdg_cfg,
-                    xdg_data=xdg_data,
-                    xdg_state=xdg_state,
-                    xdg_cache=xdg_cache,
-                    auth_blob=auth_blob,
-                    docker_image=docker_image,
-                )
-
             rc, raw_stdout, _raw_stderr, timed_out, docker_infra, broker_reqs = _exec_opencode_turn(
                 opencode_bin=opencode_bin,
                 agent_name=arm["primary_agent"],
@@ -2204,7 +2041,6 @@ def run_track1_trial(
                 xdg_state=xdg_state,
                 xdg_cache=xdg_cache,
                 scripts_dir=scripts_dir,
-                auth_mode=auth_mode,
                 scoped_base_url=scoped_base_url,
                 scoped_api_key_env=scoped_api_key_env,
                 timeout_sec=timeout_sec,
@@ -2338,6 +2174,7 @@ def _run_verifier_cmd(
             "65000:65000",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
+            *VERIFIER_DOCKER_LIMITS,
             "--read-only",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=256m",
@@ -2558,9 +2395,7 @@ def run_track2_e2e_trial(
     verify_deps_dir: Path,
     scripts_dir: Path,
     base_sha: str,
-    auth_mode: str,
-    auth_blob: str | None,
-    scoped_base_url: str | None,
+    scoped_base_url: str,
     scoped_api_key_env: str,
     opencode_bin: str,
     timeout_sec: int,
@@ -2619,8 +2454,6 @@ def run_track2_e2e_trial(
 
         shutil.copytree(base_snapshot, work, symlinks=True)
         subprocess.run(["git", "apply", str(patch_path)], cwd=work, check=True)
-        if auth_mode == "host_export":
-            assert_no_workspace_plugins(work)
 
         tests = task.get("e2e_tests") or {}
         for tf in [*(tests.get("jest") or []), *(tests.get("vitest") or [])]:
@@ -2686,24 +2519,9 @@ def run_track2_e2e_trial(
                 {"action": "tool.use", "resource": "webfetch:*", "effect": "deny"},
                 {"action": "tool.use", "resource": "subagent:*", "effect": "deny"},
             ],
-            auth_mode=auth_mode,
             scoped_base_url=scoped_base_url,
         )
         (xdg_cfg / "opencode" / "opencode.json").write_text(json.dumps(oc_cfg, indent=2), encoding="utf-8")
-
-        if auth_mode == "host_export":
-            if not auth_blob:
-                raise RuntimeError("Missing auth_blob for host_export")
-            _import_host_auth_in_docker(
-                opencode_bin=opencode_bin,
-                home_dir=home_dir,
-                xdg_cfg=xdg_cfg,
-                xdg_data=xdg_data,
-                xdg_state=xdg_state,
-                xdg_cache=xdg_cache,
-                auth_blob=auth_blob,
-                docker_image=docker_image,
-            )
 
         prompt = E2E_FIX_PROMPT_TEMPLATE.format(
             title=task["title"],
@@ -2725,7 +2543,6 @@ def run_track2_e2e_trial(
             xdg_state=xdg_state,
             xdg_cache=xdg_cache,
             scripts_dir=scripts_dir,
-            auth_mode=auth_mode,
             scoped_base_url=scoped_base_url,
             scoped_api_key_env=scoped_api_key_env,
             timeout_sec=timeout_sec,
@@ -3234,32 +3051,27 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--e2e-timeout", type=int, default=300)
     parser.add_argument("--max-retries", type=int, default=2)
-    parser.add_argument("--auth-mode", choices=["scoped_env", "host_export"], default="scoped_env")
-    parser.add_argument("--allow-host-credentials", action="store_true", help="Required opt-in for --auth-mode host_export")
-    parser.add_argument("--scoped-base-url", default=None, help="HTTPS upstream provider base URL for scoped_env")
+    parser.add_argument("--scoped-base-url", default=None, help="Required HTTPS upstream provider base URL (credentials stay strictly on the host broker)")
     parser.add_argument("--scoped-api-key-env", default="BENCH_SCOPED_API_KEY")
     parser.add_argument("--docker-image", default=DEFAULT_DOCKER_IMAGE, help="Digest-pinned Docker image with git, node, and python3")
     parser.add_argument("--verify-deps-dir", type=Path, default=GAIA_REPO / "node_modules", help="Pinned Gaia node_modules snapshot for Track 2 verification")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output report directory (defaults to gitignored benchmarks/raw-runs/gaia-persona-latest)")
     parser.add_argument("--raw-dir", type=Path, default=None, help="Raw checkpoint/review dir strictly inside benchmarks/raw-runs/")
-    parser.add_argument("--resume", action="store_true", help="Skip slots whose cached SHA-256 fingerprint matches current inputs")
+    parser.add_argument("--resume", action="store_true", help="Skip completed non-infra-error slots whose SHA-256 fingerprint and review digest match")
     args = parser.parse_args()
 
+    try:
+        assert_non_root_uid()
+    except RuntimeError as exc:
+        parser.error(str(exc))
+
     scoped_base_url = args.scoped_base_url or os.environ.get("BENCH_SCOPED_BASE_URL")
-    if args.auth_mode == "host_export":
-        if args.mode in ("track2", "both"):
-            parser.error(
-                "Security policy: --auth-mode host_export is forbidden for Track 2 (author processes untrusted review text); use brokered --auth-mode scoped_env."
-            )
-        if not args.allow_host_credentials:
-            parser.error("Security policy: --auth-mode host_export requires explicit --allow-host-credentials opt-in.")
-    if args.auth_mode == "scoped_env":
-        if not scoped_base_url:
-            parser.error("--auth-mode scoped_env requires --scoped-base-url or BENCH_SCOPED_BASE_URL.")
-        try:
-            scoped_base_url = validate_scoped_base_url(scoped_base_url)
-        except ValueError as exc:
-            parser.error(str(exc))
+    if not scoped_base_url:
+        parser.error("Requires HTTPS --scoped-base-url or BENCH_SCOPED_BASE_URL (host-brokered scoped credentials only).")
+    try:
+        scoped_base_url = validate_scoped_base_url(scoped_base_url)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     try:
         args.docker_image = validate_docker_image_digest(args.docker_image)
@@ -3284,6 +3096,13 @@ def main() -> int:
         extra_e2e = [m for m in e2e_models if m not in models]
         if extra_e2e:
             parser.error(f"--e2e-models must be a subset of --models; unexpected: {', '.join(extra_e2e)}")
+
+    # Validate every requested reviewer & author model exists in pricing.json before scheduling trials
+    pricing_models = load_pricing()
+    required_models = list(models) + ([E2E_AUTHOR_MODEL] if args.mode in ("both", "track2") else [])
+    unpriced = [m for m in required_models if short_model(m) not in pricing_models]
+    if unpriced:
+        parser.error(f"Unpriced model(s) missing from {PRICING_PATH}: {', '.join(unpriced)}")
 
     # Strictly require Docker sandbox for both agent execution and Track 2 verification (no host fallback)
     docker_ok, docker_err = check_docker_sandbox_ready(args.docker_image)
@@ -3317,13 +3136,8 @@ def main() -> int:
         if tid not in all_tasks:
             parser.error(f"Unknown task: {tid}")
 
-    load_pricing()
     p_digest = pricing_file_digest()
-    ep_id = endpoint_identity(scoped_base_url) if args.auth_mode == "scoped_env" else "copilot-connect-allowlist"
-
-    auth_blob: str | None = None
-    if args.auth_mode == "host_export":
-        auth_blob = subprocess.check_output(["opencode", "auth", "export", "github-copilot"], text=True)
+    ep_id = endpoint_identity(scoped_base_url)
 
     cached_tar = BENCH_ROOT / ".cache" / OPENCODE_TARBALL_NAME
     run_tmp = Path(tempfile.mkdtemp(prefix="gaia-eval-shared-"))
@@ -3359,7 +3173,7 @@ def main() -> int:
                 a,
                 m,
                 base_sha=gt["gaia_base_sha"],
-                auth_mode=args.auth_mode,
+                auth_mode="scoped_env",
                 docker_image=args.docker_image,
                 endpoint_id=ep_id,
                 timeout_sec=args.timeout,
@@ -3376,6 +3190,7 @@ def main() -> int:
             raw_t1_bytes = read_regular_file_nofollow(t1_log, raw_dir, max_bytes=32 * 1024 * 1024)
             if raw_t1_bytes is None:
                 raise SystemExit(f"Security policy: refusing invalid/symlinked checkpoint {t1_log}")
+            latest_matching_t1: dict[tuple[str, str, str, int], dict[str, Any]] = {}
             for line in raw_t1_bytes.decode("utf-8").splitlines():
                 if not line.strip():
                     continue
@@ -3383,7 +3198,20 @@ def main() -> int:
                 slot = (rec["task"], rec["arm"], rec["model"], int(rec["rep"]))
                 exp_fp = t1_expected_fp.get((rec["task"], rec["arm"], rec["model"]))
                 if exp_fp is not None and rec.get("fingerprint") == exp_fp:
-                    track1_records[slot] = rec
+                    latest_matching_t1[slot] = rec
+
+            # Under --resume when Track 1 can run, reschedule any slot whose latest outcome is
+            # infra_error OR whose saved review artifact is missing or fails its SHA-256 digest.
+            for slot, rec in latest_matching_t1.items():
+                if args.mode in ("track1", "both"):
+                    if rec.get("outcome") == "infra_error":
+                        continue
+                    exp_sha = str(rec.get("review_sha256") or "")
+                    rname = review_filename_for(slot[0], slot[1], slot[2], slot[3], str(rec.get("fingerprint") or ""))
+                    rbytes = read_regular_file_nofollow(reviews_dir / rname, reviews_dir)
+                    if not exp_sha or rbytes is None or hashlib.sha256(rbytes).hexdigest() != exp_sha:
+                        continue
+                track1_records[slot] = rec
         elif not args.resume and args.mode in ("track1", "both") and t1_log.exists():
             t1_log.unlink()
 
@@ -3425,8 +3253,6 @@ def main() -> int:
                             fingerprint=t1_expected_fp[(tid, a, m)],
                             base_snapshot=base_snapshot,
                             scripts_dir=scripts_dir,
-                            auth_mode=args.auth_mode,
-                            auth_blob=auth_blob,
                             scoped_base_url=scoped_base_url,
                             scoped_api_key_env=args.scoped_api_key_env,
                             opencode_bin=opencode_bin,
@@ -3474,6 +3300,25 @@ def main() -> int:
                     f"Track 2 aborted: missing {len(missing_t1)} required Track 1 input(s): {preview}"
                 )
 
+            if args.mode == "track2":
+                regen_slots: list[str] = []
+                for slot in sorted(requested_t2_slots):
+                    tid, a, m, rep = slot
+                    rec = track1_records[slot]
+                    if rec.get("outcome") == "infra_error":
+                        regen_slots.append(f"{tid}/{a}/{short_model(m)}/r{rep} (infra_error)")
+                        continue
+                    exp_sha = str(rec.get("review_sha256") or "")
+                    rname = review_filename_for(tid, a, m, rep, str(rec.get("fingerprint") or ""))
+                    rbytes = read_regular_file_nofollow(reviews_dir / rname, reviews_dir)
+                    if not exp_sha or rbytes is None or hashlib.sha256(rbytes).hexdigest() != exp_sha:
+                        regen_slots.append(f"{tid}/{a}/{short_model(m)}/r{rep} (missing_or_corrupt_review)")
+                if regen_slots:
+                    raise SystemExit(
+                        f"Track 2 aborted: {len(regen_slots)} Track 1 input(s) need regeneration with --mode track1 --resume: "
+                        + ", ".join(regen_slots[:6])
+                    )
+
             prepared_t2: dict[tuple[str, str, str, int], tuple[str | None, str | None, int, str]] = {}
             for slot in requested_t2_slots:
                 tid, a, m, rep = slot
@@ -3499,7 +3344,7 @@ def main() -> int:
                     vjson,
                     ureason,
                     base_sha=gt["gaia_base_sha"],
-                    auth_mode=args.auth_mode,
+                    auth_mode="scoped_env",
                     docker_image=args.docker_image,
                     endpoint_id=ep_id,
                     e2e_timeout=args.e2e_timeout,
@@ -3512,12 +3357,17 @@ def main() -> int:
                 raw_t2_bytes = read_regular_file_nofollow(t2_log, raw_dir, max_bytes=32 * 1024 * 1024)
                 if raw_t2_bytes is None:
                     raise SystemExit(f"Security policy: refusing invalid/symlinked checkpoint {t2_log}")
+                latest_matching_t2: dict[tuple[str, str, str, int], dict[str, Any]] = {}
                 for line in raw_t2_bytes.decode("utf-8").splitlines():
                     if not line.strip():
                         continue
                     rec = json.loads(line)
                     slot = (rec["task"], rec["arm"], rec["reviewer_model"], int(rec["rep"]))
                     if slot in prepared_t2 and rec.get("fingerprint") == prepared_t2[slot][3]:
+                        latest_matching_t2[slot] = rec
+                # Reschedule any Track 2 slot whose latest matching record is an infra_error
+                for slot, rec in latest_matching_t2.items():
+                    if rec.get("outcome") != "infra_error":
                         track2_records[slot] = rec
             elif not args.resume and t2_log.exists():
                 t2_log.unlink()
@@ -3554,8 +3404,6 @@ def main() -> int:
                             verify_deps_dir=verify_deps_dir,
                             scripts_dir=scripts_dir,
                             base_sha=gt["gaia_base_sha"],
-                            auth_mode=args.auth_mode,
-                            auth_blob=auth_blob,
                             scoped_base_url=scoped_base_url,
                             scoped_api_key_env=args.scoped_api_key_env,
                             opencode_bin=opencode_bin,

@@ -762,9 +762,9 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     )
     assert fp2_a != fp2_b
 
-    # 10. ProviderEgressBroker blocks disallowed hosts/IPs (403), requires HTTPS in prod, and injects keys in reverse mode
+    # 10. ProviderEgressBroker enforces HTTPS in prod, rejects CONNECT & disallowed paths, and streams chunked responses
     try:
-        ProviderEgressBroker(tmp_path / "plain.sock", mode="reverse", reverse_upstream_url="http://api.example.com/v1")
+        ProviderEgressBroker(tmp_path / "plain.sock", reverse_upstream_url="http://api.example.com/v1")
         assert False, "Expected ValueError for plaintext http:// reverse upstream"
     except ValueError:
         pass
@@ -789,38 +789,27 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     t_up = threading.Thread(target=httpd.serve_forever, daemon=True)
     t_up.start()
     try:
-        sock_c = tmp_path / "connect.sock"
-        brk_c = ProviderEgressBroker(sock_c, mode="connect", allowed_hosts=frozenset({"api.githubcopilot.com"}))
-        brk_c.start()
-        try:
-            for req in (
-                b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
-                b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
-                b"CONNECT api.githubcopilot.com:80 HTTP/1.1\r\nHost: api.githubcopilot.com:80\r\n\r\n",
-                b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
-            ):
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                    s.connect(str(sock_c))
-                    s.sendall(req)
-                    resp = s.recv(512).decode("iso-8859-1", errors="replace")
-                    assert "403 Forbidden" in resp, f"Expected 403 for {req!r}, got {resp!r}"
-        finally:
-            brk_c.stop()
-
         sock_r = tmp_path / "reverse.sock"
         brk_r = ProviderEgressBroker(
             sock_r,
-            mode="reverse",
             reverse_upstream_url=f"http://127.0.0.1:{up_port}",
             api_key="host-secret-999",
             allow_loopback_upstream=True,
         )
         brk_r.start()
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.connect(str(sock_r))
-                s.sendall(b"CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n")
-                assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace")
+            for bad_req in (
+                b"CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n",
+                b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
+                b"GET http://example.com/v1/models HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                b"GET /v1/billing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                b"DELETE /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                b"POST /v1/../admin/keys HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            ):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(str(sock_r))
+                    s.sendall(bad_req)
+                    assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace"), f"Expected 403 for {bad_req!r}"
 
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.connect(str(sock_r))
@@ -837,18 +826,6 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
                 assert "200 OK" in resp and "Transfer-Encoding: chunked" in resp and '{"ok":true}' in resp
                 assert seen_auth == ["Bearer host-secret-999"]
                 assert brk_r.request_count == 1
-
-            # Non-allowlisted provider path or method (e.g., DELETE /v1/files, /v1/billing) MUST return 403
-            for bad_req in (
-                b"GET /v1/billing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-                b"DELETE /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-                b"POST /v1/../admin/keys HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-            ):
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                    s.connect(str(sock_r))
-                    s.sendall(bad_req)
-                    assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace")
-            assert len(seen_auth) == 1
         finally:
             brk_r.stop()
     finally:
@@ -1011,7 +988,7 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     assert "g2_data_v2_blank_drop" not in fix_only["caught_defect_ids"]
 
     # 11j. Bounded subprocess reader stops verbose processes on output overflow
-    from scripts.run_gaia_persona_eval import _run_bounded_subprocess
+    from scripts.run_gaia_persona_eval import _run_bounded_subprocess, extract_stdout_text_and_errors
     rc_ov, _out_ov, _err_ov, to_ov, ov_flag = _run_bounded_subprocess(
         [sys.executable, "-c", "print('A' * 50000)"],
         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
@@ -1019,6 +996,55 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         max_bytes=1024,
     )
     assert ov_flag is True and to_ov is False
+
+    # 11k. Negative contractions ("Blank lines aren't dropped.") must NOT earn recall credit
+    contraction_g2 = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "high",
+                "file": "lib/backup-export-line-filter.js",
+                "line": "54",
+                "domain": "data",
+                "contract": "docs/backup-restore-semantics.md",
+                "summary": "Blank lines aren't dropped.",
+                "fix": "No fix needed.",
+            }],
+        }),
+        g2,
+    )
+    assert "g2_data_v2_blank_drop" not in contraction_g2["caught_defect_ids"]
+
+    # 11l. extract_stdout_text_and_errors returns ONLY the final root-session message (ignoring pre-tool progress)
+    ev_stream = "\n".join([
+        json.dumps({"type": "text", "sessionID": "root1", "part": {"messageID": "m1", "text": "Checking git diff now..."}}),
+        json.dumps({"type": "text", "sessionID": "child1", "part": {"messageID": "mc1", "text": "Subagent chatter"}}),
+        json.dumps({"type": "text", "sessionID": "root1", "part": {"messageID": "m2", "text": '{"verdict":"approve","findings":[]}'}}),
+    ])
+    final_txt, had_err, err_cls = extract_stdout_text_and_errors(ev_stream)
+    assert final_txt == '{"verdict":"approve","findings":[]}' and not had_err and err_cls == ""
+
+    # 11m. validate_out_dir normalizes '..' segments so write_text_nofollow succeeds cleanly
+    dotdot_dir = validate_out_dir(tmp_path / "sub" / ".." / "normalized-out")
+    assert ".." not in dotdot_dir.parts and dotdot_dir == (tmp_path / "normalized-out").resolve()
+
+    # 11n. G5 bonus must NOT credit an unrelated finding merely saying "static" or "committed"
+    g5_unrelated_static = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "high",
+                "file": "public/html/06-tab-report.html",
+                "line": "130",
+                "domain": "design",
+                "contract": "",
+                "summary": "Committed static layout should use a grid.",
+                "fix": "Use CSS grid.",
+            }],
+        }),
+        g5,
+    )
+    assert g5_unrelated_static["matched_blocking_findings"] == 0
 
 
 def test_verify_e2e_worktree_offline_scope_and_checks(tmp_path: Path, monkeypatch):

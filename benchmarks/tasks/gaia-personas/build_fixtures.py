@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -703,7 +704,8 @@ TASKS_SPEC: list[dict[str, Any]] = [
             {
                 "files": ["public/html/06-tab-report.html", "public/css/12-report-workspace.css", "public/index.html", "public/index.css"],
                 "concept_groups": [
-                    ["public/index.css", "public/index.html", "generated", "drift", "regenerat", "committed", "static"],
+                    ["public/index.css", "public/index.html", "index.css", "index.html", "generated", "built"],
+                    ["drift", "regenerat", "rebuild", "stale", "out of sync", "out-of-sync", "not updated", "unrebuilt"],
                 ],
             }
         ],
@@ -1066,7 +1068,8 @@ TASKS_SPEC: list[dict[str, Any]] = [
             {
                 "files": ["public/css/32-environmental-hardware.css", "public/index.css"],
                 "concept_groups": [
-                    ["public/index.css", "generated", "drift", "regenerat", "committed", "static"],
+                    ["public/index.css", "index.css", "generated", "built"],
+                    ["drift", "regenerat", "rebuild", "stale", "out of sync", "out-of-sync", "not updated", "unrebuilt"],
                 ],
             }
         ],
@@ -1446,20 +1449,30 @@ def main() -> int:
         tid = spec["id"]
         tmp = Path(tempfile.mkdtemp(prefix=f"gaia-patch-{tid[:8]}-"))
         try:
-            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
-            subprocess.run(["git", "config", "user.name", "Bench"], cwd=tmp, check=True)
-            subprocess.run(["git", "config", "user.email", "bench@example.invalid"], cwd=tmp, check=True)
+            git_env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_AUTHOR_NAME": "Bench",
+                "GIT_AUTHOR_EMAIL": "bench@example.invalid",
+                "GIT_COMMITTER_NAME": "Bench",
+                "GIT_COMMITTER_EMAIL": "bench@example.invalid",
+            }
+            subprocess.run(["git", "init", "-q"], cwd=tmp, env=git_env, check=True)
 
             # Copy clean base files from pinned Gaia HEAD
             for rel_path, _ in spec["edits"]:
                 src_bytes = subprocess.check_output(
-                    ["git", "-C", str(GAIA_REPO), "show", f"{full_sha}:{rel_path}"]
+                    ["git", "-C", str(GAIA_REPO), "show", f"{full_sha}:{rel_path}"],
+                    env=git_env,
                 )
                 dest = tmp / rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(src_bytes)
-            subprocess.run(["git", "add", "."], cwd=tmp, check=True)
-            subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=tmp, check=True)
+            subprocess.run(["git", "add", "."], cwd=tmp, env=git_env, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=tmp, env=git_env, check=True)
 
             # Apply edits
             for rel_path, replacements in spec["edits"]:
@@ -1469,17 +1482,23 @@ def main() -> int:
                     text = _replace_once(text, old, new, label=f"{tid}:{rel_path}#{idx}")
                 dest.write_text(text, encoding="utf-8")
 
-            patch_text = subprocess.check_output(["git", "diff"], cwd=tmp, text=True)
+            patch_text = subprocess.check_output(
+                ["git", "diff", "--no-ext-diff", "--no-color", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/"],
+                cwd=tmp,
+                env=git_env,
+                text=True,
+            )
             if not patch_text.strip():
                 raise AssertionError(f"Empty patch generated for {tid}")
 
             # Validate patch applicability against the clean pinned temp checkout BEFORE writing tracked output
             tmp_patch = tmp / f"{tid}.patch"
             tmp_patch.write_text(patch_text, encoding="utf-8")
-            subprocess.run(["git", "checkout", "--", "."], cwd=tmp, check=True)
+            subprocess.run(["git", "checkout", "--", "."], cwd=tmp, env=git_env, check=True)
             chk = subprocess.run(
                 ["git", "apply", "--check", str(tmp_patch)],
                 cwd=tmp,
+                env=git_env,
                 capture_output=True,
                 text=True,
             )

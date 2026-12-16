@@ -31,7 +31,8 @@ _CLAUSE_SPLIT_RE = re.compile(
 
 # Reject clauses that explicitly assert the defect is absent or already handled safely.
 _NEGATED_DEFECT_RE = re.compile(
-    r"\b(?:not|never|no\s+longer)\s+(?:being\s+)?(?:"
+    r"\b(?:not|never|no\s+longer|(?:are|is|was|were|do|does|did|has|have|had|can|could|will|would|should)n['’]t|won['’]t|can['’]t)\s+"
+    r"(?:being\s+|be\s+)?(?:"
     r"drop(?:ped|ping|s)?|strip(?:ped|ping|s)?|discard(?:ed|ing|s)?|delet(?:ed|ing|es?)?|"
     r"remov(?:ed|ing|es?)?|omit(?:ted|ting|s)?|skip(?:ped|ping|s)?|truncat(?:ed|ing|es?)?|"
     r"fall(?:ing|s)?\s+back|bypass(?:ed|ing|es?)?|leak(?:ed|ing|s)?|expos(?:ed|ing|es?)?"
