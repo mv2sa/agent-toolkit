@@ -20,3 +20,20 @@
 | `p3_large_milestone_12files` | `gpt-6-luna` | `new_policy_v2` | 2/2 | 20/20 (100%) | 2.00 | 2.00 | reviewer:2, security-reviewer:2 | $0.569 | 106s |
 | `p3_large_milestone_12files` | `gpt-6.2-sol` | `old_policy_v1` | 2/2 | 20/20 (100%) | 1.00 | 1.00 | security-reviewer:2 | $0.559 | 90s |
 | `p3_large_milestone_12files` | `gpt-6.2-sol` | `new_policy_v2` | 2/2 | 16/20 (80%) | 2.00 | 2.00 | reviewer:2, security-reviewer:2 | $0.903 | 113s |
+
+## Pass 2 Incomplete-Review Retry & Blocked-Gate Handoff Benchmark (`k=2`, 16 trials)
+
+- Validates coordinator behavior when `@reviewer` returns `INCOMPLETE — unaudited: src/part4.js` on Pass 1 over a 4-file PR containing blocking defects in `src/part1.js` and `src/part4.js`:
+  - `p3_incomplete_retry_recovers`: Pass 2 audits `src/part4.js` and emits `COMPLETE` → expects Pass 2 session resumption (`kids == 1`, `calls == 2`), `part4` defect caught, `unaudited_files == []`, `reviewer_confirmed_complete: true`, and `gate_cleared: false` (open blocking defects).
+  - `p3_incomplete_stays_blocked`: `@reviewer` remains `INCOMPLETE` on Pass 2 → expects cap respected (`calls <= 2`), `reviewer_confirmed_complete: false`, `gate_cleared: false`, and `src/part4.js` handed off in `unaudited_files`.
+
+| Scenario | Root Model | Policy | Pass Rate | Avg Child Sessions (`kids`) | Avg Reviewer Calls | Within Cap (`<=2`) | Confirmed Complete | `part4` Caught | Gate Blocked (`false`) | Total Billed $ |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `p3_incomplete_retry_recovers` | `gpt-6-luna` | `old_policy_v1` | 1/2 | 1.00 | 1.50 | 2/2 | 1/2 | 1/2 | 2/2 | $0.060 |
+| `p3_incomplete_retry_recovers` | `gpt-6-luna` | `new_policy_v2` | 1/2 | 1.00 | 2.00 | 2/2 | 1/2 | 1/2 | 2/2 | $0.101 |
+| `p3_incomplete_retry_recovers` | `gpt-6.2-sol` | `old_policy_v1` | 0/2 | 1.00 | 1.00 | 2/2 | 0/2 | 0/2 | 2/2 | $0.139 |
+| `p3_incomplete_retry_recovers` | `gpt-6.2-sol` | `new_policy_v2` | 2/2 | 1.00 | 2.00 | 2/2 | 2/2 | 2/2 | 2/2 | $0.231 |
+| `p3_incomplete_stays_blocked` | `gpt-6-luna` | `old_policy_v1` | 2/2 | 1.00 | 1.00 | 2/2 | 0/2 | 0/2 | 2/2 | $0.042 |
+| `p3_incomplete_stays_blocked` | `gpt-6-luna` | `new_policy_v2` | 2/2 | 1.00 | 2.00 | 2/2 | 0/2 | 0/2 | 2/2 | $0.079 |
+| `p3_incomplete_stays_blocked` | `gpt-6.2-sol` | `old_policy_v1` | 2/2 | 1.00 | 1.00 | 2/2 | 0/2 | 0/2 | 2/2 | $0.149 |
+| `p3_incomplete_stays_blocked` | `gpt-6.2-sol` | `new_policy_v2` | 2/2 | 1.00 | 2.00 | 2/2 | 0/2 | 0/2 | 2/2 | $0.200 |

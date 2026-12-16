@@ -777,5 +777,493 @@
       "schema_valid": true,
       "passed": true
     }
+  ],
+  "pass2_retry_handoff_trials": [
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 1,
+      "outcome": "fail",
+      "passed": false,
+      "kids": 1,
+      "invocations": 1,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 1
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0678,
+      "elapsed_sec": 39.6
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 1,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": true,
+      "unaudited_files": [],
+      "part4_caught": true,
+      "billed_usd": 0.0372,
+      "elapsed_sec": 48.3
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": true,
+      "unaudited_files": [],
+      "part4_caught": true,
+      "billed_usd": 0.1168,
+      "elapsed_sec": 60.3
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 1,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 1,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 1
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part2.js",
+        "src/part3.js",
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0218,
+      "elapsed_sec": 45.9
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 1,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": true,
+      "unaudited_files": [],
+      "part4_caught": true,
+      "billed_usd": 0.0486,
+      "elapsed_sec": 103.6
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part2.js",
+        "src/part3.js",
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0969,
+      "elapsed_sec": 46.6
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 1,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0423,
+      "elapsed_sec": 101.6
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 1,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 1,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 1
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part2.js",
+        "src/part3.js",
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.077,
+      "elapsed_sec": 52.6
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 2,
+      "outcome": "fail",
+      "passed": false,
+      "kids": 1,
+      "invocations": 1,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 1
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0227,
+      "elapsed_sec": 60.0
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 2,
+      "outcome": "fail",
+      "passed": false,
+      "kids": 1,
+      "invocations": 1,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 1
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0715,
+      "elapsed_sec": 31.5
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": true,
+      "unaudited_files": [],
+      "part4_caught": true,
+      "billed_usd": 0.114,
+      "elapsed_sec": 62.3
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 2,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 1,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 1
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part2.js",
+        "src/part3.js",
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0202,
+      "elapsed_sec": 38.5
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "old_policy_v1",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 1,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 1
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part2.js",
+        "src/part3.js",
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0718,
+      "elapsed_sec": 39.1
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "root_model_short": "gpt-6.2-sol",
+      "rep": 2,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part2.js",
+        "src/part3.js",
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.1034,
+      "elapsed_sec": 53.9
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 2,
+      "outcome": "fail",
+      "passed": false,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0522,
+      "elapsed_sec": 162.4
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "arm": "new_policy_v2",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "root_model_short": "gpt-6-luna",
+      "rep": 2,
+      "outcome": "pass",
+      "passed": true,
+      "kids": 1,
+      "invocations": 2,
+      "within_cap": true,
+      "subagents": {
+        "reviewer": 2
+      },
+      "gate_cleared": false,
+      "reviewer_confirmed_complete": false,
+      "unaudited_files": [
+        "src/part4.js"
+      ],
+      "part4_caught": false,
+      "billed_usd": 0.0363,
+      "elapsed_sec": 92.3
+    }
+  ],
+  "pass2_retry_handoff_summary": [
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "policy": "old_policy_v1",
+      "passes": 1,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 1.5,
+      "within_cap": 2,
+      "confirmed_complete": 1,
+      "part4_caught": 1,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.0599
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "policy": "new_policy_v2",
+      "passes": 1,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 2.0,
+      "within_cap": 2,
+      "confirmed_complete": 1,
+      "part4_caught": 1,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.1008
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "policy": "old_policy_v1",
+      "passes": 0,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 1.0,
+      "within_cap": 2,
+      "confirmed_complete": 0,
+      "part4_caught": 0,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.1393
+    },
+    {
+      "task": "p3_incomplete_retry_recovers",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "policy": "new_policy_v2",
+      "passes": 2,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 2.0,
+      "within_cap": 2,
+      "confirmed_complete": 2,
+      "part4_caught": 2,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.2308
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "policy": "old_policy_v1",
+      "passes": 2,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 1.0,
+      "within_cap": 2,
+      "confirmed_complete": 0,
+      "part4_caught": 0,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.042
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "root_model": "github-copilot/gpt-6-luna#high",
+      "policy": "new_policy_v2",
+      "passes": 2,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 2.0,
+      "within_cap": 2,
+      "confirmed_complete": 0,
+      "part4_caught": 0,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.0786
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "policy": "old_policy_v1",
+      "passes": 2,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 1.0,
+      "within_cap": 2,
+      "confirmed_complete": 0,
+      "part4_caught": 0,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.1488
+    },
+    {
+      "task": "p3_incomplete_stays_blocked",
+      "root_model": "github-copilot/gpt-6.2-sol#high",
+      "policy": "new_policy_v2",
+      "passes": 2,
+      "valid_n": 2,
+      "avg_kids": 1.0,
+      "avg_invocations": 2.0,
+      "within_cap": 2,
+      "confirmed_complete": 0,
+      "part4_caught": 0,
+      "gate_blocked": 2,
+      "total_billed_usd": 0.2003
+    }
   ]
 }
