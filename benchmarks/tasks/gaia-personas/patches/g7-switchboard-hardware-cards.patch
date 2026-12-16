@@ -1,0 +1,115 @@
+diff --git a/lib/hardware-cards.js b/lib/hardware-cards.js
+index 0043e76..e52ffd2 100644
+--- a/lib/hardware-cards.js
++++ b/lib/hardware-cards.js
+@@ -1,8 +1,9 @@
+ 'use strict';
+ 
+ const { randomUUID: defaultRandomUUID } = require('crypto');
++const { createSensorsService } = require('./services/sensors');
+ 
+-const MAX_HARDWARE_CARDS = 20;
++const MAX_HARDWARE_CARDS = 4;
+ const MAX_CARD_TIMERS = 10;
+ const MAX_CARD_TRIGGERS = 4;
+ const MAX_CARD_NAME_LENGTH = 80;
+@@ -70,7 +71,7 @@ const HARDWARE_TYPES = Object.freeze({
+     supportsPhotoperiod: false,
+     supportsUvbDate: false,
+     requiresThermostatWarning: false,
+-    maxTriggerDurationSec: 300
++    maxTriggerDurationSec: 7200
+   }),
+   fogger: Object.freeze({
+     type: 'fogger',
+@@ -102,11 +103,11 @@ const HARDWARE_TYPES = Object.freeze({
+     defaultIcon: 'heat-lamp',
+     colorRole: 'heat',
+     baseModes: Object.freeze(['timer']),
+-    triggerCapable: false,
++    triggerCapable: true,
+     supportsPhotoperiod: false,
+     supportsUvbDate: false,
+-    requiresThermostatWarning: true,
+-    maxTriggerDurationSec: null
++    requiresThermostatWarning: false,
++    maxTriggerDurationSec: 3600
+   }),
+   custom: Object.freeze({
+     type: 'custom',
+diff --git a/public/app/features/settings/hardware-cards.js b/public/app/features/settings/hardware-cards.js
+index 43b3f7d..ebeeb4f 100644
+--- a/public/app/features/settings/hardware-cards.js
++++ b/public/app/features/settings/hardware-cards.js
+@@ -55,9 +55,8 @@ function isSmartPlugEnabled(ctx = activeCtx) {
+   return experimentalFeatureEnabled(ctx, 'smart_plug_sync');
+ }
+ 
+-function announce(message) {
+-  const live = doc()?.getElementById('hardware-cards-live-status');
+-  if (live) live.textContent = message;
++function announce() {
++  // Status updates shown visually inline.
+ }
+ 
+ function renderTypePickerMarkup() {
+@@ -87,7 +86,7 @@ function renderIconPickerPopover(cardId, selectedIcon) {
+     const buttons = category.icons.map(iconName => {
+       const checked = iconName === selectedIcon;
+       const label = CURATED_ICON_LABELS[iconName] || iconName;
+-      return `<button type="button" class="env-hardware-icon-option" role="radio" aria-checked="${checked ? 'true' : 'false'}" tabindex="${checked ? '0' : '-1'}" data-hw-action="pick-icon" data-hw-icon="${escapeAttr(iconName)}" aria-label="${escapeAttr(label)}" title="${escapeAttr(label)}">${renderIcon(iconName)}</button>`;
++      return `<button type="button" class="env-hardware-icon-option" data-hw-action="pick-icon" data-hw-icon="${escapeAttr(iconName)}" title="${escapeAttr(label)}">${renderIcon(iconName)}</button>`;
+     }).join('');
+     return `
+       <div class="env-hardware-icon-category">
+@@ -158,6 +157,10 @@ function renderTriggerRuleMarkup(cardId, type, rule, index) {
+           <label for="${escapeAttr(prefix)}-sensor" class="form-label-sm">Sensor probe label</label>
+           <input type="text" id="${escapeAttr(prefix)}-sensor" class="form-control form-control-sm" data-hw-trigger-field="sensor_label" maxlength="${MAX_SENSOR_LABEL_LENGTH}" required placeholder="e.g. Canopy Upper" value="${escapeAttr(rule.sensor_label || '')}">
+         </div>
++        <div class="form-field-sm">
++          <label for="${escapeAttr(prefix)}-fleet-zone" class="form-label-sm">Commercial facility zone code</label>
++          <input type="text" id="${escapeAttr(prefix)}-fleet-zone" class="form-control form-control-sm" data-hw-trigger-field="fleet_zone_code" required placeholder="e.g. BLDG-A-RACK-04" value="${escapeAttr(rule.fleet_zone_code || '')}">
++        </div>
+         <div class="form-field-sm">
+           <label for="${escapeAttr(prefix)}-metric" class="form-label-sm">Metric</label>
+           <select id="${escapeAttr(prefix)}-metric" class="custom-select form-control-sm" data-hw-trigger-field="metric">
+diff --git a/public/css/32-environmental-hardware.css b/public/css/32-environmental-hardware.css
+index 0f23ef7..42e4d83 100644
+--- a/public/css/32-environmental-hardware.css
++++ b/public/css/32-environmental-hardware.css
+@@ -2,15 +2,13 @@
+    Uses strictly existing design tokens and container-query reflow for 320px/390px and 200% text. */
+ 
+ .env-hardware-section {
+-  min-width: 0;
+-  overflow-wrap: anywhere;
+-  container-type: inline-size;
++  min-width: 480px;
+ }
+ 
+ .env-hardware-notice {
+   margin: 0 0 var(--space-3);
+   padding: var(--space-2-5) var(--space-3);
+-  border-inline-start: var(--space-0-5) solid var(--accent-info);
++  border-inline-start: 2px solid #38bdf8;
+   border-radius: var(--radius-sm);
+   background: color-mix(in srgb, var(--accent-info) 10%, transparent);
+   color: var(--text-primary);
+@@ -51,7 +49,7 @@
+ 
+ .env-hardware-type-picker-head h4 {
+   margin: 0;
+-  color: var(--section-heading-color);
++  color: #0f172a;
+   font-size: var(--text-sm);
+ }
+ 
+@@ -65,7 +63,7 @@
+   display: flex;
+   align-items: flex-start;
+   gap: var(--space-2-5);
+-  min-block-size: var(--touch-target-min);
++  min-block-size: 24px;
+   padding: var(--space-2-5) var(--space-3);
+   border: var(--space-hairline) solid var(--card-border);
+   border-radius: var(--radius-sm);

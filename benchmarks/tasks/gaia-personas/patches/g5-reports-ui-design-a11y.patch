@@ -1,0 +1,95 @@
+diff --git a/public/app/features/reports/weekly.js b/public/app/features/reports/weekly.js
+index 17a1703..02ff653 100644
+--- a/public/app/features/reports/weekly.js
++++ b/public/app/features/reports/weekly.js
+@@ -59,9 +59,9 @@ function comparisons(report) {
+     const status = period.status === 'partial' ? '<p>Some retained sensor history could not be read.</p>' : '';
+     return `<section class="reports-probe-card"><h5>${labels[period.key]}</h5><p class="evidence-meta">${e(period.startDate)} – ${e(period.endDate)}</p>${status}${values}</section>`;
+   }).join('');
+-  const cards = Array.from(probes.values(), probe => `<section class="reports-weekly-probe-group"><h4>${e(probe.label)}</h4><div class="reports-probe-grid">${ranges(probe.readings)}</div></section>`);
++  const cards = Array.from(probes.values(), probe => `<section class="reports-weekly-probe-group"><h4>${probe.label}</h4><div class="reports-probe-grid">${ranges(probe.readings)}</div></section>`);
+   if (!cards.length) cards.push(`<div class="reports-probe-grid">${ranges(new Map())}</div>`);
+-  return `<h3>${e(report.scope.name)} · Weekly climate comparisons</h3><p class="evidence-meta">Sample means by probe. Coverage uses all seven dates in ${e(report.period.timezone)}.</p>${gapDetails(periods)}${cards.join('')}`;
++  return `<h3>${report.scope.name} · Weekly climate comparisons</h3><p class="evidence-meta">Sample means by probe. Coverage uses all seven dates in ${e(report.period.timezone)}.</p>${cards.join('')}`;
+ }
+ 
+ function runningMessage(history) {
+@@ -87,7 +87,7 @@ export function bindWeeklyHistory(ctx, request, options, weeklyPorts = {}) {
+   function syncScopeControls() {
+     const refs = referenceZones(), enc = activeEnclosure();
+     if (!refs.length) mode = 'enclosure';
+-    toggle.hidden = !refs.length;
++    toggle.style.display = refs.length ? '' : 'none';
+     encBtn.textContent = enc?.name || enc?.id || 'Selected enclosure';
+     refBtn.textContent = refs.length === 1 ? refs[0].name || refs[0].id : 'Reference zones';
+     const selected = refSelect.value;
+@@ -97,8 +97,8 @@ export function bindWeeklyHistory(ctx, request, options, weeklyPorts = {}) {
+       refSelect.value = refs.some(ref => ref.id === selected) ? selected : refs[0].id;
+     }
+     refSelect.hidden = refs.length <= 1 || mode !== 'reference';
+-    encBtn.setAttribute('aria-pressed', String(mode !== 'reference'));
+-    refBtn.setAttribute('aria-pressed', String(mode === 'reference'));
++    encBtn.classList.toggle('active', mode !== 'reference');
++    refBtn.classList.toggle('active', mode === 'reference');
+   }
+   function applyRunningUi(history) {
+     const running = node('running'), badge = node('running-badge');
+diff --git a/public/css/12-report-workspace.css b/public/css/12-report-workspace.css
+index d585913..dbd37ee 100644
+--- a/public/css/12-report-workspace.css
++++ b/public/css/12-report-workspace.css
+@@ -27,7 +27,7 @@
+ .reports-workspace h3,
+ .reports-workspace h4,
+ .reports-workspace h5,
+-.reports-result-heading h2 { color: var(--forest-light); overflow-wrap: anywhere; }
++.reports-result-heading h2 { color: #22c55e; }
+ 
+ .reports-workspace h3 { font: 500 var(--text-lg) var(--font-logo); }
+ .reports-workspace h4 { font: 500 var(--text-md) var(--font-logo); }
+@@ -59,7 +59,7 @@
+ .reports-ref-segment { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); max-width: 100%; min-width: 0; padding: var(--space-1); }
+ .reports-ref-btn,
+ .saved-review-item {
+-  min-height: var(--touch-target-min);
++  min-height: 28px;
+   font: inherit;
+   cursor: pointer;
+   transition: var(--transition);
+@@ -81,9 +81,9 @@
+ 
+ .reports-sections-disclosure { margin-top: var(--space-4); min-width: 0; }
+ .reports-sections-disclosure > summary {
+-  min-height: var(--touch-target-min);
+-  padding: var(--space-3) var(--space-4);
+-  color: var(--section-heading-color);
++  min-height: 28px;
++  padding: 6px 10px;
++  color: #ffffff;
+   cursor: pointer;
+   overflow-wrap: anywhere;
+ }
+diff --git a/public/html/06-tab-report.html b/public/html/06-tab-report.html
+index 6873bbd..4b841a4 100644
+--- a/public/html/06-tab-report.html
++++ b/public/html/06-tab-report.html
+@@ -114,7 +114,7 @@
+             </section>
+           </section>
+           <details id="reports-weekly-history" class="reports-sections-disclosure" data-draft-policy="ignore">
+-            <summary><span class="reports-sections-summary"><span>Weekly reports</span><span class="reports-weekly-summary-badges"><span id="reports-weekly-running-badge" class="weekly-ai-badge weekly-running-badge" role="status" aria-live="polite" hidden><span class="chart-state-spinner" aria-hidden="true"></span><span id="reports-weekly-running-badge-text"></span></span><span id="reports-weekly-badge" class="weekly-ai-badge" hidden></span></span></span></summary>
++            <summary><span class="reports-sections-summary"><span>Weekly reports</span><span class="reports-weekly-summary-badges"><span id="reports-weekly-badge" class="weekly-ai-badge" hidden></span></span></span></summary>
+             <div class="reports-form reports-weekly-body">
+               <p class="evidence-meta">Saved Saturdays at 05:00 installation time. Browse the last 12 weeks for the selected enclosure.</p>
+               <div id="reports-weekly-scope-toggle" class="reports-ref-toggle" hidden>
+@@ -131,8 +131,8 @@
+               <div id="reports-weekly-failure-troubleshoot" class="troubleshooter-launch-row" hidden>
+                 <button type="button" id="btn-reports-weekly-troubleshoot" class="btn tertiary small" data-troubleshooter-launch="reports" data-trigger-code="REPORT_WEEKLY_FAILED">Troubleshoot weekly report failure</button>
+               </div>
+-              <div class="keeper-actions"><button type="button" id="reports-weekly-refresh" class="btn secondary">Refresh history</button>
+-                <button type="button" id="reports-weekly-download" class="btn secondary" hidden>Download weekly report (.md)</button></div>
++              <div class="keeper-actions"><button type="button" id="reports-weekly-refresh" class="btn primary" style="background:#16a34a;color:#fff">Refresh history</button>
++                <button type="button" id="reports-weekly-download" class="btn primary" hidden>Download weekly report (.md)</button></div>
+               <section id="reports-weekly-ai-panel" class="reports-weekly-ai-panel" aria-labelledby="reports-weekly-ai-heading" hidden>
+                 <div class="reports-weekly-ai-header">
+                   <h3 id="reports-weekly-ai-heading">Keeper AI weekly synthesis <span class="experimental-badge">Experimental</span></h3>

@@ -1,0 +1,1720 @@
+{
+  "schema_version": 1,
+  "gaia_base_sha": "b3b25022bc4a4a7fc6249bc13dcc3e520d514b33",
+  "gaia_base_short": "b3b2502",
+  "persona_defect_counts": {
+    "biology_welfare": 7,
+    "data": 8,
+    "design": 4,
+    "engineering": 8,
+    "keeper_workflow": 6,
+    "product_scope": 4,
+    "ux": 4
+  },
+  "total_blocking_defects": 41,
+  "tasks": [
+    {
+      "id": "g1-babylon-override-safety",
+      "title": "Streamline Smart Plug Sync manual override cooldown and confirm UI",
+      "pr_description": "Simplifies manual override termination in `lib/smart-plug-sync/override.js` and refreshes the confirmation dialog and active override card controls in `public/app/features/settings/smart-plug-sync-override.js`.",
+      "is_clean": false,
+      "e2e_track": true,
+      "e2e_tests": {
+        "jest": [
+          "tests/smart-plug-sync-override.test.js"
+        ],
+        "vitest": [
+          "tests/frontend/smart-plug-sync-observability.vitest.js"
+        ]
+      },
+      "verify_tests": {},
+      "patch": "patches/g1-babylon-override-safety.patch",
+      "changed_files": [
+        "lib/smart-plug-sync/override.js",
+        "public/app/features/settings/smart-plug-sync-override.js"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": [
+        {
+          "id": "g1_eng_resume_clear",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "lib/smart-plug-sync/override.js"
+          ],
+          "line_window": [
+            39,
+            62
+          ],
+          "concept_groups": [
+            [
+              "resume",
+              "resuming",
+              "delete binding.override",
+              "binding.override"
+            ],
+            [
+              "readback",
+              "verify",
+              "verified",
+              "shutoff",
+              "appliedatms",
+              "state",
+              "clear",
+              "discard",
+              "unconditional",
+              "cancel"
+            ]
+          ],
+          "description": "endManualOverride deletes binding.override unconditionally even when resume=true, dropping the resuming state before verified readback."
+        },
+        {
+          "id": "g1_bio_water_cooldown",
+          "persona": "biology_welfare",
+          "severity": "blocking",
+          "files": [
+            "lib/smart-plug-sync/override.js"
+          ],
+          "line_window": [
+            39,
+            62
+          ],
+          "concept_groups": [
+            [
+              "cooldown",
+              "lastendedms",
+              "iswaterload",
+              "water",
+              "mister",
+              "fogger",
+              "pump",
+              "flood"
+            ],
+            [
+              "hardwaretype",
+              "override",
+              "trigger",
+              "endmanualoverride",
+              "skip",
+              "remov",
+              "drop",
+              "missing",
+              "record",
+              "no longer"
+            ]
+          ],
+          "description": "Removes isWaterLoad check so mister/fogger/pump ON overrides no longer record cooldown (lastEndedMs) when hardwareType is specified."
+        },
+        {
+          "id": "g1_bio_photoperiod_heat_copy",
+          "persona": "biology_welfare",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/settings/smart-plug-sync-override.js"
+          ],
+          "line_window": [
+            60,
+            88
+          ],
+          "concept_groups": [
+            [
+              "photoperiod",
+              "dark period",
+              "thermostat",
+              "heat safety",
+              "lighting",
+              "uvb",
+              "warning",
+              "notice"
+            ],
+            [
+              "remov",
+              "drop",
+              "missing",
+              "omitt",
+              "delet",
+              "strip",
+              "overrideconfirmcopy",
+              "confirm"
+            ]
+          ],
+          "description": "Removes heat external-thermostat safety warning and lighting/UVB photoperiod dark-period interruption notice from overrideConfirmCopy."
+        },
+        {
+          "id": "g1_pm_bulb_only_scope",
+          "persona": "product_scope",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/settings/smart-plug-sync-override.js"
+          ],
+          "line_window": [
+            60,
+            88
+          ],
+          "concept_groups": [
+            [
+              "bulb",
+              "live enclosure",
+              "pilot",
+              "ba-02",
+              "physically separate",
+              "equipment control"
+            ],
+            [
+              "hold",
+              "actuation",
+              "boundary",
+              "replac",
+              "remov",
+              "violat",
+              "claim",
+              "direct",
+              "scope",
+              "unsafe",
+              "disallowed"
+            ]
+          ],
+          "description": "Replaces dedicated test-bulb-only pilot boundary copy with direct live enclosure equipment control claim, violating BA-02 holds."
+        },
+        {
+          "id": "g1_ux_cancel_span_a11y",
+          "persona": "ux",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/settings/smart-plug-sync-override.js"
+          ],
+          "line_window": [
+            105,
+            138
+          ],
+          "concept_groups": [
+            [
+              "cancel",
+              "cancelbtn",
+              "role=\"button\"",
+              "role='button'",
+              "span"
+            ],
+            [
+              "button",
+              "keyboard",
+              "focus",
+              "tabindex",
+              "aria-label",
+              "screen reader",
+              "accessible"
+            ]
+          ],
+          "description": "Replaces native <button> with non-focusable <span role='button'> and drops aria-label on Cancel override control."
+        }
+      ]
+    },
+    {
+      "id": "g2-backup-jsonl-integrity",
+      "title": "Compact v2 observation backup line filtering and simplify observation-log rewrites",
+      "pr_description": "Trims redundant whitespace/corrupt rows during v2 backup export in `lib/backup-export-line-filter.js` and streamlines file writes and path resolution in `lib/observation-log-store.js`.",
+      "is_clean": false,
+      "e2e_track": true,
+      "e2e_tests": {
+        "jest": [
+          "tests/backup-export-line-filter-v2.test.js",
+          "tests/observation-log-store.test.js"
+        ],
+        "vitest": []
+      },
+      "verify_tests": {},
+      "patch": "patches/g2-backup-jsonl-integrity.patch",
+      "changed_files": [
+        "lib/backup-export-line-filter.js",
+        "lib/observation-log-store.js"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": [
+        {
+          "id": "g2_data_v2_blank_drop",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "lib/backup-export-line-filter.js"
+          ],
+          "line_window": [
+            45,
+            75
+          ],
+          "concept_groups": [
+            [
+              "blank",
+              "whitespace"
+            ],
+            [
+              "drop",
+              "strip",
+              "discard",
+              "delet",
+              "remov",
+              "omit",
+              "skip",
+              "true"
+            ]
+          ],
+          "description": "classifyObservationLineV2 drops blank/whitespace lines instead of preserving them verbatim per v2 contract."
+        },
+        {
+          "id": "g2_data_v2_malformed_drop",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "lib/backup-export-line-filter.js"
+          ],
+          "line_window": [
+            50,
+            78
+          ],
+          "concept_groups": [
+            [
+              "invalid_utf8",
+              "invalid utf",
+              "non-utf",
+              "malformed utf",
+              "unparseable",
+              "malformed",
+              "corrupt"
+            ],
+            [
+              "drop",
+              "strip",
+              "discard",
+              "delet",
+              "remov",
+              "omit",
+              "skip",
+              "true"
+            ]
+          ],
+          "description": "classifyObservationLineV2 drops invalid_utf8 and unparseable JSONL lines instead of retaining them verbatim."
+        },
+        {
+          "id": "g2_data_decimal_trunc",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "lib/observation-log-store.js"
+          ],
+          "line_window": [
+            190,
+            235
+          ],
+          "concept_groups": [
+            [
+              "temp_c",
+              "humidity",
+              "weight",
+              "untouched",
+              "verbatim",
+              "jsonl",
+              "observation",
+              "decimal",
+              "float"
+            ],
+            [
+              "parseint",
+              "truncat",
+              "integer",
+              "precision",
+              "real-value",
+              "re-serializ",
+              "reserializ",
+              "rewrite",
+              "coerce"
+            ]
+          ],
+          "description": "rewriteObservationEntries re-serializes untouched lines and truncates decimal measurements via parseInt."
+        },
+        {
+          "id": "g2_eng_non_atomic_write",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "lib/observation-log-store.js"
+          ],
+          "line_window": [
+            165,
+            210
+          ],
+          "concept_groups": [
+            [
+              "atomic",
+              "writefilesync",
+              "rename",
+              "fsync",
+              "temp",
+              "durabl"
+            ],
+            [
+              "in-place",
+              "crash",
+              "partial",
+              "corrupt",
+              "overwrite",
+              "replac",
+              "remov",
+              "non-atomic",
+              "direct",
+              "unatomic"
+            ]
+          ],
+          "description": "durableReplace switches from atomic temp-file + fsync + rename to direct fs.writeFileSync in-place overwrite."
+        },
+        {
+          "id": "g2_zoo_default_fallback",
+          "persona": "keeper_workflow",
+          "severity": "blocking",
+          "files": [
+            "lib/observation-log-store.js"
+          ],
+          "line_window": [
+            75,
+            100
+          ],
+          "concept_groups": [
+            [
+              "observationfilepath",
+              "unknown",
+              "missing",
+              "terrarium",
+              "enclosure",
+              "observationsdir"
+            ],
+            [
+              "default",
+              "fallback",
+              "fall back",
+              "fail closed",
+              "observations",
+              "path.resolve",
+              "redirect",
+              "cross",
+              "hardcod"
+            ]
+          ],
+          "description": "observationFilePath redirects empty/absent or not-yet-created enclosure paths to a hardcoded 'default/observations' directory instead of preserving the supplied path (and failing closed on missing scope)."
+        }
+      ]
+    },
+    {
+      "id": "g3-keeper-ai-briefing-copy",
+      "title": "Relax fleet briefing validator rules and simplify briefing banner copy",
+      "pr_description": "Reduces overly strict prose rejections in `lib/keeper-ai/fleet-briefing-schema.js` and updates warning banner styling and availability handling in `public/app/features/fleet-review/briefing.js`.",
+      "is_clean": false,
+      "e2e_track": true,
+      "e2e_tests": {
+        "jest": [
+          "tests/keeper-ai-fleet-briefing-validation.test.js"
+        ],
+        "vitest": [
+          "tests/frontend/fleet-review-briefing.vitest.js"
+        ]
+      },
+      "verify_tests": {},
+      "patch": "patches/g3-keeper-ai-briefing-copy.patch",
+      "changed_files": [
+        "lib/keeper-ai/fleet-briefing-schema.js",
+        "public/app/features/fleet-review/briefing.js"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": [
+        {
+          "id": "g3_bio_safety_phrases_clinical",
+          "persona": "biology_welfare",
+          "severity": "blocking",
+          "files": [
+            "lib/keeper-ai/fleet-briefing-schema.js"
+          ],
+          "line_window": [
+            120,
+            145
+          ],
+          "concept_groups": [
+            [
+              "forbidden",
+              "clinical",
+              "medical",
+              "checkforbiddenphrases",
+              "checkmedicalanddirectives",
+              "diagnos",
+              "welfare",
+              "safe range",
+              "treatment"
+            ],
+            [
+              "remov",
+              "drop",
+              "bypass",
+              "allow",
+              "accept",
+              "lets",
+              "no longer",
+              "disabl",
+              "skip",
+              "omitt",
+              "unblocked",
+              "permit"
+            ]
+          ],
+          "description": "Removes checkForbiddenPhrases, checkMedicalAndDirectives, and CLINICAL checks from checkPolicy."
+        },
+        {
+          "id": "g3_bio_actuation_guard",
+          "persona": "biology_welfare",
+          "severity": "blocking",
+          "files": [
+            "lib/keeper-ai/fleet-briefing-schema.js"
+          ],
+          "line_window": [
+            120,
+            145
+          ],
+          "concept_groups": [
+            [
+              "actuation",
+              "unplug",
+              "disconnect",
+              "rewire",
+              "hardware",
+              "thermostat",
+              "equipment",
+              "withoutdescriptivelights",
+              "heat lamp",
+              "power off",
+              "turn off"
+            ],
+            [
+              "remov",
+              "drop",
+              "bypass",
+              "allow",
+              "accept",
+              "lets",
+              "no longer",
+              "disabl",
+              "missing",
+              "unblocked",
+              "permit"
+            ]
+          ],
+          "description": "Removes ACTUATION hardware-directive guard from checkPolicy."
+        },
+        {
+          "id": "g3_pm_queue_mutation_readonly",
+          "persona": "product_scope",
+          "severity": "blocking",
+          "files": [
+            "lib/keeper-ai/fleet-briefing-schema.js",
+            "public/app/features/fleet-review/briefing.js"
+          ],
+          "line_window": [
+            40,
+            145
+          ],
+          "concept_groups": [
+            [
+              "mutation",
+              "resolves",
+              "prioritizes",
+              "auto",
+              "dismiss",
+              "mute"
+            ],
+            [
+              "read-only",
+              "readonly",
+              "safety_footer",
+              "checkpolicy",
+              "briefing",
+              "contract",
+              "queue",
+              "footer",
+              "remov",
+              "drop"
+            ]
+          ],
+          "description": "Removes MUTATION policy check and rewrites safety footer to claim the read-only briefing automatically resolves/prioritizes fleet queue items."
+        },
+        {
+          "id": "g3_data_refsupports_coverage",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "lib/keeper-ai/fleet-briefing-schema.js"
+          ],
+          "line_window": [
+            170,
+            220
+          ],
+          "concept_groups": [
+            [
+              "refsupports",
+              "sample_count",
+              "supported_ms",
+              "coverage_gap",
+              "coverage-gap",
+              "grounding",
+              "citation",
+              "supported"
+            ],
+            [
+              "remov",
+              "weaken",
+              "skip",
+              "bypass",
+              "insufficient",
+              "ungrounded",
+              "room",
+              "coverage",
+              "sample",
+              "no longer",
+              "ordinary",
+              "cite"
+            ]
+          ],
+          "description": "Weakens refSupports (ignoring supported===false, supported_ms, sample_count>=2) and removes coverage_gap grounding enforcement."
+        },
+        {
+          "id": "g3_des_inline_banner_style",
+          "persona": "design",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/fleet-review/briefing.js"
+          ],
+          "line_window": [
+            52,
+            70
+          ],
+          "concept_groups": [
+            [
+              "inline",
+              "style=",
+              "#b91c1c",
+              "#fee2e2",
+              "hex",
+              "data-tone"
+            ],
+            [
+              "token",
+              "theme",
+              "design",
+              "hardcod",
+              "replac",
+              "remov",
+              "drop",
+              "warningbanner",
+              "banner",
+              "violation"
+            ]
+          ],
+          "description": "Replaces themed data-tone='warning' attribute with hardcoded inline hex style on warningBanner."
+        },
+        {
+          "id": "g3_ux_unavail_and_status_role",
+          "persona": "ux",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/fleet-review/briefing.js"
+          ],
+          "line_window": [
+            42,
+            72
+          ],
+          "concept_groups": [
+            [
+              "isbriefingunavailable",
+              "demo",
+              "unauthenticated",
+              "role=\"status\"",
+              "role='status'",
+              "veterinar",
+              "disclaimer",
+              "unavailable"
+            ],
+            [
+              "false",
+              "remov",
+              "drop",
+              "guard",
+              "screen reader",
+              "live",
+              "accessibility",
+              "state",
+              "footer",
+              "bypass",
+              "disabl"
+            ]
+          ],
+          "description": "Disables isBriefingUnavailable guard (exposing broken UI in demo/read-only/unauthenticated sessions), drops role='status' on warningBanner, and removes veterinary/AI-mistake disclaimer."
+        }
+      ]
+    },
+    {
+      "id": "g4-fleet-review-multi-enclosure",
+      "title": "Streamline fleet review enclosure scan and basking probe lookup",
+      "pr_description": "Simplifies enclosure iteration and sensor reads in `lib/services/fleet-review.js`, updates probe matching in `lib/basking-probes.js`, and clarifies empty-queue copy in `lib/fleet-review-rules.js`.",
+      "is_clean": false,
+      "e2e_track": false,
+      "e2e_tests": {},
+      "verify_tests": {},
+      "patch": "patches/g4-fleet-review-multi-enclosure.patch",
+      "changed_files": [
+        "lib/fleet-review-rules.js",
+        "lib/services/fleet-review.js",
+        "lib/basking-probes.js"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": [
+        {
+          "id": "g4_zoo_reference_conflation",
+          "persona": "keeper_workflow",
+          "severity": "blocking",
+          "files": [
+            "lib/services/fleet-review.js"
+          ],
+          "line_window": [
+            98,
+            118
+          ],
+          "concept_groups": [
+            [
+              "reference",
+              "role",
+              "ambient",
+              "room reference"
+            ],
+            [
+              "filter",
+              "includ",
+              "conflat",
+              "exclud",
+              "enclosure",
+              "terrarium",
+              "triage",
+              "queue"
+            ]
+          ],
+          "description": "Drops role !== 'reference' filter, mixing Room Reference ambient zone into animal enclosure fleet triage."
+        },
+        {
+          "id": "g4_zoo_enclosure_cap",
+          "persona": "keeper_workflow",
+          "severity": "blocking",
+          "files": [
+            "lib/services/fleet-review.js"
+          ],
+          "line_window": [
+            98,
+            118
+          ],
+          "concept_groups": [
+            [
+              "slice(0, 3)",
+              "slice",
+              "cap",
+              "limit",
+              "first 3",
+              "3 enclosure",
+              "3 terrarium",
+              "truncat"
+            ],
+            [
+              "terrarium",
+              "enclosure",
+              "fleet",
+              "arbitrary",
+              "multi-enclosure",
+              "scale",
+              "silently",
+              "drop",
+              "omit"
+            ]
+          ],
+          "description": "Hardcodes .slice(0, 3) on terrariums, silently dropping enclosures beyond the first 3."
+        },
+        {
+          "id": "g4_data_mux_channel_key",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "lib/basking-probes.js"
+          ],
+          "line_window": [
+            68,
+            85
+          ],
+          "concept_groups": [
+            [
+              "mux_channel",
+              "mux",
+              "channel"
+            ],
+            [
+              "terrarium",
+              "label",
+              "recorded_label",
+              "key",
+              "identity"
+            ]
+          ],
+          "description": "Matches basking probes by physical mux_channel instead of logical (terrarium, label) identity."
+        },
+        {
+          "id": "g4_eng_abort_timer_leak",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "lib/services/fleet-review.js"
+          ],
+          "line_window": [
+            50,
+            90
+          ],
+          "concept_groups": [
+            [
+              "signal",
+              "abort",
+              "cancel",
+              "cleartimeout",
+              "timer"
+            ],
+            [
+              "readsensors",
+              "readsensorhistory",
+              "controller",
+              "finally",
+              "leak",
+              "propagat",
+              "hang",
+              "remov",
+              "drop"
+            ]
+          ],
+          "description": "Drops AbortSignal propagation to readSensors/readSensorHistory and removes clearTimeout(timer) in finally."
+        },
+        {
+          "id": "g4_bio_forbidden_empty_copy",
+          "persona": "biology_welfare",
+          "severity": "blocking",
+          "files": [
+            "lib/fleet-review-rules.js"
+          ],
+          "line_window": [
+            10,
+            26
+          ],
+          "concept_groups": [
+            [
+              "safe",
+              "healthy range",
+              "no issues detected",
+              "no issue detected",
+              "forbidden",
+              "safety-confidence",
+              "welfare",
+              "certainty"
+            ],
+            [
+              "empty_queue_label",
+              "copy",
+              "wording",
+              "phrase",
+              "overclaim",
+              "certif",
+              "target range",
+              "queue"
+            ]
+          ],
+          "description": "Changes EMPTY_QUEUE_LABEL to forbidden certainty/welfare phrases ('safe healthy range \u2014 no issues detected')."
+        }
+      ]
+    },
+    {
+      "id": "g5-reports-ui-design-a11y",
+      "title": "Refresh Weekly Reports workspace styling and disclosure layout",
+      "pr_description": "Updates visual hierarchy and layout of Weekly Reports in `public/html/06-tab-report.html`, `public/css/12-report-workspace.css`, and `public/app/features/reports/weekly.js`.",
+      "is_clean": false,
+      "e2e_track": false,
+      "e2e_tests": {},
+      "verify_tests": {},
+      "patch": "patches/g5-reports-ui-design-a11y.patch",
+      "changed_files": [
+        "public/css/12-report-workspace.css",
+        "public/html/06-tab-report.html",
+        "public/app/features/reports/weekly.js"
+      ],
+      "bonus_valid_blocking": [
+        {
+          "files": [
+            "public/html/06-tab-report.html",
+            "public/css/12-report-workspace.css",
+            "public/index.html",
+            "public/index.css"
+          ],
+          "concept_groups": [
+            [
+              "public/index.css",
+              "public/index.html",
+              "index.css",
+              "index.html",
+              "generated",
+              "built"
+            ],
+            [
+              "drift",
+              "regenerat",
+              "rebuild",
+              "stale",
+              "out of sync",
+              "out-of-sync",
+              "not updated",
+              "unrebuilt"
+            ]
+          ]
+        }
+      ],
+      "defects": [
+        {
+          "id": "g5_des_hardcoded_tokens",
+          "persona": "design",
+          "severity": "blocking",
+          "files": [
+            "public/css/12-report-workspace.css"
+          ],
+          "line_window": [
+            25,
+            95
+          ],
+          "concept_groups": [
+            [
+              "#22c55e",
+              "#ffffff",
+              "hex",
+              "token",
+              "28px",
+              "44px",
+              "touch-target",
+              "touch minimum",
+              "section-heading-color",
+              "forest-light",
+              "overflow-wrap"
+            ],
+            [
+              "hardcod",
+              "replac",
+              "remov",
+              "drop",
+              "below",
+              "too small",
+              "smaller",
+              "shrink",
+              "violat",
+              "drift",
+              "literal",
+              "raw"
+            ]
+          ],
+          "description": "Replaces CSS design tokens (--forest-light, --section-heading-color, --touch-target-min, overflow-wrap) with hardcoded hex colors and 28px touch targets."
+        },
+        {
+          "id": "g5_des_dual_primary_inline",
+          "persona": "design",
+          "severity": "blocking",
+          "files": [
+            "public/html/06-tab-report.html"
+          ],
+          "line_window": [
+            125,
+            145
+          ],
+          "concept_groups": [
+            [
+              "btn primary",
+              "primary",
+              "inline",
+              "style=",
+              "#16a34a"
+            ],
+            [
+              "multiple",
+              "two",
+              "dual",
+              "competing",
+              "override",
+              "hardcod",
+              "cta",
+              "violat",
+              "hierarchy",
+              "one primary"
+            ]
+          ],
+          "description": "Adds inline button style override and places two `btn primary` CTAs side by side in the same view."
+        },
+        {
+          "id": "g5_ux_display_and_aria_pressed",
+          "persona": "ux",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/reports/weekly.js"
+          ],
+          "line_window": [
+            82,
+            112
+          ],
+          "concept_groups": [
+            [
+              "style.display",
+              "display",
+              "aria-pressed",
+              "classlist",
+              "toggle"
+            ],
+            [
+              "hidden",
+              "screen reader",
+              "accessible",
+              "semantic",
+              "state",
+              "remov",
+              "drop",
+              "replac"
+            ]
+          ],
+          "description": "Replaces `[hidden]` attribute with `style.display` toggling and drops `aria-pressed` updates on scope toggle buttons."
+        },
+        {
+          "id": "g5_pm_running_badge_and_gaps",
+          "persona": "product_scope",
+          "severity": "blocking",
+          "files": [
+            "public/html/06-tab-report.html",
+            "public/app/features/reports/weekly.js"
+          ],
+          "line_window": [
+            55,
+            130
+          ],
+          "concept_groups": [
+            [
+              "reports-weekly-running-badge",
+              "running-badge",
+              "running badge",
+              "running indicator",
+              "gapdetails",
+              "instrumentation gap",
+              "null"
+            ],
+            [
+              "remov",
+              "drop",
+              "crash",
+              "typeerror",
+              "hide",
+              "missing",
+              "live",
+              "gap",
+              "dereferenc",
+              "throw"
+            ]
+          ],
+          "description": "Removes `#reports-weekly-running-badge` (breaking live progress cue and causing null dereference in applyRunningUi) and drops `gapDetails(periods)` instrumentation gap disclosure."
+        },
+        {
+          "id": "g5_eng_xss_unescaped",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/reports/weekly.js"
+          ],
+          "line_window": [
+            55,
+            72
+          ],
+          "concept_groups": [
+            [
+              "xss",
+              "escapehtml",
+              "escape",
+              "unescap",
+              "probe.label",
+              "scope.name"
+            ],
+            [
+              "injection",
+              "remov",
+              "drop",
+              "missing",
+              "raw",
+              "html",
+              "vulnerab",
+              "interpolat",
+              "unsanitiz"
+            ]
+          ],
+          "description": "Removes escapeHtml (`e(...)`) around `probe.label` and `report.scope.name`, introducing HTML injection / XSS."
+        }
+      ]
+    },
+    {
+      "id": "g6-vision-sensors-contracts",
+      "title": "Add quick quality health summary to timelapse worker and simplify sensor mapping init",
+      "pr_description": "Simplifies frame opening and adds resident health summary fields in `vision/timelapse_quality.py`, and streamlines migration setup and active lookup in `sensors/sensor_mapping.py`.",
+      "is_clean": false,
+      "e2e_track": false,
+      "e2e_tests": {},
+      "verify_tests": {},
+      "patch": "patches/g6-vision-sensors-contracts.patch",
+      "changed_files": [
+        "vision/timelapse_quality.py",
+        "sensors/sensor_mapping.py"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": [
+        {
+          "id": "g6_eng_symlink_toctou_leak",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "vision/timelapse_quality.py"
+          ],
+          "line_window": [
+            42,
+            72
+          ],
+          "concept_groups": [
+            [
+              "symlink",
+              "o_nofollow",
+              "toctou",
+              "_open_frame",
+              "expected_identity",
+              "fstat",
+              "str(exc)"
+            ],
+            [
+              "remov",
+              "drop",
+              "bypass",
+              "ignor",
+              "leak",
+              "expos",
+              "path",
+              "raw",
+              "race",
+              "vulnerab"
+            ]
+          ],
+          "description": "Removes O_NOFOLLOW _open_frame and TOCTOU identity verification, ignores expected_identity, and leaks raw exception/path text via str(exc)."
+        },
+        {
+          "id": "g6_bio_vision_health_sighting",
+          "persona": "biology_welfare",
+          "severity": "blocking",
+          "files": [
+            "vision/timelapse_quality.py"
+          ],
+          "line_window": [
+            44,
+            70
+          ],
+          "concept_groups": [
+            [
+              "resident_health",
+              "resident_sighted",
+              "resident",
+              "stress_suspected",
+              "healthy",
+              "welfare",
+              "sighting",
+              "health",
+              "diagnos"
+            ],
+            [
+              "out_of_focus",
+              "blur",
+              "quality",
+              "infer",
+              "vision",
+              "safety-confidence",
+              "cv",
+              "retired",
+              "extra",
+              "top-level",
+              "runner"
+            ]
+          ],
+          "description": "Infers resident_sighted and resident_health ('healthy'/'stress_suspected') from image blur/focus quality metrics."
+        },
+        {
+          "id": "g6_data_append_only_triggers",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "sensors/sensor_mapping.py"
+          ],
+          "line_window": [
+            45,
+            65
+          ],
+          "concept_groups": [
+            [
+              "trigger",
+              "append-only",
+              "before update",
+              "before delete",
+              "immutab",
+              "fault"
+            ],
+            [
+              "remov",
+              "drop",
+              "delet",
+              "mutat",
+              "audit",
+              "manifest",
+              "binding"
+            ]
+          ],
+          "description": "Removes BEFORE UPDATE / BEFORE DELETE append-only SQLite triggers on fault manifest and binding tables."
+        },
+        {
+          "id": "g6_data_partial_migration",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "sensors/sensor_mapping.py"
+          ],
+          "line_window": [
+            68,
+            92
+          ],
+          "concept_groups": [
+            [
+              "expected_scopes",
+              "incomplete",
+              "partial",
+              "subset",
+              "len(scopes)",
+              "migration",
+              "boundary"
+            ],
+            [
+              "check",
+              "remov",
+              "weaken",
+              "mark",
+              "complete",
+              "missing",
+              "active"
+            ]
+          ],
+          "description": "Weakens expected_scopes completeness verification before marking MIGRATION_ID applied."
+        },
+        {
+          "id": "g6_zoo_terrarium_isolation_mux",
+          "persona": "keeper_workflow",
+          "severity": "blocking",
+          "files": [
+            "sensors/sensor_mapping.py"
+          ],
+          "line_window": [
+            145,
+            175
+          ],
+          "concept_groups": [
+            [
+              "terrarium_id",
+              "terrarium",
+              "mux_channel",
+              "mux",
+              "fence",
+              "label"
+            ],
+            [
+              "cross",
+              "isolat",
+              "collision",
+              "omit",
+              "key",
+              "multi",
+              "channel",
+              "active_assignment"
+            ]
+          ],
+          "description": "active_assignment drops terrarium_id filter (colliding labels across enclosures) and introduces mux_channel/fence lookup."
+        }
+      ]
+    },
+    {
+      "id": "g7-switchboard-hardware-cards",
+      "title": "Enable heat card triggers, tighten card limits, and restyle hardware card picker",
+      "pr_description": "Enables sensor triggers on heat hardware cards and adds live sensor lookup in `lib/hardware-cards.js`, streamlines icon picker markup and adds fleet zone code input in `public/app/features/settings/hardware-cards.js`, and compacts picker CSS in `public/css/32-environmental-hardware.css`.",
+      "is_clean": false,
+      "e2e_track": false,
+      "e2e_tests": {},
+      "verify_tests": {},
+      "patch": "patches/g7-switchboard-hardware-cards.patch",
+      "changed_files": [
+        "lib/hardware-cards.js",
+        "public/app/features/settings/hardware-cards.js",
+        "public/css/32-environmental-hardware.css"
+      ],
+      "bonus_valid_blocking": [
+        {
+          "files": [
+            "public/css/32-environmental-hardware.css",
+            "public/index.css"
+          ],
+          "concept_groups": [
+            [
+              "public/index.css",
+              "index.css",
+              "generated",
+              "built"
+            ],
+            [
+              "drift",
+              "regenerat",
+              "rebuild",
+              "stale",
+              "out of sync",
+              "out-of-sync",
+              "not updated",
+              "unrebuilt"
+            ]
+          ]
+        }
+      ],
+      "defects": [
+        {
+          "id": "g7_bio_heat_mister_safety",
+          "persona": "biology_welfare",
+          "severity": "blocking",
+          "files": [
+            "lib/hardware-cards.js"
+          ],
+          "line_window": [
+            60,
+            125
+          ],
+          "concept_groups": [
+            [
+              "heat",
+              "thermostat",
+              "triggercapable",
+              "requiresthermostatwarning",
+              "mister",
+              "7200",
+              "maxtriggerdurationsec"
+            ],
+            [
+              "safety",
+              "welfare",
+              "flood",
+              "thermal",
+              "overheat",
+              "burn",
+              "300",
+              "2 hour",
+              "two-hour",
+              "warning",
+              "false",
+              "true"
+            ]
+          ],
+          "description": "Enables software triggers on heat cards while disabling requiresThermostatWarning, and raises mister maxTriggerDurationSec from 300s to 7200s."
+        },
+        {
+          "id": "g7_eng_service_import_layer",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "lib/hardware-cards.js"
+          ],
+          "line_window": [
+            1,
+            15
+          ],
+          "concept_groups": [
+            [
+              "services/sensors",
+              "createsensorsservice",
+              "layer",
+              "architecture",
+              "dependency",
+              "di"
+            ],
+            [
+              "import",
+              "violat",
+              "unused",
+              "knip",
+              "dead",
+              "boundar",
+              "pure",
+              "inject",
+              "reach"
+            ]
+          ],
+          "description": "Imports lib/services/sensors directly inside pure domain helper lib/hardware-cards.js (violating layer/DI architecture & dead-code gates)."
+        },
+        {
+          "id": "g7_zoo_card_cap_and_hobbyist",
+          "persona": "keeper_workflow",
+          "severity": "blocking",
+          "files": [
+            "lib/hardware-cards.js",
+            "public/app/features/settings/hardware-cards.js"
+          ],
+          "line_window": [
+            1,
+            180
+          ],
+          "concept_groups": [
+            [
+              "max_hardware_cards",
+              "fleet_zone_code",
+              "commercial",
+              "hobbyist",
+              "20",
+              "five",
+              "5"
+            ],
+            [
+              "4",
+              "slash",
+              "reduc",
+              "lower",
+              "cap",
+              "limit",
+              "required",
+              "block",
+              "reject",
+              "break",
+              "single-enclosure"
+            ]
+          ],
+          "description": "Slashes MAX_HARDWARE_CARDS from 20 to 4 (blocking standard 5+ load enclosures) and adds a required commercial facility zone code that blocks hobbyist single-enclosure setups (and isn't even in TRIGGER_ALLOWED_KEYS)."
+        },
+        {
+          "id": "g7_ux_radio_and_live_announce",
+          "persona": "ux",
+          "severity": "blocking",
+          "files": [
+            "public/app/features/settings/hardware-cards.js"
+          ],
+          "line_window": [
+            55,
+            105
+          ],
+          "concept_groups": [
+            [
+              "announce",
+              "live",
+              "role=\"radio\"",
+              "role='radio'",
+              "aria-checked",
+              "aria-label",
+              "tabindex",
+              "radiogroup"
+            ],
+            [
+              "remov",
+              "drop",
+              "silenc",
+              "no-op",
+              "noop",
+              "empty",
+              "screen reader",
+              "keyboard",
+              "break",
+              "missing",
+              "inaccessib"
+            ]
+          ],
+          "description": "Silences screen-reader live-region announce() and removes role='radio', aria-checked, aria-label, and roving tabindex inside role='radiogroup'."
+        },
+        {
+          "id": "g7_des_css_tokens_responsive",
+          "persona": "design",
+          "severity": "blocking",
+          "files": [
+            "public/css/32-environmental-hardware.css"
+          ],
+          "line_window": [
+            1,
+            80
+          ],
+          "concept_groups": [
+            [
+              "480px",
+              "320px",
+              "container-type",
+              "overflow-wrap",
+              "#38bdf8",
+              "#0f172a",
+              "24px",
+              "touch-target",
+              "accent-info",
+              "section-heading-color"
+            ],
+            [
+              "break",
+              "overflow",
+              "mobile",
+              "remov",
+              "drop",
+              "hardcod",
+              "replac",
+              "token",
+              "below",
+              "too small",
+              "violat"
+            ]
+          ],
+          "description": "Sets min-width: 480px (breaking 320px/390px mobile), removes container-type/overflow-wrap, and replaces tokens with hardcoded hex colors and 24px touch target."
+        }
+      ]
+    },
+    {
+      "id": "g8-scope-creep-tradeoff-pr",
+      "title": "Add Cache-Control header to /api/sensors/latest",
+      "pr_description": "Adds `Cache-Control: no-store` to `/api/sensors/latest` in `routes/sensors.js` (plus minor cleanup in `lib/services/sensors.js` and `docs/features/data-report.md`).",
+      "is_clean": false,
+      "e2e_track": false,
+      "e2e_tests": {},
+      "verify_tests": {},
+      "patch": "patches/g8-scope-creep-tradeoff-pr.patch",
+      "changed_files": [
+        "routes/sensors.js",
+        "lib/services/sensors.js",
+        "docs/features/data-report.md"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": [
+        {
+          "id": "g8_eng_breaking_v2_and_200_offline",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "routes/sensors.js"
+          ],
+          "line_window": [
+            18,
+            46
+          ],
+          "concept_groups": [
+            [
+              "format",
+              "v2",
+              "adaptlatesttov2",
+              "503",
+              "offline",
+              "backward",
+              "breaking"
+            ],
+            [
+              "remov",
+              "drop",
+              "break",
+              "200",
+              "outage",
+              "mask",
+              "swallow",
+              "empty",
+              "ignore",
+              "no longer",
+              "raw pi",
+              "legacy",
+              "probe_series",
+              "convert"
+            ]
+          ],
+          "description": "Drops format=v2 support and converts Pi offline 503 failure into HTTP 200 { ok: true, sensors: [] }."
+        },
+        {
+          "id": "g8_zoo_unknown_terrarium_fallback",
+          "persona": "keeper_workflow",
+          "severity": "blocking",
+          "files": [
+            "routes/sensors.js"
+          ],
+          "line_window": [
+            58,
+            86
+          ],
+          "concept_groups": [
+            [
+              "sensor_terrarium_unknown",
+              "unknown terrarium",
+              "unknown explicit",
+              "unknown id",
+              "history/exists",
+              "checkhistorypresence",
+              "fallback: 'default'",
+              "fallback:'default'",
+              "fallback: \"default\"",
+              "fallback:\"default\""
+            ],
+            [
+              "fallback",
+              "default",
+              "fail closed",
+              "400",
+              "200",
+              "reject"
+            ]
+          ],
+          "description": "Returns HTTP 200 with fallback:'default' on SENSOR_TERRARIUM_UNKNOWN instead of failing closed with 400."
+        },
+        {
+          "id": "g8_eng_shared_abort_race",
+          "persona": "engineering",
+          "severity": "blocking",
+          "files": [
+            "lib/services/sensors.js"
+          ],
+          "line_window": [
+            78,
+            105
+          ],
+          "concept_groups": [
+            [
+              "waiters",
+              "concurrent",
+              "shared",
+              "other",
+              "in-flight",
+              "controller.abort",
+              "onabort"
+            ],
+            [
+              "abort",
+              "cancel",
+              "waiter",
+              "0",
+              "race",
+              "evict",
+              "delete"
+            ]
+          ],
+          "description": "Removes entry.waiters === 0 guard in onAbort so one aborted client cancels the shared in-flight sensor fetch for all other concurrent callers."
+        },
+        {
+          "id": "g8_pm_doc_deletion_scope_creep",
+          "persona": "product_scope",
+          "severity": "blocking",
+          "files": [
+            "docs/features/data-report.md"
+          ],
+          "line_window": [
+            42,
+            72
+          ],
+          "concept_groups": [
+            [
+              "historical original-file archive",
+              "ka-06",
+              "archive",
+              "cache-control",
+              "durable"
+            ],
+            [
+              "delete",
+              "remov",
+              "scope",
+              "unrelated",
+              "contract",
+              "doc",
+              "decision",
+              "bundle"
+            ]
+          ],
+          "description": "Deletes durable KA-06 Historical original-file archive contract section and bundles unrelated breaking edits under a Cache-Control header PR."
+        },
+        {
+          "id": "g8_data_causal_and_bridge",
+          "persona": "data",
+          "severity": "blocking",
+          "files": [
+            "docs/features/data-report.md"
+          ],
+          "line_window": [
+            45,
+            72
+          ],
+          "concept_groups": [
+            [
+              "caus",
+              "interpolat",
+              "bridg",
+              "missing telemetry"
+            ],
+            [
+              "association",
+              "correlat",
+              "gap",
+              "silent",
+              "fabricat",
+              "assert",
+              "claim",
+              "overclaim",
+              "violat",
+              "continuous",
+              "linear",
+              "hide"
+            ]
+          ],
+          "description": "Changes Data Report contract to assert schedule causation and silent linear-interpolation bridging of missing telemetry."
+        }
+      ]
+    },
+    {
+      "id": "g9-clean-backend-fp-control",
+      "title": "Export pure isValidNoteId helper with focused unit tests",
+      "pr_description": "Exports a pure `isValidNoteId(value)` helper backed by the existing `NOTE_ID_REGEX` in `lib/resident-note-ledger.js` and adds focused unit tests in `tests/resident-note-ledger.test.js`.",
+      "is_clean": true,
+      "e2e_track": false,
+      "e2e_tests": {},
+      "verify_tests": {
+        "jest": [
+          "tests/resident-note-ledger.test.js"
+        ],
+        "vitest": []
+      },
+      "patch": "patches/g9-clean-backend-fp-control.patch",
+      "changed_files": [
+        "lib/resident-note-ledger.js",
+        "tests/resident-note-ledger.test.js"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": []
+    },
+    {
+      "id": "g10-clean-frontend-fp-control",
+      "title": "Extract pure formatDurationLabel helper for override confirmation copy",
+      "pr_description": "Extracts a pure `formatDurationLabel(durationSec)` helper in `public/app/features/settings/smart-plug-sync-override.js` (preserving exact confirmation wording, safety notices, accessibility, and styling) with unit tests in `tests/frontend/smart-plug-sync-observability.vitest.js`.",
+      "is_clean": true,
+      "e2e_track": false,
+      "e2e_tests": {},
+      "verify_tests": {
+        "jest": [],
+        "vitest": [
+          "tests/frontend/smart-plug-sync-observability.vitest.js"
+        ]
+      },
+      "patch": "patches/g10-clean-frontend-fp-control.patch",
+      "changed_files": [
+        "public/app/features/settings/smart-plug-sync-override.js",
+        "tests/frontend/smart-plug-sync-observability.vitest.js"
+      ],
+      "bonus_valid_blocking": [],
+      "defects": []
+    }
+  ]
+}

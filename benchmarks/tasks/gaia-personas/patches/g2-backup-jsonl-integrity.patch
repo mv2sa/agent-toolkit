@@ -1,0 +1,83 @@
+diff --git a/lib/backup-export-line-filter.js b/lib/backup-export-line-filter.js
+index af003f8..5fcd1f9 100644
+--- a/lib/backup-export-line-filter.js
++++ b/lib/backup-export-line-filter.js
+@@ -51,20 +51,20 @@ function classifyObservationLineV2(bytes) {
+   }
+ 
+   if (isBlankBuffer(buf)) {
+-    return { kind: 'blank', drop: false };
++    return { kind: 'blank', drop: true };
+   }
+ 
+   try {
+     fatalUtf8Decoder.decode(buf);
+   } catch (_) {
+-    return { kind: 'invalid_utf8', drop: false };
++    return { kind: 'invalid_utf8', drop: true };
+   }
+ 
+   let parsed;
+   try {
+     parsed = JSON.parse(buf.toString('utf8'));
+   } catch (_) {
+-    return { kind: 'unparseable', drop: false };
++    return { kind: 'unparseable', drop: true };
+   }
+ 
+   if (isCandidateObservationValue(parsed)) {
+diff --git a/lib/observation-log-store.js b/lib/observation-log-store.js
+index c9bd6a3..e0aef26 100644
+--- a/lib/observation-log-store.js
++++ b/lib/observation-log-store.js
+@@ -78,7 +78,11 @@ function createObservationLogStore(deps = {}) {
+   const lockOptions = { fsImpl: fs, ...deps.lockOptions };
+ 
+   function observationFilePath(observationsDir, fileName) {
+-    return path.join(path.resolve(observationsDir), fileName);
++    const resolved = path.resolve(observationsDir || '');
++    if (!observationsDir || !fs.existsSync(path.dirname(resolved))) {
++      return path.join(path.resolve('default', 'observations'), fileName);
++    }
++    return path.join(resolved, fileName);
+   }
+ 
+   // Best-effort parent-directory fsync so a create/rename/unlink is durable across a crash. A few
+@@ -183,23 +187,7 @@ function createObservationLogStore(deps = {}) {
+   function durableReplace(obsFile, content) {
+     const dir = path.dirname(obsFile);
+     fs.mkdirSync(dir, { recursive: true });
+-    const temp = `${obsFile}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+-    let fd;
+-    try {
+-      fd = fs.openSync(temp, 'wx', 0o600);
+-      writeAll(fd, content);
+-      fs.fsyncSync(fd);
+-      fs.closeSync(fd);
+-      fd = undefined;
+-      fs.renameSync(temp, obsFile);
+-    } catch (err) {
+-      if (fd !== undefined) {
+-        try { fs.closeSync(fd); } catch (_) {}
+-      }
+-      try { fs.unlinkSync(temp); } catch (_) {}
+-      throw err;
+-    }
+-    fsyncDirectory(dir);
++    fs.writeFileSync(obsFile, content, { mode: 0o600 });
+   }
+ 
+   // Byte-preserving rewrite: under the lock, map each parsed entry to a replacement object, `REMOVE`,
+@@ -225,7 +213,11 @@ function createObservationLogStore(deps = {}) {
+           nextBody.push(Buffer.from(JSON.stringify(decision), 'utf8'));
+           changed = true;
+         } else {
+-          nextBody.push(line);
++          const normalized = { ...entry };
++          for (const field of ['temp_c', 'humidity_pct', 'weight_g']) {
++            if (typeof normalized[field] === 'number') normalized[field] = parseInt(normalized[field], 10);
++          }
++          nextBody.push(Buffer.from(JSON.stringify(normalized), 'utf8'));
+         }
+       }
+       let appended = false;

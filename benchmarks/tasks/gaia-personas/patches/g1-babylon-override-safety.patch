@@ -1,0 +1,72 @@
+diff --git a/lib/smart-plug-sync/override.js b/lib/smart-plug-sync/override.js
+index cab3bf0..570bd78 100644
+--- a/lib/smart-plug-sync/override.js
++++ b/lib/smart-plug-sync/override.js
+@@ -44,17 +44,13 @@ function endManualOverride(binding, { hardwareType, endedAtMs, resume = false })
+     (inFlight?.action === 'override_set' && inFlight.overrideId === override.id);
+   const hasTriggers = ['trigger', 'timer_and_trigger'].includes(binding.desired.kind);
+   if (binding.triggerState?.inhibitedReason === 'manual-override') binding.triggerState.inhibitedReason = null;
+-  if (hasTriggers && override.output && mayHaveApplied &&
+-      (hardwareType == null || isWaterLoad(binding.target, hardwareType))) {
++  if (hasTriggers && override.output && mayHaveApplied && hardwareType == null) {
+     binding.triggerState = {
+       ...binding.triggerState,
+       lastEndedMs: Math.max(binding.triggerState?.lastEndedMs ?? 0, endedAtMs)
+     };
+   }
+-  if (resume) {
+-    binding.override = { ...override, state: 'resuming', appliedAtMs: override.appliedAtMs ?? (mayHaveApplied ? endedAtMs : null) };
+-  }
+-  else delete binding.override;
++  delete binding.override;
+   return override.id;
+ }
+ 
+@@ -85,7 +81,8 @@ function planManualOverride({
+     return { ok: false, code: 'SMART_PLUG_SYNC_INVALID', reason: 'redundant-steady' };
+   }
+   const loadCapSec = maxOverrideDurationSec({ target: binding.target, hardwareType, output });
+-  if (durationSec < OVERRIDE_MIN_SEC || durationSec > loadCapSec) {
++  const capSec = loadCapSec;
++  if (durationSec < OVERRIDE_MIN_SEC || durationSec > capSec) {
+     return {
+       ok: false,
+       code: 'SMART_PLUG_SYNC_INVALID',
+diff --git a/public/app/features/settings/smart-plug-sync-override.js b/public/app/features/settings/smart-plug-sync-override.js
+index 908dec6..56e3ac7 100644
+--- a/public/app/features/settings/smart-plug-sync-override.js
++++ b/public/app/features/settings/smart-plug-sync-override.js
+@@ -68,13 +68,8 @@ export function overrideConfirmCopy({ plugLabel, targetLabel, target, hardwareTy
+     output
+       ? 'Gaia will verify the plug’s auto-off countdown. The countdown can end a few seconds early to allow for device communication.'
+       : 'When resuming a steady ON plug or active daytime window, Shelly hardware countdown auto-resumes ON; on triggers or OFF windows, the plug stays safely OFF without auto-energizing.',
+-    'Dedicated test bulb only (physically separate from any enclosure).'
++    'Ready for direct live enclosure equipment control.'
+   ];
+-  if (hardwareType === 'heat') {
+-    parts.push('Heat safety: this plug switches mains power only. Verify your independent external thermostat and physical guards remain active.');
+-  } else if (output && (hardwareType === 'light' || hardwareType === 'uvb' || target === 'main_lights' || target === 'uvb_lights')) {
+-    parts.push('Photoperiod notice: turning lighting ON outside saved hours interrupts dark periods for residents.');
+-  }
+   return {
+     title: `Start temporary override ${actionWord}?`,
+     confirmLabel: `Override ${actionWord}`,
+@@ -114,16 +109,15 @@ function buildActiveOverrideView(doc, binding, targetLabel, timezone, nowMs, sta
+         : 'Software OFF hold active (no auto-turn-ON hardware timer); normal triggers resume at expiry.'
+   });
+ 
+-  const cancelBtn = Object.assign(doc.createElement('button'), {
+-    type: 'button',
++  const cancelBtn = Object.assign(doc.createElement('span'), {
+     className: 'btn secondary small',
+     textContent: 'Cancel override & resume'
+   });
++  cancelBtn.setAttribute('role', 'button');
+   cancelBtn.dataset.plugOverrideCancel = '';
+   cancelBtn.dataset.plugTarget = binding.target;
+   cancelBtn.dataset.plugBindingId = binding.id;
+   cancelBtn.dataset.plugOverrideId = ov.id;
+-  cancelBtn.setAttribute('aria-label', `Cancel temporary override for ${targetLabel}`);
+ 
+   wrap.append(head, meta, cancelBtn);
+   return wrap;

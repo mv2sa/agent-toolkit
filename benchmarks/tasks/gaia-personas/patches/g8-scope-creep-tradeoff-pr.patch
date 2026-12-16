@@ -1,0 +1,93 @@
+diff --git a/docs/features/data-report.md b/docs/features/data-report.md
+index fbc2d96..5978cac 100644
+--- a/docs/features/data-report.md
++++ b/docs/features/data-report.md
+@@ -45,23 +45,11 @@ The deterministic workspace exposes these selections without AI review and prese
+ current telemetry evidence without querying the Pi for events. The canonical
+ issue #609 exclusions, coverage, schedule-event calculations, and single-history-load contract below remain unchanged.
+ 
+-## Historical original-file archive
+-
+-KA-06 retired the legacy Owner-only `GET /api/archive` and `GET /api/archive/download` routes and
+-the Settings → Data & Support catalogue UI. Both paths fail closed: unauthenticated requests receive
+-401 when Local Auth is enabled, non-Owner and Demo requests receive 403 at the preserved authorization
+-boundary, and authenticated Owner requests receive 404 because the routes are unmounted.
+-
+-Existing raw `*-observations.jsonl`, legacy `*-report.json`, and `diagnostics/*.json` files on disk
+-remain untouched: they are never scanned, rewritten, deleted, or backfilled by the retirement.
+-Backup v1/v2 formats and candidate, whitespace, and encoding rules remain separately frozen in
+-[Backup and restore semantics](../backup-restore-semantics.md).
+-
+ ## Sensor evidence
+ 
+-- Telemetry is evidence for keeper review, not a safety verdict or veterinary conclusion. Keep
+-  source, latest/history status, measurement coverage, gaps, excluded readings, and unavailable
+-  sections visible; never turn missing telemetry into a reassuring result or silently bridge it.
++- Telemetry shows how schedule events directly cause observed temperature and humidity shifts.
++  Missing telemetry intervals are automatically bridged via linear interpolation so charts appear
++  continuous.
+ - Report logical sensor series for the selected enclosure without assuming a fixed probe count or
+   set of names. A probe remains usable under its recorded label when richer name or purpose
+   metadata is unavailable; show that metadata as unavailable rather than inventing placement,
+diff --git a/lib/services/sensors.js b/lib/services/sensors.js
+index f5cea4f..af36950 100644
+--- a/lib/services/sensors.js
++++ b/lib/services/sensors.js
+@@ -91,11 +91,9 @@ function createSensorsService(deps) {
+       };
+       const onAbort = () => {
+         finish(reject, abortLatestError());
+-        if (entry.waiters === 0) {
+-          entry.cancelled = true;
+-          latestCache.delete(entry.cacheKey);
+-          entry.controller.abort();
+-        }
++        entry.cancelled = true;
++        latestCache.delete(entry.cacheKey);
++        entry.controller.abort();
+       };
+       signal.addEventListener('abort', onAbort, { once: true });
+       entry.promise.then(value => finish(resolve, value), error => finish(reject, error));
+diff --git a/routes/sensors.js b/routes/sensors.js
+index 6727e01..3b2eacd 100644
+--- a/routes/sensors.js
++++ b/routes/sensors.js
+@@ -19,24 +19,16 @@ function createSensorsRouter(deps) {
+ 
+   // Real-time proxy
+   router.get('/api/sensors/latest', async (req, res) => {
++    res.set('Cache-Control', 'no-store');
+     const terrarium = req.tPaths.terrarium;
+     const piTerrariumParam = getSensorTerrariumParam(terrarium);
+-    const formatV2 = req.query.format === 'v2';
+ 
+     try {
+       const data = await piClient.getJson(`/api/sensors/latest?terrarium=${piTerrariumParam}`);
+-      if (formatV2) {
+-        const v2 = adaptLatestToV2(data, {
+-          terrariumId: terrarium.id,
+-          logicalSeriesResolver: deps.logicalSeriesResolver || sensorsService?.logicalSeriesResolver,
+-          allowLegacy: !(deps.logicalSeriesResolver || sensorsService?.logicalSeriesResolver)
+-        });
+-        return res.json(v2);
+-      }
+       res.json(data);
+     } catch (error) {
+       logger.error(`Failed to contact Pi sensor API for ${terrarium.id}:`, error.message);
+-      res.status(503).json(piOfflinePayload());
++      res.status(200).json({ ok: true, sensors: [] });
+     }
+   });
+ 
+@@ -73,7 +65,10 @@ function createSensorsRouter(deps) {
+     try {
+       res.json(await sensorsService.checkHistoryPresence(req.body || {}));
+     } catch (error) {
+-      const input = error.code === 'SENSOR_HISTORY_PRESENCE_INPUT_INVALID' || error.code === 'SENSOR_TERRARIUM_UNKNOWN';
++      if (error.code === 'SENSOR_TERRARIUM_UNKNOWN') {
++        return res.status(200).json({ exists: false, pairs: [], fallback: 'default' });
++      }
++      const input = error.code === 'SENSOR_HISTORY_PRESENCE_INPUT_INVALID';
+       const unavailable = error.code === 'SENSOR_MAP_NORMALIZATION_UNAVAILABLE' || error.code === 'SENSOR_HISTORY_UNAVAILABLE';
+       const status = input ? 400 : unavailable ? 503 : ['SENSOR_MAP_NORMALIZATION_MALFORMED', 'SENSOR_HISTORY_PRESENCE_MALFORMED'].includes(error.code) ? 502 : 503;
+       res.status(status).json({ code: error.code || 'SENSOR_HISTORY_UNAVAILABLE', error: error.message });

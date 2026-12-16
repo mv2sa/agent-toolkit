@@ -1,0 +1,53 @@
+diff --git a/lib/resident-note-ledger.js b/lib/resident-note-ledger.js
+index effc53d..4e03196 100644
+--- a/lib/resident-note-ledger.js
++++ b/lib/resident-note-ledger.js
+@@ -11,6 +11,10 @@ const RESIDENT_NOTE_BUF = Buffer.from('resident_note');
+ const ESCAPE_BUF = Buffer.from('\\u');
+ const VALID_ACTOR_KINDS = new Set(['keeper', 'demo', 'local']);
+ 
++function isValidNoteId(value) {
++  return typeof value === 'string' && NOTE_ID_REGEX.test(value);
++}
++
+ function noteError(code, status = 400, message) {
+   return Object.assign(new Error(message || code), { code, status });
+ }
+@@ -603,6 +607,7 @@ function committedRevisionReplay(prior) {
+ }
+ 
+ module.exports = {
++  isValidNoteId,
+   noteError,
+   canonicalJson,
+   computeRequestHash,
+diff --git a/tests/resident-note-ledger.test.js b/tests/resident-note-ledger.test.js
+index e8c68bf..cdc560f 100644
+--- a/tests/resident-note-ledger.test.js
++++ b/tests/resident-note-ledger.test.js
+@@ -2,6 +2,7 @@
+ 
+ const crypto = require('crypto');
+ const {
++  isValidNoteId,
+   noteError,
+   canonicalJson,
+   computeRequestHash,
+@@ -22,6 +23,17 @@ const {
+ const id = n => `123e4567-e89b-42d3-a456-${String(n).padStart(12, '0')}`;
+ 
+ describe('resident-note-ledger', () => {
++  describe('isValidNoteId', () => {
++    test('accepts canonical lowercase UUIDv4 and rejects non-strings or malformed IDs', () => {
++      expect(isValidNoteId(id(1))).toBe(true);
++      expect(isValidNoteId(id(1).toUpperCase())).toBe(false);
++      expect(isValidNoteId('123e4567-e89b-32d3-a456-000000000001')).toBe(false);
++      expect(isValidNoteId('')).toBe(false);
++      expect(isValidNoteId(null)).toBe(false);
++      expect(isValidNoteId(123)).toBe(false);
++    });
++  });
++
+   describe('noteError', () => {
+     test('creates error with default status, message and code', () => {
+       const err = noteError('NOTE_SCOPE_REQUIRED');
