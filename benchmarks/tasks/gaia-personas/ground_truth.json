@@ -1418,12 +1418,23 @@
           "concept_groups": [
             [
               "sensor_terrarium_unknown",
-              "unknown",
+              "unknown terrarium",
+              "unknown explicit",
+              "unknown id",
+              "history/exists",
+              "checkhistorypresence",
+              "fallback: 'default'",
+              "fallback:'default'",
+              "fallback: \"default\"",
+              "fallback:\"default\""
+            ],
+            [
               "fallback",
               "default",
               "fail closed",
               "400",
-              "200"
+              "200",
+              "reject"
             ]
           ],
           "description": "Returns HTTP 200 with fallback:'default' on SENSOR_TERRARIUM_UNKNOWN instead of failing closed with 400."

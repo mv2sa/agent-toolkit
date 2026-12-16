@@ -1,17 +1,25 @@
 # Gaia 7-Persona Reviewer Evaluation Report
 
 - **Pinned Gaia Base:** `b3b2502` (`b3b25022bc4a4a7fc6249bc13dcc3e520d514b33`)
-- **Runtime:** OpenCode `v2.5.1` (isolated per-trial XDG dirs & git worktrees, zero web access, subagent-inclusive SQLite accounting)
+- **Runtime:** OpenCode `v2.5.1` (SHA-512 verified binary, isolated per-trial XDG dirs & git worktrees, zero web access, subagent-inclusive SQLite accounting)
+- **Control Arm A Note:** Adapts `agents/reviewer.md` to the shared `review.json` output schema, `follow_up` severity slot, and read-only access to `AGENTS.md`/routed docs (with Gaia's 7-persona guide stripped from Arm A & C workspaces).
 - **Track 1 Trials:** 240 | **Track 2 E2E Trials:** 72
 
 ## Track 1: Overall Summary by Arm (All Models Combined)
 
-| Arm | Pass Rate (95% Wilson CI) | Recall | Precision | F1 | Clean FPR | Schema | Infra | Billed $ | $/Pass | Steps | Kids | Cache (Warm) | Time |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| A: Regular @reviewer (Control) | 55/60 (91.7%) [82-96%] | 90.3% | 97.9% | 93.5% | 0/12 (0%) | 98% | 0 | $3.586 | $0.065 | 6.2 | 0.00 | 74.9% (80.0%) | 42s |
-| B: Single-Pass 7 Personas | 53/60 (88.3%) [78-94%] | 90.0% | 97.3% | 92.9% | 0/12 (0%) | 98% | 0 | $7.498 | $0.141 | 8.6 | 0.00 | 82.2% (84.7%) | 60s |
-| C: Flat Gaia Contract Checklist | 60/60 (100.0%) [94-100%] | 98.8% | 100.0% | 99.4% | 0/12 (0%) | 100% | 0 | $5.498 | $0.092 | 7.7 | 0.00 | 80.4% (84.2%) | 49s |
-| D: 7 Parallel Persona Subagents + Council | 60/60 (100.0%) [94-100%] | 98.1% | 100.0% | 98.9% | 0/12 (0%) | 100% | 0 | $19.196 | $0.320 | 40.4 | 5.60 | 80.8% (83.1%) | 73s |
+| Arm | Pass Rate (95% Wilson CI) | Recall | Precision | F1 | Clean FPR | Schema | Unmatched | Infra | Billed $ | $/Pass | Steps | Kids | Cache (Warm) | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A: Adapted Regular Reviewer (Control) | 55/60 (91.7%) [82-96%] | 90.3% | 97.9% | 93.5% | 0/12 (0%) | 98% | 0 | 0 | $3.586 | $0.065 | 6.2 | 0.00 | 74.9% (80.0%) | 42s |
+| B: Single-Pass 7 Personas | 53/60 (88.3%) [78-94%] | 90.0% | 97.3% | 92.9% | 0/12 (0%) | 98% | 2 | 0 | $7.498 | $0.141 | 8.6 | 0.00 | 82.2% (84.7%) | 60s |
+| C: Flat Gaia Contract Checklist | 60/60 (100.0%) [94-100%] | 98.8% | 100.0% | 99.4% | 0/12 (0%) | 100% | 0 | 0 | $5.498 | $0.092 | 7.7 | 0.00 | 80.4% (84.2%) | 49s |
+| D: Council Prompted to Delegate 7 Personas | 60/60 (100.0%) [94-100%] | 98.1% | 100.0% | 98.9% | 0/12 (0%) | 100% | 0 | 0 | $19.196 | $0.320 | 40.4 | 5.60 | 80.8% (83.1%) | 73s |
+
+### Arm D Delegation Completion Breakdown (Completed 7-Persona Panels vs. Skipped Delegation)
+
+| Arm D Subset | Trials | Pass Rate (95% CI) | Recall | Precision | Billed $ | $/Pass | Avg Kids | Avg Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Completed 7-persona panel (`kids >= 7`) | 48 | 48/48 (100.0%) [93-100%] | 98.1% | 100.0% | $18.776 | $0.391 | 7.00 | 88s |
+| Skipped delegation (`kids < 7`, Sonnet direct) | 12 | 12/12 (100.0%) [76-100%] | 97.8% | 100.0% | $0.420 | $0.035 | 0.00 | 14s |
 
 ## Track 1: Summary by Model × Arm
 
@@ -78,16 +86,16 @@
 | `keeper_workflow` | 100.0% (12/12) | 100.0% (12/12) | 100.0% (12/12) | 100.0% (12/12) |
 | `product_scope` | 87.5% (7/8) | 100.0% (8/8) | 100.0% (8/8) | 100.0% (8/8) |
 
-## Track 2: End-to-End Review → Fix → Verify (Held-Out Gaia Tests)
+## Track 2: End-to-End Review → Fix → Verify (Held-Out Gaia Jest + Semantic UI/Contract Checks)
 
-- **Fixed Author Model:** `github-copilot/gpt-6.2-sol#high` (anti-cheat orphan commit + held-out Jest/Vitest/contract verifiers)
+- **Fixed Author Model:** `github-copilot/gpt-6.2-sol#high` (anti-cheat orphan commit, held-out Gaia Jest suites + semantic UI/contract checks; `g1` & `g3` replace verbatim-copy Vitest assertions with behavioral Node/contract probes)
 
 | Arm | E2E Pass Rate (95% CI) | Infra | Total Combined $ | $/Pass | Avg Combined Time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| A: Regular @reviewer (Control) | 10/18 (55.6%) [34-75%] | 0 | $3.709 | $0.371 | 89s |
+| A: Adapted Regular Reviewer (Control) | 10/18 (55.6%) [34-75%] | 0 | $3.709 | $0.371 | 89s |
 | B: Single-Pass 7 Personas | 11/18 (61.1%) [39-80%] | 0 | $4.916 | $0.447 | 104s |
 | C: Flat Gaia Contract Checklist | 13/18 (72.2%) [49-88%] | 0 | $4.776 | $0.367 | 113s |
-| D: 7 Parallel Persona Subagents + Council | 12/18 (66.7%) [44-84%] | 0 | $8.322 | $0.694 | 140s |
+| D: Council Prompted to Delegate 7 Personas | 12/18 (66.7%) [44-84%] | 0 | $8.322 | $0.694 | 140s |
 
 ### Track 2 by Reviewer Model × Arm
 
@@ -97,20 +105,11 @@
 | `claude-sonnet-5.5` | arm_b_7personas | 6/6 (100.0%) [61-100%] | $1.119 | $0.186 | 57s |
 | `claude-sonnet-5.5` | arm_c_flat_checks | 5/6 (83.3%) [44-97%] | $1.337 | $0.268 | 68s |
 | `claude-sonnet-5.5` | arm_d_7subagents | 6/6 (100.0%) [61-100%] | $1.445 | $0.241 | 62s |
-| `gpt-6-luna` | arm_a_regular | 1/6 (16.7%) [3-56%] | $0.934 | $0.934 | 108s |
-| `gpt-6-luna` | arm_b_7personas | 1/6 (16.7%) [3-56%] | $0.936 | $0.936 | 126s |
-| `gpt-6-luna` | arm_c_flat_checks | 4/6 (66.7%) [30-90%] | $1.104 | $0.276 | 137s |
-| `gpt-6-luna` | arm_d_7subagents | 2/6 (33.3%) [10-70%] | $1.496 | $0.748 | 205s |
 | `gpt-6.2-sol` | arm_a_regular | 4/6 (66.7%) [30-90%] | $1.689 | $0.422 | 104s |
 | `gpt-6.2-sol` | arm_b_7personas | 4/6 (66.7%) [30-90%] | $2.861 | $0.715 | 128s |
 | `gpt-6.2-sol` | arm_c_flat_checks | 4/6 (66.7%) [30-90%] | $2.335 | $0.584 | 134s |
 | `gpt-6.2-sol` | arm_d_7subagents | 4/6 (66.7%) [30-90%] | $5.381 | $1.345 | 151s |
-
-## Unmatched Blocking Findings Audit (Top Samples per Arm)
-
-- **`arm_a_regular`**: 0 total unmatched blocking findings across 60 trials
-- **`arm_b_7personas`**: 2 total unmatched blocking findings across 60 trials
-  - `g6-vision-sensors-contracts` (`gpt-6.2-sol`) `vision/timelapse_quality.py`: The Node runner rejects unknown response keys and terminates the worker. Adding these two fields makes every successfully measured uncached frame abort the scan with `Invalid timelapse quality protoco
-  - `g7-switchboard-hardware-cards` (`claude-sonnet-5.5`) `public/app/domain/hardware-cards.js`: The client mirror of the domain was not updated. It still has MAX_HARDWARE_CARDS = 20, heat triggerCapable false, requiresThermostatWarning true, and the old duration caps. The UI and server now disag
-- **`arm_c_flat_checks`**: 0 total unmatched blocking findings across 60 trials
-- **`arm_d_7subagents`**: 0 total unmatched blocking findings across 60 trials
+| `gpt-6-luna` | arm_a_regular | 1/6 (16.7%) [3-56%] | $0.934 | $0.934 | 108s |
+| `gpt-6-luna` | arm_b_7personas | 1/6 (16.7%) [3-56%] | $0.936 | $0.936 | 126s |
+| `gpt-6-luna` | arm_c_flat_checks | 4/6 (66.7%) [30-90%] | $1.104 | $0.276 | 137s |
+| `gpt-6-luna` | arm_d_7subagents | 2/6 (33.3%) [10-70%] | $1.496 | $0.748 | 205s |

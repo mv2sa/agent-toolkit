@@ -1,5 +1,5 @@
 ---
-description: Regular independent read-only code reviewer (Control Arm A)
+description: Adapted regular read-only code reviewer baseline (Control Arm A; adapts agents/reviewer.md to the shared review.json protocol)
 mode: primary
 steps: 20
 permissions:

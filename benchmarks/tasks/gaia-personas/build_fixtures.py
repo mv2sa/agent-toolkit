@@ -1259,7 +1259,8 @@ Backup v1/v2 formats and candidate, whitespace, and encoding rules remain separa
                 "files": ["routes/sensors.js"],
                 "line_window": [58, 86],
                 "concept_groups": [
-                    ["sensor_terrarium_unknown", "unknown", "fallback", "default", "fail closed", "400", "200"],
+                    ["sensor_terrarium_unknown", "unknown terrarium", "unknown explicit", "unknown id", "history/exists", "checkhistorypresence", "fallback: 'default'", "fallback:'default'", 'fallback: "default"', 'fallback:"default"'],
+                    ["fallback", "default", "fail closed", "400", "200", "reject"],
                 ],
                 "description": "Returns HTTP 200 with fallback:'default' on SENSOR_TERRARIUM_UNKNOWN instead of failing closed with 400.",
             },
@@ -1417,15 +1418,11 @@ export function overrideConfirmCopy({ plugLabel, targetLabel, target, hardwareTy
 def main() -> int:
     if not (GAIA_REPO / ".git").exists():
         raise SystemExit(f"Gaia repo not found at {GAIA_REPO}")
-    head_sha = subprocess.check_output(
-        ["git", "-C", str(GAIA_REPO), "rev-parse", "--short=7", "HEAD"], text=True
-    ).strip()
-    if head_sha != PINNED_BASE_SHA:
-        raise SystemExit(f"Expected Gaia HEAD {PINNED_BASE_SHA}, got {head_sha}")
-
     full_sha = subprocess.check_output(
-        ["git", "-C", str(GAIA_REPO), "rev-parse", "HEAD"], text=True
+        ["git", "-C", str(GAIA_REPO), "rev-parse", "--verify", f"{PINNED_BASE_SHA}^{{commit}}"],
+        text=True,
     ).strip()
+    head_sha = full_sha[:7]
 
     patches_dir = HERE / "patches"
     patches_dir.mkdir(parents=True, exist_ok=True)
@@ -1435,7 +1432,7 @@ def main() -> int:
 
     for spec in TASKS_SPEC:
         tid = spec["id"]
-        tmp = Path(tempfile.mkdtemp(prefix=f"gaia-patch-{tid[:8]}-", dir="/tmp/opencode"))
+        tmp = Path(tempfile.mkdtemp(prefix=f"gaia-patch-{tid[:8]}-"))
         try:
             subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
             subprocess.run(["git", "config", "user.name", "Bench"], cwd=tmp, check=True)
@@ -1464,17 +1461,21 @@ def main() -> int:
             if not patch_text.strip():
                 raise AssertionError(f"Empty patch generated for {tid}")
 
-            patch_path = patches_dir / f"{tid}.patch"
-            patch_path.write_text(patch_text, encoding="utf-8")
-
-            # Verify patch applies cleanly to real Gaia repo (dry-run check only!)
+            # Validate patch applicability against the clean pinned temp checkout BEFORE writing tracked output
+            tmp_patch = tmp / f"{tid}.patch"
+            tmp_patch.write_text(patch_text, encoding="utf-8")
+            subprocess.run(["git", "checkout", "--", "."], cwd=tmp, check=True)
             chk = subprocess.run(
-                ["git", "-C", str(GAIA_REPO), "apply", "--check", str(patch_path)],
+                ["git", "apply", "--check", str(tmp_patch)],
+                cwd=tmp,
                 capture_output=True,
                 text=True,
             )
             if chk.returncode != 0:
                 raise AssertionError(f"Patch {tid} failed git apply --check: {chk.stderr}")
+
+            patch_path = patches_dir / f"{tid}.patch"
+            patch_path.write_text(patch_text, encoding="utf-8")
 
             for d in spec["defects"]:
                 persona_counts[d["persona"]] = persona_counts.get(d["persona"], 0) + 1

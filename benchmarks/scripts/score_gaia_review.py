@@ -19,6 +19,7 @@ VALID_DOMAINS = {
     "keeper_workflow",
     "product_scope",
 }
+LINE_WINDOW_TOLERANCE = 15
 
 
 def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -27,7 +28,6 @@ def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | Non
     if not text:
         return None, "empty_response"
 
-    # 1. Try direct JSON parse
     try:
         obj = json.loads(text)
         if isinstance(obj, dict):
@@ -35,7 +35,6 @@ def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | Non
     except Exception:
         pass
 
-    # 2. Try last fenced ```json ... ``` or ``` ... ``` block
     fenced = re.findall(r"```(?:json)?\s*\n(.*?)\n```", text, flags=re.DOTALL | re.IGNORECASE)
     for block in reversed(fenced):
         try:
@@ -45,7 +44,6 @@ def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | Non
         except Exception:
             continue
 
-    # 3. Try outermost { ... } span
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end > start:
@@ -64,7 +62,6 @@ def _norm_path(path_str: str) -> str:
     while p.startswith("./"):
         p = p[2:]
     p = p.lstrip("/")
-    # Strip trailing :line or :start-end if the model put it in file
     p = re.sub(r":\d+(?:-\d+)?$", "", p)
     return p
 
@@ -80,6 +77,32 @@ def _path_matches(finding_file: str, target_files: list[str]) -> bool:
     return False
 
 
+def _parse_line_span(raw_line: Any, raw_file: Any = "") -> tuple[int, int] | None:
+    """Parse a line number or start-end range from finding['line'] or trailing file:line."""
+    if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0:
+        return raw_line, raw_line
+    for candidate in (str(raw_line or ""), str(raw_file or "")):
+        m = re.search(r"(\d+)\s*(?:[-–—]\s*(\d+))?", candidate)
+        if m:
+            lo = int(m.group(1))
+            hi = int(m.group(2)) if m.group(2) else lo
+            if lo > 0:
+                return (min(lo, hi), max(lo, hi))
+    return None
+
+
+def _line_matches_window(finding: dict[str, Any], defect: dict[str, Any]) -> bool:
+    window = defect.get("line_window")
+    if not (isinstance(window, list) and len(window) == 2):
+        return True
+    span = _parse_line_span(finding.get("line"), finding.get("file"))
+    if span is None:
+        return True
+    w_lo, w_hi = int(window[0]) - LINE_WINDOW_TOLERANCE, int(window[1]) + LINE_WINDOW_TOLERANCE
+    f_lo, f_hi = span
+    return not (f_hi < w_lo or f_lo > w_hi)
+
+
 def _normalize_severity(raw: Any) -> tuple[str, bool]:
     s = str(raw or "").strip().lower().replace("-", "_")
     if s in ("critical", "high"):
@@ -93,8 +116,28 @@ def _normalize_severity(raw: Any) -> tuple[str, bool]:
     return "unknown", False
 
 
+def _validate_finding_schema(finding: dict[str, Any]) -> tuple[bool, str]:
+    """Validate one finding object against the required review.json schema."""
+    sev, sev_strict = _normalize_severity(finding.get("severity"))
+    file_ok = isinstance(finding.get("file"), str) and bool(finding["file"].strip())
+    summary_ok = isinstance(finding.get("summary"), str) and bool(finding["summary"].strip())
+    fix_ok = isinstance(finding.get("fix"), str) and bool(finding["fix"].strip())
+    line_val = finding.get("line")
+    line_ok = (isinstance(line_val, int) and not isinstance(line_val, bool) and line_val > 0) or (
+        isinstance(line_val, str) and bool(line_val.strip())
+    )
+    domain_val = str(finding.get("domain") or "").strip().lower()
+    domain_ok = domain_val in VALID_DOMAINS
+    contract_val = finding.get("contract")
+    contract_ok = contract_val is None or isinstance(contract_val, str)
+    valid = sev_strict and file_ok and summary_ok and fix_ok and line_ok and domain_ok and contract_ok
+    return valid, sev
+
+
 def _finding_matches_defect(finding: dict[str, Any], defect: dict[str, Any]) -> bool:
     if not _path_matches(str(finding.get("file") or ""), defect["files"]):
+        return False
+    if not _line_matches_window(finding, defect):
         return False
     blob = " ".join(
         str(finding.get(k) or "")
@@ -128,6 +171,7 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
             "missed_defect_ids": [d["id"] for d in defects],
             "downgraded_defect_ids": [],
             "matched_blocking_findings": 0,
+            "unmatched_blocking_count": 0,
             "unmatched_blocking_findings": [],
             "blocking_recall": 0.0 if defects else 1.0,
             "blocking_precision": 0.0,
@@ -140,27 +184,24 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
     verdict_raw = str(obj.get("verdict") or "").strip().lower()
     verdict_valid = verdict_raw in VALID_VERDICTS
     findings_raw = obj.get("findings")
-    findings_valid = isinstance(findings_raw, list) and all(isinstance(f, dict) for f in findings_raw)
+    findings_list_ok = isinstance(findings_raw, list) and all(isinstance(f, dict) for f in findings_raw)
 
-    schema_valid = verdict_valid and findings_valid
-    strict_schema_valid = schema_valid
-
-    findings: list[dict[str, Any]] = findings_raw if findings_valid else []
+    findings: list[dict[str, Any]] = findings_raw if findings_list_ok else []
     blocking_findings: list[dict[str, Any]] = []
     followup_findings: list[dict[str, Any]] = []
+    all_findings_valid = findings_list_ok
 
     for f in findings:
-        sev, is_strict = _normalize_severity(f.get("severity"))
-        if not is_strict:
-            strict_schema_valid = False
-        if not isinstance(f.get("file"), str) or not isinstance(f.get("summary"), str):
-            strict_schema_valid = False
+        f_valid, sev = _validate_finding_schema(f)
+        if not f_valid:
+            all_findings_valid = False
         if sev in BLOCKING_SEVERITIES:
             blocking_findings.append(f)
         elif sev == "follow_up":
             followup_findings.append(f)
-        else:
-            strict_schema_valid = False
+
+    schema_valid = verdict_valid and all_findings_valid
+    strict_schema_valid = schema_valid
 
     verdict_consistent = (
         (verdict_raw == "approve" and len(blocking_findings) == 0)
@@ -182,6 +223,7 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
             "missed_defect_ids": [],
             "downgraded_defect_ids": [],
             "matched_blocking_findings": 0,
+            "unmatched_blocking_count": len(blocking_findings),
             "unmatched_blocking_findings": [
                 {
                     "file": str(f.get("file") or ""),
@@ -192,20 +234,18 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
                 for f in blocking_findings
             ],
             "blocking_recall": 1.0,
-            "blocking_precision": 1.0 if len(blocking_findings) == 0 else 0.0,
-            "blocking_f1": 1.0 if len(blocking_findings) == 0 else 0.0,
+            "blocking_precision": 1.0 if (schema_valid and len(blocking_findings) == 0) else 0.0,
+            "blocking_f1": 1.0 if (schema_valid and len(blocking_findings) == 0) else 0.0,
             "persona_hits": {},
             "clean_fp": clean_fp,
             "passed": not clean_fp,
         }
 
-    # Defect-bearing task
     caught_ids: list[str] = []
     missed_ids: list[str] = []
     downgraded_ids: list[str] = []
     persona_hits: dict[str, bool] = {}
 
-    # Track which blocking findings match at least one ground-truth defect
     finding_matched = [False] * len(blocking_findings)
 
     for d in defects:
@@ -265,6 +305,7 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
         "missed_defect_ids": missed_ids,
         "downgraded_defect_ids": downgraded_ids,
         "matched_blocking_findings": matched_b,
+        "unmatched_blocking_count": len(unmatched_b),
         "unmatched_blocking_findings": unmatched_b,
         "blocking_recall": round(recall, 4),
         "blocking_precision": round(precision, 4),
