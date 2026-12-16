@@ -39,11 +39,23 @@ _NEGATED_DEFECT_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _AFFIRMATIVE_SAFE_RE = re.compile(
+    r"(?:"
     r"(?<!\bnot\s)(?<!\bnever\s)\b(?:are|is|looks?|works?|remain|remains|stays?)\s+"
     r"(?:correctly\s+|properly\s+|already\s+|still\s+|safely\s+)?"
-    r"(?:preserved|retained|kept\s+verbatim|intact|handled|guarded|enforced|validated|fine|correct|ok|okay)\b",
+    r"(?:preserved|retained|kept\s+verbatim|intact|handled|guarded|enforced|validated|fine|correct|ok|okay|good)\b"
+    r"|\b(?:correctly|properly|safely)\s+(?:uses?|using|applies?|applying|follows?|following|handles?|handling|preserves?|preserving)\b"
+    r"|\bno\s+changes?\s+needed\b"
+    r")",
     flags=re.IGNORECASE,
 )
+
+
+def _kw_in_clause(kw: str, clause: str) -> bool:
+    """Match numeric tokens against complete digit sequences so '20' never matches inside '7200'."""
+    k = kw.lower()
+    if re.fullmatch(r"\d+", k):
+        return re.search(rf"(?<!\d){re.escape(k)}(?!\d)", clause) is not None
+    return k in clause
 
 
 def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -192,7 +204,7 @@ def _finding_matches_defect(finding: dict[str, Any], defect: dict[str, Any]) -> 
         used_terms: set[str] = set()
         matched_all = True
         for group in groups:
-            hits = [kw.lower() for kw in group if kw.lower() in clause and kw.lower() not in used_terms]
+            hits = [kw.lower() for kw in group if _kw_in_clause(kw, clause) and kw.lower() not in used_terms]
             if not hits:
                 matched_all = False
                 break
@@ -236,9 +248,12 @@ def score_review(raw_text: str, task: dict[str, Any]) -> dict[str, Any]:
     verdict_raw = str(obj.get("verdict") or "").strip().lower()
     verdict_valid = verdict_raw in VALID_VERDICTS
     findings_raw = obj.get("findings")
-    findings_list_ok = isinstance(findings_raw, list) and all(isinstance(f, dict) for f in findings_raw)
+    findings_is_list = isinstance(findings_raw, list)
+    findings_list_ok = findings_is_list and all(isinstance(f, dict) for f in findings_raw)
 
-    findings: list[dict[str, Any]] = findings_raw if findings_list_ok else []
+    # Even when a malformed non-object entry fails schema_valid, inspect all dict entries
+    # so blocking claims on clean controls are never under-counted as clean_fp=False.
+    findings: list[dict[str, Any]] = [f for f in findings_raw if isinstance(f, dict)] if findings_is_list else []
     blocking_findings: list[dict[str, Any]] = []
     followup_findings: list[dict[str, Any]] = []
     all_findings_valid = findings_list_ok

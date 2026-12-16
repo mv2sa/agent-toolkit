@@ -7,9 +7,11 @@
 
 ---
 
-## 00. Round 5: Gaia 7-Persona Reviewer Evaluation (312 Live Paired Trials)
+## 00. Round 5: Gaia 7-Persona Reviewer Evaluation (312 Historical Live Paired Trials)
 
 Source: [`gaia-persona-review-eval/report.md`](gaia-persona-review-eval/report.md) | Harness: `benchmarks/scripts/run_gaia_persona_eval.py` + `score_gaia_review.py`
+
+> **Provenance Note:** The 312 checked-in trials below are **historical** empirical results collected prior to the v5 strict Docker-only sandbox, host egress broker, staged collector, and stricter scorer/Track 2 verifier hardening now checked into `run_gaia_persona_eval.py` and `score_gaia_review.py` (which are verified independently via offline unit tests and model-free Docker verifier smoke checks).
 
 Evaluated Gaia Terrarium Tracker's 7 review personas (`docs/agent/review-planning-guide.md`) across 4 arms × 3 models (`claude-sonnet-5.5#high`, `gpt-6.2-sol#high`, `gpt-6-luna#high`; `k=2` interleaved) on **10 frozen Gaia PR diffs** (`8` multi-persona diffs with `41` contract-grounded blocking defects spanning all 7 domains + `2` clean false-positive controls; `240` Track 1 trials) plus **Track 2 End-to-End Review → Fix → Held-Out Gaia Jest + Semantic UI/Contract Verification** (`72` trials on `g1`–`g3` with a fixed `gpt-6.2-sol#high` author in anti-cheat orphan worktrees):
 

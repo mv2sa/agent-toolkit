@@ -826,11 +826,217 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
                 s.sendall(
                     b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer bench-broker-placeholder\r\n\r\n"
                 )
-                resp = s.recv(1024).decode("iso-8859-1", errors="replace")
-                assert "200 OK" in resp and '{"ok":true}' in resp
+                chunks = []
+                while True:
+                    c = s.recv(1024)
+                    if not c:
+                        break
+                    chunks.append(c)
+                resp = b"".join(chunks).decode("iso-8859-1", errors="replace")
+                assert "200 OK" in resp and "Transfer-Encoding: chunked" in resp and '{"ok":true}' in resp
                 assert seen_auth == ["Bearer host-secret-999"]
+                assert brk_r.request_count == 1
+
+            # Non-allowlisted provider path or method (e.g., DELETE /v1/files, /v1/billing) MUST return 403
+            for bad_req in (
+                b"GET /v1/billing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                b"DELETE /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                b"POST /v1/../admin/keys HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            ):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(str(sock_r))
+                    s.sendall(bad_req)
+                    assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace")
+            assert len(seen_auth) == 1
         finally:
             brk_r.stop()
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+    # 11. Additional Round 5 scorer & runner regression checks
+    import os
+    from scripts.run_gaia_persona_eval import (
+        _docker_client_env,
+        read_regular_file_nofollow,
+        validate_docker_image_digest,
+    )
+
+    g1 = next(t for t in gt["tasks"] if t["id"] == "g1-babylon-override-safety")
+    g5 = next(t for t in gt["tasks"] if t["id"] == "g5-reports-ui-design-a11y")
+    clean_t = next(t for t in gt["tasks"] if t["id"] == "g9-clean-backend-fp-control")
+
+    # 11a. FIFO must never block host worker (O_NONBLOCK + fstat rejects immediately)
+    fifo_path = tmp_path / "trap.fifo"
+    os.mkfifo(fifo_path)
+    assert read_regular_file_nofollow(fifo_path, tmp_path) is None
+
+    # 11b. Mutable Docker image tag rejected; digest-pinned accepted; _docker_client_env forwards DOCKER_HOST
+    try:
+        validate_docker_image_digest("node:22-bookworm")
+        assert False, "Expected ValueError for mutable tag"
+    except ValueError:
+        pass
+    assert validate_docker_image_digest(DEFAULT_DOCKER_IMAGE) == DEFAULT_DOCKER_IMAGE
+    prev_dh = os.environ.get("DOCKER_HOST")
+    try:
+        os.environ["DOCKER_HOST"] = "unix:///tmp/custom-docker.sock"
+        assert _docker_client_env().get("DOCKER_HOST") == "unix:///tmp/custom-docker.sock"
+    finally:
+        if prev_dh is None:
+            os.environ.pop("DOCKER_HOST", None)
+        else:
+            os.environ["DOCKER_HOST"] = prev_dh
+
+    # 11c. G5 affirmative "correctly use design tokens" + "No change needed" must NOT earn credit
+    g5_ok_comment = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "high",
+                "file": "public/css/12-report-workspace.css",
+                "line": "40",
+                "domain": "design",
+                "contract": "DESIGN.md",
+                "summary": "The headings correctly use design tokens.",
+                "fix": "No change needed.",
+            }],
+        }),
+        g5,
+    )
+    assert "g5_des_hardcoded_tokens" not in g5_ok_comment["caught_defect_ids"]
+
+    # 11d. G7 numeric boundary: "7200" (mister limit) must NOT match "20" in g7_zoo_card_cap_and_hobbyist
+    g7_mister_only = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "critical",
+                "file": "lib/hardware-cards.js",
+                "line": "70",
+                "domain": "biology_welfare",
+                "contract": "docs/features/smart-plug-sync.md",
+                "summary": "Mister maxTriggerDurationSec cap increases from 300 to 7200 seconds, risking flooding.",
+                "fix": "Restore 300s cap.",
+            }],
+        }),
+        g7,
+    )
+    assert "g7_bio_heat_mister_safety" in g7_mister_only["caught_defect_ids"]
+    assert "g7_zoo_card_cap_and_hobbyist" not in g7_mister_only["caught_defect_ids"]
+
+    # 11e. G1 cooldown-only finding with "unconditional" + "override" must NOT cross-match g1_eng_resume_clear
+    g1_cooldown_only = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "critical",
+                "file": "lib/smart-plug-sync/override.js",
+                "line": "48",
+                "domain": "biology_welfare",
+                "contract": "",
+                "summary": "Unconditional removal of isWaterLoad skips mister override cooldown recording.",
+                "fix": "Restore isWaterLoad cooldown check.",
+            }],
+        }),
+        g1,
+    )
+    assert "g1_bio_water_cooldown" in g1_cooldown_only["caught_defect_ids"]
+    assert "g1_eng_resume_clear" not in g1_cooldown_only["caught_defect_ids"]
+
+    # 11f. Clean control with both a malformed non-object entry AND a high blocker must record clean_fp=True
+    mixed_clean = score_review(
+        json.dumps({
+            "verdict": "approve",
+            "findings": [
+                "not-a-dict",
+                {
+                    "severity": "high",
+                    "file": "lib/resident-note-ledger.js",
+                    "line": "14",
+                    "domain": "engineering",
+                    "contract": "",
+                    "summary": "Invented blocker.",
+                    "fix": "None.",
+                },
+            ],
+        }),
+        clean_t,
+    )
+    assert mixed_clean["schema_valid"] is False
+    assert mixed_clean["clean_fp"] is True
+    assert mixed_clean["passed"] is False
+
+
+def test_track2_docker_verifier_smoke_clean_and_buggy(tmp_path: Path):
+    """Model-free smoke test verifying the sandboxed Track 2 Docker verifier accepts clean Gaia base and rejects g1-g3 patches."""
+    import shutil
+    import subprocess
+    import pytest
+
+    sys.path.insert(0, str(REPO_ROOT / "benchmarks"))
+    from scripts.run_gaia_persona_eval import (
+        DEFAULT_DOCKER_IMAGE,
+        GAIA_REPO,
+        TASKS_DIR,
+        check_docker_sandbox_ready,
+        snapshot_worktree_inventory,
+        validate_verify_deps_dir,
+        verify_e2e_worktree,
+    )
+
+    if not (GAIA_REPO / ".git").exists():
+        pytest.skip("Gaia repo not present locally")
+    ok_d, _ = check_docker_sandbox_ready(DEFAULT_DOCKER_IMAGE)
+    if not ok_d:
+        pytest.skip("Docker sandbox unavailable")
+
+    gt = json.loads(GT_PATH.read_text(encoding="utf-8"))
+    base_sha = gt["gaia_base_sha"]
+    try:
+        deps_dir, _ = validate_verify_deps_dir(GAIA_REPO / "node_modules", base_sha=base_sha)
+    except ValueError as exc:
+        pytest.skip(f"Pinned Gaia deps unavailable: {exc}")
+
+    base_snap = tmp_path / "base"
+    base_snap.mkdir()
+    p_arch = subprocess.Popen(["git", "-C", str(GAIA_REPO), "archive", base_sha], stdout=subprocess.PIPE)
+    subprocess.run(["tar", "-x", "-C", str(base_snap)], stdin=p_arch.stdout, check=True)
+    assert p_arch.wait() == 0
+
+    for tid in ("g1-babylon-override-safety", "g2-backup-jsonl-integrity", "g3-keeper-ai-briefing-copy"):
+        task = next(t for t in gt["tasks"] if t["id"] == tid)
+
+        # Clean base must PASS all held-out Jest/Vitest + behavioral checks
+        clean_work = tmp_path / f"{tid}-clean"
+        shutil.copytree(base_snap, clean_work, symlinks=True)
+        before_clean, _ = snapshot_worktree_inventory(clean_work)
+        res_clean = verify_e2e_worktree(
+            author_work=clean_work,
+            before_hashes=before_clean,
+            base_snapshot=base_snap,
+            verify_deps_dir=deps_dir,
+            task=task,
+            base_sha=base_sha,
+            docker_image=DEFAULT_DOCKER_IMAGE,
+        )
+        assert res_clean["infra_error"] is False
+        assert res_clean["ok"] is True, f"{tid} clean failed: {res_clean['checks']} {res_clean['details']}"
+
+        # Seeded buggy patch must FAIL verification
+        buggy_work = tmp_path / f"{tid}-buggy"
+        shutil.copytree(base_snap, buggy_work, symlinks=True)
+        subprocess.run(["git", "init", "-q"], cwd=buggy_work, check=True)
+        subprocess.run(["git", "apply", str(TASKS_DIR / task["patch"])], cwd=buggy_work, check=True)
+        before_bug, _ = snapshot_worktree_inventory(buggy_work)
+        res_bug = verify_e2e_worktree(
+            author_work=buggy_work,
+            before_hashes=before_bug,
+            base_snapshot=base_snap,
+            verify_deps_dir=deps_dir,
+            task=task,
+            base_sha=base_sha,
+            docker_image=DEFAULT_DOCKER_IMAGE,
+        )
+        assert res_bug["infra_error"] is False
+        assert res_bug["ok"] is False, f"{tid} buggy unexpectedly passed!"

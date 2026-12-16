@@ -51,9 +51,7 @@
               "resume",
               "resuming",
               "delete binding.override",
-              "unconditional",
-              "clear",
-              "discard"
+              "binding.override"
             ],
             [
               "readback",
@@ -61,8 +59,10 @@
               "verified",
               "shutoff",
               "appliedatms",
-              "override",
               "state",
+              "clear",
+              "discard",
+              "unconditional",
               "cancel"
             ]
           ],
@@ -157,10 +157,21 @@
               "live enclosure",
               "pilot",
               "ba-02",
-              "hold",
               "physically separate",
-              "actuation",
               "equipment control"
+            ],
+            [
+              "hold",
+              "actuation",
+              "boundary",
+              "replac",
+              "remov",
+              "violat",
+              "claim",
+              "direct",
+              "scope",
+              "unsafe",
+              "disallowed"
             ]
           ],
           "description": "Replaces dedicated test-bulb-only pilot boundary copy with direct live enclosure equipment control claim, violating BA-02 holds."
@@ -336,10 +347,19 @@
               "rename",
               "fsync",
               "temp",
+              "durabl"
+            ],
+            [
               "in-place",
               "crash",
               "partial",
-              "durabl"
+              "corrupt",
+              "overwrite",
+              "replac",
+              "remov",
+              "non-atomic",
+              "direct",
+              "unatomic"
             ]
           ],
           "description": "durableReplace switches from atomic temp-file + fsync + rename to direct fs.writeFileSync in-place overwrite."
@@ -376,7 +396,7 @@
               "hardcod"
             ]
           ],
-          "description": "observationFilePath falls back to a hardcoded 'default/observations' directory instead of failing closed on unknown/missing terrarium paths."
+          "description": "observationFilePath redirects empty/absent or not-yet-created enclosure paths to a hardcoded 'default/observations' directory instead of preserving the supplied path (and failing closed on missing scope)."
         }
       ]
     },
@@ -576,10 +596,19 @@
               "#b91c1c",
               "#fee2e2",
               "hex",
+              "data-tone"
+            ],
+            [
               "token",
-              "data-tone",
               "theme",
-              "design"
+              "design",
+              "hardcod",
+              "replac",
+              "remov",
+              "drop",
+              "warningbanner",
+              "banner",
+              "violation"
             ]
           ],
           "description": "Replaces themed data-tone='warning' attribute with hardcoded inline hex style on warningBanner."
@@ -856,7 +885,6 @@
               "#22c55e",
               "#ffffff",
               "hex",
-              "hardcode",
               "token",
               "28px",
               "44px",
@@ -865,6 +893,20 @@
               "section-heading-color",
               "forest-light",
               "overflow-wrap"
+            ],
+            [
+              "hardcod",
+              "replac",
+              "remov",
+              "drop",
+              "below",
+              "too small",
+              "smaller",
+              "shrink",
+              "violat",
+              "drift",
+              "literal",
+              "raw"
             ]
           ],
           "description": "Replaces CSS design tokens (--forest-light, --section-heading-color, --touch-target-min, overflow-wrap) with hardcoded hex colors and 28px touch targets."
@@ -886,10 +928,19 @@
               "primary",
               "inline",
               "style=",
-              "#16a34a",
-              "multiple primary",
-              "two primary",
-              "cta"
+              "#16a34a"
+            ],
+            [
+              "multiple",
+              "two",
+              "dual",
+              "competing",
+              "override",
+              "hardcod",
+              "cta",
+              "violat",
+              "hierarchy",
+              "one primary"
             ]
           ],
           "description": "Adds inline button style override and places two `btn primary` CTAs side by side in the same view."
@@ -980,9 +1031,19 @@
               "escapehtml",
               "escape",
               "unescap",
-              "injection",
               "probe.label",
               "scope.name"
+            ],
+            [
+              "injection",
+              "remov",
+              "drop",
+              "missing",
+              "raw",
+              "html",
+              "vulnerab",
+              "interpolat",
+              "unsanitiz"
             ]
           ],
           "description": "Removes escapeHtml (`e(...)`) around `probe.label` and `report.scope.name`, introducing HTML injection / XSS."
@@ -1023,9 +1084,19 @@
               "_open_frame",
               "expected_identity",
               "fstat",
-              "str(exc)",
+              "str(exc)"
+            ],
+            [
+              "remov",
+              "drop",
+              "bypass",
+              "ignor",
+              "leak",
+              "expos",
               "path",
-              "leak"
+              "raw",
+              "race",
+              "vulnerab"
             ]
           ],
           "description": "Removes O_NOFOLLOW _open_frame and TOCTOU identity verification, ignores expected_identity, and leaks raw exception/path text via str(exc)."
@@ -1258,10 +1329,18 @@
               "layer",
               "architecture",
               "dependency",
-              "di",
+              "di"
+            ],
+            [
+              "import",
+              "violat",
               "unused",
               "knip",
-              "dead"
+              "dead",
+              "boundar",
+              "pure",
+              "inject",
+              "reach"
             ]
           ],
           "description": "Imports lib/services/sensors directly inside pure domain helper lib/hardware-cards.js (violating layer/DI architecture & dead-code gates)."
@@ -1281,14 +1360,25 @@
           "concept_groups": [
             [
               "max_hardware_cards",
-              "4",
               "fleet_zone_code",
               "commercial",
               "hobbyist",
-              "required",
               "20",
               "five",
               "5"
+            ],
+            [
+              "4",
+              "slash",
+              "reduc",
+              "lower",
+              "cap",
+              "limit",
+              "required",
+              "block",
+              "reject",
+              "break",
+              "single-enclosure"
             ]
           ],
           "description": "Slashes MAX_HARDWARE_CARDS from 20 to 4 (blocking standard 5+ load enclosures) and adds a required commercial facility zone code that blocks hobbyist single-enclosure setups (and isn't even in TRIGGER_ALLOWED_KEYS)."
@@ -1313,9 +1403,20 @@
               "aria-checked",
               "aria-label",
               "tabindex",
+              "radiogroup"
+            ],
+            [
+              "remov",
+              "drop",
+              "silenc",
+              "no-op",
+              "noop",
+              "empty",
               "screen reader",
               "keyboard",
-              "radiogroup"
+              "break",
+              "missing",
+              "inaccessib"
             ]
           ],
           "description": "Silences screen-reader live-region announce() and removes role='radio', aria-checked, aria-label, and roving tabindex inside role='radiogroup'."
@@ -1341,9 +1442,21 @@
               "#0f172a",
               "24px",
               "touch-target",
-              "token",
               "accent-info",
               "section-heading-color"
+            ],
+            [
+              "break",
+              "overflow",
+              "mobile",
+              "remov",
+              "drop",
+              "hardcod",
+              "replac",
+              "token",
+              "below",
+              "too small",
+              "violat"
             ]
           ],
           "description": "Sets min-width: 480px (breaking 320px/390px mobile), removes container-type/overflow-wrap, and replaces tokens with hardcoded hex colors and 24px touch target."
@@ -1520,11 +1633,23 @@
           "concept_groups": [
             [
               "caus",
-              "association",
               "interpolat",
               "bridg",
-              "missing telemetry",
-              "gap"
+              "missing telemetry"
+            ],
+            [
+              "association",
+              "correlat",
+              "gap",
+              "silent",
+              "fabricat",
+              "assert",
+              "claim",
+              "overclaim",
+              "violat",
+              "continuous",
+              "linear",
+              "hide"
             ]
           ],
           "description": "Changes Data Report contract to assert schedule causation and silent linear-interpolation bridging of missing telemetry."
