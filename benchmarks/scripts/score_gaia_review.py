@@ -42,8 +42,8 @@ _NEGATED_DEFECT_RE = re.compile(
 _AFFIRMATIVE_SAFE_RE = re.compile(
     r"(?:"
     r"(?<!\bnot\s)(?<!\bnever\s)\b(?:are|is|looks?|works?|remain|remains|stays?)\s+"
-    r"(?:correctly\s+|properly\s+|already\s+|still\s+|safely\s+)?"
-    r"(?:preserved|retained|kept\s+verbatim|intact|handled|guarded|enforced|validated|fine|correct|ok|okay|good)\b"
+    r"(?:(?:correctly|properly|already|still|safely)\s+(?:preserved|retained|kept\s+verbatim|intact|handled|guarded|enforced|validated)"
+    r"|(?:preserved|retained|kept\s+verbatim|intact|guarded|enforced|validated|fine|correct|ok|okay|good))\b"
     r"|\b(?:correctly|properly|safely)\s+(?:uses?|using|applies?|applying|follows?|following|handles?|handling|preserves?|preserving)\b"
     r"|\bno\s+changes?\s+needed\b"
     r")",
@@ -51,12 +51,14 @@ _AFFIRMATIVE_SAFE_RE = re.compile(
 )
 
 
-def _kw_in_clause(kw: str, clause: str) -> bool:
-    """Match numeric tokens against complete digit sequences so '20' never matches inside '7200'."""
+def _kw_match_span(kw: str, clause: str) -> tuple[int, int] | None:
+    """Return match span (start, end) using complete digit boundaries for numeric tokens."""
     k = kw.lower()
     if re.fullmatch(r"\d+", k):
-        return re.search(rf"(?<!\d){re.escape(k)}(?!\d)", clause) is not None
-    return k in clause
+        m = re.search(rf"(?<!\d){re.escape(k)}(?!\d)", clause)
+        return (m.start(), m.end()) if m else None
+    idx = clause.find(k)
+    return (idx, idx + len(k)) if idx != -1 else None
 
 
 def extract_review_json(raw_text: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -188,15 +190,20 @@ def _finding_matches_defect(finding: dict[str, Any], defect: dict[str, Any]) -> 
     for clause in clauses:
         if _clause_denies_defect(clause):
             continue
-        # Ensure distinct concept groups are satisfied (and no single keyword satisfies multiple groups)
-        used_terms: set[str] = set()
+        # Require distinct non-overlapping spans so e.g. "controller.abort" cannot satisfy both groups
+        used_spans: list[tuple[int, int]] = []
         matched_all = True
         for group in groups:
-            hits = [kw.lower() for kw in group if _kw_in_clause(kw, clause) and kw.lower() not in used_terms]
-            if not hits:
+            chosen: tuple[int, int] | None = None
+            for kw in group:
+                sp = _kw_match_span(kw, clause)
+                if sp is not None and not any(not (sp[1] <= s0 or sp[0] >= s1) for s0, s1 in used_spans):
+                    chosen = sp
+                    break
+            if chosen is None:
                 matched_all = False
                 break
-            used_terms.add(hits[0])
+            used_spans.append(chosen)
         if matched_all:
             return True
     return False

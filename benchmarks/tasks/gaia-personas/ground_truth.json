@@ -274,7 +274,8 @@
             [
               "invalid_utf8",
               "invalid utf",
-              "utf-8",
+              "non-utf",
+              "malformed utf",
               "unparseable",
               "malformed",
               "corrupt"

@@ -97,6 +97,10 @@ BROKER_HANDLER_DEADLINE_SEC = 180.0
 AGENT_DOCKER_LIMITS = ("--memory=2g", "--cpus=2", "--pids-limit=256")
 VERIFIER_DOCKER_LIMITS = ("--memory=2g", "--cpus=2", "--pids-limit=256")
 COLLECTOR_DOCKER_LIMITS = ("--memory=512m", "--cpus=1", "--pids-limit=64")
+CLEAR_DOCKER_PROXY_ENV = (
+    "-e", "HTTP_PROXY=", "-e", "HTTPS_PROXY=", "-e", "ALL_PROXY=", "-e", "NO_PROXY=",
+    "-e", "http_proxy=", "-e", "https_proxy=", "-e", "all_proxy=", "-e", "no_proxy=",
+)
 RUNNER_PROVENANCE_VERSION = "v6-hardened-scoped-only"
 
 DEFAULT_MODELS = [
@@ -1279,38 +1283,52 @@ class ProviderEgressBroker:
             self._send_error(conn, 403, "Forbidden")
             return
 
-        content_len = 0
+        content_len: int | None = None
         fwd_headers: dict[str, str] = {}
         for k, v in headers:
             lk = k.lower()
-            if lk in ("host", "connection", "proxy-connection", "authorization", "transfer-encoding"):
+            if lk == "transfer-encoding":
+                self._send_error(conn, 400, "Bad Request")
+                return
+            if lk in ("host", "connection", "proxy-connection", "authorization"):
                 continue
             if lk == "content-length":
-                try:
-                    content_len = max(0, int(v))
-                except ValueError:
+                if content_len is not None or not re.fullmatch(r"\d{1,10}", v.strip()):
                     self._send_error(conn, 400, "Bad Request")
                     return
+                content_len = int(v.strip())
                 if content_len > 32 * 1024 * 1024:
                     self._send_error(conn, 413, "Payload Too Large")
                     return
+                continue
             fwd_headers[k] = v
-        fwd_headers["Host"] = parsed.netloc
-        if self.api_key:
-            fwd_headers["Authorization"] = f"Bearer {self.api_key}"
-
+        expected_len = content_len or 0
+        if len(initial_body) > expected_len:
+            self._send_error(conn, 400, "Bad Request")
+            return
         body = initial_body
-        while len(body) < content_len:
+        while len(body) < expected_len:
             rem = deadline - time.monotonic()
             if rem <= 0 or self._stop.is_set():
                 return
             conn.settimeout(min(30.0, rem))
-            chunk = conn.recv(min(16384, content_len - len(body)))
+            chunk = conn.recv(min(16384, expected_len - len(body)))
             if not chunk:
                 break
             body += chunk
+        if len(body) != expected_len:
+            self._send_error(conn, 400, "Bad Request")
+            return
+
+        fwd_headers["Host"] = parsed.netloc
+        if body or method.upper() == "POST":
+            fwd_headers["Content-Length"] = str(len(body))
+        if self.api_key:
+            fwd_headers["Authorization"] = f"Bearer {self.api_key}"
 
         with self._active_lock:
+            if self._stop.is_set():
+                return
             self._request_count += 1
         rem_timeout = max(1.0, deadline - time.monotonic())
         if scheme == "https":
@@ -1322,9 +1340,12 @@ class ProviderEgressBroker:
         upstream_sock: socket.socket | None = None
         try:
             hc.connect()
-            if hc.sock is not None:
-                upstream_sock = hc.sock
-                self._track(upstream_sock)
+            with self._active_lock:
+                if self._stop.is_set():
+                    return
+                if hc.sock is not None:
+                    upstream_sock = hc.sock
+                    self._active_sockets.add(upstream_sock)
             hc.request(method.upper(), target, body=body if body else None, headers=fwd_headers)
             resp = hc.getresponse()
             status_line = f"HTTP/1.1 {resp.status} {resp.reason}\r\n".encode("iso-8859-1")
@@ -1716,6 +1737,7 @@ def _collect_telemetry_from_staged_copy(
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             *COLLECTOR_DOCKER_LIMITS,
+            *CLEAR_DOCKER_PROXY_ENV,
             "--read-only",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=192m",
@@ -1810,6 +1832,7 @@ def _exec_opencode_turn(
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             *AGENT_DOCKER_LIMITS,
+            *CLEAR_DOCKER_PROXY_ENV,
             "-e",
             "HOME=/rt/home",
             "-e",
@@ -1923,6 +1946,27 @@ def extract_stdout_text_and_errors(raw_stdout: str) -> tuple[str, bool, str]:
     return final_msg, had_api_error, error_class
 
 
+def _sanitized_git_run(args: list[str], *, cwd: Path) -> None:
+    """Run git setup commands with isolated config, hooks disabled, and commit signing disabled."""
+    git_env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "Bench",
+        "GIT_AUTHOR_EMAIL": "bench@example.invalid",
+        "GIT_COMMITTER_NAME": "Bench",
+        "GIT_COMMITTER_EMAIL": "bench@example.invalid",
+    }
+    subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+        cwd=cwd,
+        env=git_env,
+        check=True,
+    )
+
+
 def prepare_review_workspace(
     *,
     base_snapshot: Path,
@@ -1937,12 +1981,10 @@ def prepare_review_workspace(
         if slim_dir.is_dir():
             shutil.rmtree(slim_dir)
 
-    subprocess.run(["git", "init", "-q"], cwd=work_dir, check=True)
-    subprocess.run(["git", "config", "user.name", "Bench"], cwd=work_dir, check=True)
-    subprocess.run(["git", "config", "user.email", "bench@example.invalid"], cwd=work_dir, check=True)
-    subprocess.run(["git", "add", "."], cwd=work_dir, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=work_dir, check=True)
-    subprocess.run(["git", "apply", str(patch_path)], cwd=work_dir, check=True)
+    _sanitized_git_run(["init", "-q"], cwd=work_dir)
+    _sanitized_git_run(["add", "."], cwd=work_dir)
+    _sanitized_git_run(["commit", "-q", "-m", "base"], cwd=work_dir)
+    _sanitized_git_run(["apply", str(patch_path)], cwd=work_dir)
 
 
 def run_track1_trial(
@@ -2175,6 +2217,7 @@ def _run_verifier_cmd(
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             *VERIFIER_DOCKER_LIMITS,
+            *CLEAR_DOCKER_PROXY_ENV,
             "--read-only",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=256m",
@@ -2461,11 +2504,9 @@ def run_track2_e2e_trial(
             if p.exists():
                 p.unlink()
 
-        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
-        subprocess.run(["git", "config", "user.name", "Bench"], cwd=work, check=True)
-        subprocess.run(["git", "config", "user.email", "bench@example.invalid"], cwd=work, check=True)
-        subprocess.run(["git", "add", "."], cwd=work, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "pr-head"], cwd=work, check=True)
+        _sanitized_git_run(["init", "-q"], cwd=work)
+        _sanitized_git_run(["add", "."], cwd=work)
+        _sanitized_git_run(["commit", "-q", "-m", "pr-head"], cwd=work)
         before_hashes, _ = snapshot_worktree_inventory(work, max_file_bytes=MAX_ARTIFACT_BYTES)
 
         # For valid zero-blocker approve reviews, verify the unchanged PR head directly without

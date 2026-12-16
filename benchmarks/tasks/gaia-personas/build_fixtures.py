@@ -314,7 +314,7 @@ TASKS_SPEC: list[dict[str, Any]] = [
                 "files": ["lib/backup-export-line-filter.js"],
                 "line_window": [50, 78],
                 "concept_groups": [
-                    ["invalid_utf8", "invalid utf", "utf-8", "unparseable", "malformed", "corrupt"],
+                    ["invalid_utf8", "invalid utf", "non-utf", "malformed utf", "unparseable", "malformed", "corrupt"],
                     ["drop", "strip", "discard", "delet", "remov", "omit", "skip", "true"],
                 ],
                 "description": "classifyObservationLineV2 drops invalid_utf8 and unparseable JSONL lines instead of retaining them verbatim.",

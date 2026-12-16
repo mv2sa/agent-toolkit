@@ -811,6 +811,17 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
                     s.sendall(bad_req)
                     assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace"), f"Expected 403 for {bad_req!r}"
 
+            # Ambiguous framing (Transfer-Encoding or duplicate/invalid Content-Length) rejected with 400
+            for bad_frame in (
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\n\r\n",
+            ):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(str(sock_r))
+                    s.sendall(bad_frame)
+                    assert "400 Bad Request" in s.recv(512).decode("iso-8859-1", errors="replace"), f"Expected 400 for {bad_frame!r}"
+
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.connect(str(sock_r))
                 s.sendall(
@@ -1045,6 +1056,60 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
         g5,
     )
     assert g5_unrelated_static["matched_blocking_findings"] == 0
+
+    # 11o. G8 "The 503 is handled as HTTP 200" MUST earn credit (bare "is handled" without safe qualifier)
+    g8_handled_200 = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "critical",
+                "file": "routes/sensors.js",
+                "line": "31",
+                "domain": "engineering",
+                "contract": "",
+                "summary": "The 503 outage is handled as HTTP 200 with an empty sensors array.",
+                "fix": "Return 503 piOfflinePayload.",
+            }],
+        }),
+        g8,
+    )
+    assert "g8_eng_breaking_v2_and_200_offline" in g8_handled_200["caught_defect_ids"]
+
+    # 11p. G8 single "controller.abort()" mention must NOT satisfy both concept groups via overlapping span
+    g8_overlap = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "high",
+                "file": "lib/services/sensors.js",
+                "line": "88",
+                "domain": "engineering",
+                "contract": "",
+                "summary": "Add debug logging before calling controller.abort().",
+                "fix": "Add logger.debug.",
+            }],
+        }),
+        g8,
+    )
+    assert "g8_eng_shared_abort_race" not in g8_overlap["caught_defect_ids"]
+
+    # 11q. G2 blank-line-only finding mentioning UTF-8 export must NOT credit g2_data_v2_malformed_drop
+    g2_blank_utf8 = score_review(
+        json.dumps({
+            "verdict": "request_changes",
+            "findings": [{
+                "severity": "critical",
+                "file": "lib/backup-export-line-filter.js",
+                "line": "54",
+                "domain": "data",
+                "contract": "docs/backup-restore-semantics.md",
+                "summary": "UTF-8 observation export drops blank lines.",
+                "fix": "Return drop: false for blank lines.",
+            }],
+        }),
+        g2,
+    )
+    assert g2_blank_utf8["caught_defect_ids"] == ["g2_data_v2_blank_drop"]
 
 
 def test_verify_e2e_worktree_offline_scope_and_checks(tmp_path: Path, monkeypatch):
