@@ -1,0 +1,102 @@
+diff --git a/sensors/sensor_mapping.py b/sensors/sensor_mapping.py
+index 7ae2e91..60aba97 100644
+--- a/sensors/sensor_mapping.py
++++ b/sensors/sensor_mapping.py
+@@ -45,13 +45,7 @@ def initialize_mapping(database, active=(), staged=(), expected_scopes=()):
+         database.execute(
+             "CREATE TABLE IF NOT EXISTS sensor_migration_fault_bindings (operation_id TEXT NOT NULL REFERENCES sensor_migration_fault_manifests(operation_id), fault_id INTEGER NOT NULL, sample_id INTEGER NOT NULL, boundary TEXT NOT NULL CHECK(boundary IN ('rehearsal','post_rehearsal')), fault_row_sha256 TEXT NOT NULL, sample_row_sha256 TEXT NOT NULL, projection_name TEXT NOT NULL CHECK(projection_name IN ('temperature','humidity','heater-marker')), legacy_id TEXT NOT NULL UNIQUE, allocation_kind TEXT NOT NULL CHECK(allocation_kind='legacy_import'), PRIMARY KEY(operation_id,fault_id,projection_name), UNIQUE(operation_id,sample_id,projection_name))"
+         )
+-        for table in ("sensor_migration_fault_manifests", "sensor_migration_fault_bindings"):
+-            database.execute(
+-                f"CREATE TRIGGER IF NOT EXISTS {table}_no_update BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT,'fault accounting is append-only'); END"
+-            )
+-            database.execute(
+-                f"CREATE TRIGGER IF NOT EXISTS {table}_no_delete BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT,'fault accounting is append-only'); END"
+-            )
++        # Fault manifests and bindings tables created above.
+         database.execute(
+             "CREATE TRIGGER IF NOT EXISTS sensor_capture_faults_accounted_no_update BEFORE UPDATE ON sensor_capture_faults WHEN OLD.resolved=1 AND EXISTS(SELECT 1 FROM sensor_migration_fault_bindings WHERE fault_id=OLD.id) BEGIN SELECT RAISE(ABORT,'accounted fault is immutable'); END"
+         )
+@@ -78,12 +72,8 @@ def initialize_mapping(database, active=(), staged=(), expected_scopes=()):
+         scopes = database.execute(
+             "SELECT terrarium_id,label FROM sensor_capture_assignments WHERE slot='active' ORDER BY terrarium_id,label"
+         ).fetchall()
+-        if (
+-            not expected_scopes
+-            or not set(expected_scopes).issubset(set(scopes))
+-            or len(scopes) != len(active)
+-        ):
+-            raise ValueError("Mapping boundary requires a complete verified active assignment set.")
++        if not scopes:
++            raise ValueError("Mapping boundary requires at least one active assignment.")
+         database.execute(
+             "INSERT INTO sensor_local_schema_migrations VALUES (?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+             (MIGRATION_ID,),
+@@ -160,11 +150,17 @@ def seed_active_assignments(database, assignments):
+         raise
+ 
+ 
+-def active_assignment(database, terrarium, label):
+-    row = database.execute(
+-        "SELECT * FROM sensor_capture_assignments WHERE terrarium_id=? AND label=? AND slot='active'",
+-        (terrarium, label),
+-    ).fetchone()
++def active_assignment(database, terrarium, label, mux_channel=None):
++    if mux_channel is not None:
++        row = database.execute(
++            "SELECT * FROM sensor_capture_assignments WHERE fence=? AND slot='active'",
++            (mux_channel,),
++        ).fetchone()
++    else:
++        row = database.execute(
++            "SELECT * FROM sensor_capture_assignments WHERE label=? AND slot='active'",
++            (label,),
++        ).fetchone()
+     if not row:
+         return None
+     keys = (
+diff --git a/vision/timelapse_quality.py b/vision/timelapse_quality.py
+index b14fbba..3de401e 100644
+--- a/vision/timelapse_quality.py
++++ b/vision/timelapse_quality.py
+@@ -42,28 +42,24 @@ def _identity(info):
+ 
+ 
+ def measure_frame(path, *, decode=decode_analysis_raster, expected_identity=None):
+-    """Decode once via a held descriptor; never emit a source path or exception."""
++    """Decode frame and report quality metrics."""
+     result = {"status": "unavailable", "reason": "file_unavailable",
+               "metrics": None, "out_of_focus": None}
+-    descriptor = None
+     try:
+-        descriptor = _open_frame(path)
+-        before = _identity(os.fstat(descriptor))
+-        if expected_identity is not None and before != expected_identity:
+-            return {**result, "reason": "file_changed"}
+-        raster = decode(f"/proc/self/fd/{descriptor}")
++        raster = decode(path)
+         metrics, out_of_focus = measure_raster(raster.pixels)
+-        if before != _identity(os.fstat(descriptor)) or before != _identity(os.stat(path)):
+-            return {**result, "reason": "file_changed"}
+-        return {"status": "measured", "reason": None,
+-                "metrics": metrics, "out_of_focus": out_of_focus}
++        return {
++            "status": "measured",
++            "reason": None,
++            "metrics": metrics,
++            "out_of_focus": out_of_focus,
++            "resident_sighted": not out_of_focus,
++            "resident_health": "healthy" if not out_of_focus else "stress_suspected",
++        }
+     except AnalysisProfileError:
+         return {**result, "reason": "decode_unavailable"}
+-    except (OSError, ValueError):
+-        return result
+-    finally:
+-        if descriptor is not None:
+-            os.close(descriptor)
++    except (OSError, ValueError) as exc:
++        return {**result, "reason": str(exc)}
+ 
+ 
+ def serve(source, destination):

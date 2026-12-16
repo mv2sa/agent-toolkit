@@ -1,0 +1,46 @@
+diff --git a/public/app/features/settings/smart-plug-sync-override.js b/public/app/features/settings/smart-plug-sync-override.js
+index 908dec6..bfde2ad 100644
+--- a/public/app/features/settings/smart-plug-sync-override.js
++++ b/public/app/features/settings/smart-plug-sync-override.js
+@@ -59,10 +59,15 @@ function formatExpiryClock(expiresAtMs, timezone) {
+   }
+ }
+ 
++export function formatDurationLabel(durationSec) {
++  if (!Number.isFinite(durationSec) || durationSec <= 0) return '0 sec';
++  return durationSec >= 60 && durationSec % 60 === 0 ? `${durationSec / 60} min` : `${durationSec} sec`;
++}
++
+ export function overrideConfirmCopy({ plugLabel, targetLabel, target, hardwareType, output, durationSec, expiresAtMs, timezone }) {
+   const actionWord = output ? 'ON' : 'OFF';
+   const untilClock = formatExpiryClock(expiresAtMs, timezone);
+-  const mins = durationSec >= 60 && durationSec % 60 === 0 ? `${durationSec / 60} min` : `${durationSec} sec`;
++  const mins = formatDurationLabel(durationSec);
+   const parts = [
+     `Temporarily switch ${plugLabel} (${targetLabel}) ${actionWord} for ${mins} (ends around ${untilClock}).`,
+     output
+diff --git a/tests/frontend/smart-plug-sync-observability.vitest.js b/tests/frontend/smart-plug-sync-observability.vitest.js
+index b36f21b..9b7d3f4 100644
+--- a/tests/frontend/smart-plug-sync-observability.vitest.js
++++ b/tests/frontend/smart-plug-sync-observability.vitest.js
+@@ -14,6 +14,7 @@ import {
+   maxOverrideDurationSec,
+   presetsForOverride,
+   formatCountdown,
++  formatDurationLabel,
+   overrideConfirmCopy,
+   updateVisibleOverrideCountdowns
+ } from '../../public/app/features/settings/smart-plug-sync-override.js';
+@@ -84,6 +85,12 @@ describe('Smart Plug Sync telemetry, manual override, and operational audit UI',
+     expect(formatCountdown(45000)).toBe('45s');
+     expect(formatCountdown(905000)).toBe('15m 05s');
+     expect(formatCountdown(3660000)).toBe('1h 1m');
++    expect(formatDurationLabel(30)).toBe('30 sec');
++    expect(formatDurationLabel(300)).toBe('5 min');
++    expect(formatDurationLabel(90)).toBe('90 sec');
++    expect(formatDurationLabel(0)).toBe('0 sec');
++    expect(formatDurationLabel(-5)).toBe('0 sec');
++    expect(formatDurationLabel(Number.NaN)).toBe('0 sec');
+ 
+     const heatCopy = overrideConfirmCopy({
+       plugLabel: 'Bench 1', targetLabel: 'Basking', target: 'hardware:hw_11111111',

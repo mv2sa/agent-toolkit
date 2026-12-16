@@ -1,9 +1,23 @@
-# Phase 4, Round 2, Round 3 & Round 4 Empirical Benchmark Summary (`v1.2.1+`)
+# Phase 4, Round 2, Round 3, Round 4 & Round 5 Empirical Benchmark Summary (`v1.2.1+`)
 
-**Date:** 2026-12-13  
-**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate) + hardened Lean 4 (`v4.33.1` & `v4.36.0`) / Mathlib `CheckEnv.lean` (`importModules(trustLevel := 0)` + `Meta.isDefEq` + `Lean.collectAxioms`) kernel verifier  
-**Total Live First-Party Evaluations:** **743** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents, Round 3 real Lean 4 `v4.33.1` `@scientist` benchmarks, Round 4 real Lean 4 `v4.36.0` + `lean-beam-mcp` benchmarks, and non-nudged activation checks across all 7 kept skills  
+**Date:** 2026-12-16  
+**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate) + hardened Lean 4 (`v4.33.1` & `v4.36.0`) / Mathlib `CheckEnv.lean` (`importModules(trustLevel := 0)` + `Meta.isDefEq` + `Lean.collectAxioms`) kernel verifier + isolated Gaia PR-review / E2E held-out test harness  
+**Total Live First-Party Evaluations:** **1,055** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents, Round 3 real Lean 4 `v4.33.1` `@scientist` benchmarks, Round 4 real Lean 4 `v4.36.0` + `lean-beam-mcp` benchmarks, Round 5 Gaia 7-persona reviewer evaluation (`312` trials), and non-nudged activation checks across all 7 kept skills  
 **Infra Errors:** **0** | **Forbidden Artifact Leaks (`*.db*`, `*.jsonl`, `*.stderr*`, `*auth*`):** **0**
+
+---
+
+## 00. Round 5: Gaia 7-Persona Reviewer Evaluation (312 Live Paired Trials)
+
+Source: [`gaia-persona-review-eval/report.md`](gaia-persona-review-eval/report.md) | Harness: `benchmarks/scripts/run_gaia_persona_eval.py` + `score_gaia_review.py`
+
+Evaluated Gaia Terrarium Tracker's 7 review personas (`docs/agent/review-planning-guide.md`) across 4 arms × 3 models (`claude-sonnet-5.5#high`, `gpt-6.2-sol#high`, `gpt-6-luna#high`; `k=2` interleaved) on **10 frozen Gaia PR diffs** (`8` multi-persona diffs with `41` contract-grounded blocking defects spanning all 7 domains + `2` clean false-positive controls; `240` Track 1 trials) plus **Track 2 End-to-End Review → Fix → Held-Out Gaia Jest/Vitest Verification** (`72` trials on `g1`–`g3` with a fixed `gpt-6.2-sol#high` author in anti-cheat orphan worktrees):
+
+- **`arm_c_flat_checks` (Flat Persona-Free Gaia Contract Checklist — WINNER):** **60/60 (100.0%) [94–100%]**, **`98.8%` blocking recall**, **`100.0%` precision**, `0/12 (0%)` clean FPR, `100%` schema compliance, `$5.498` (`$0.092`/pass, `49s`), and **won Track 2 E2E** (`13/18 = 72.2%`, **`$0.367`/pass** — lowest E2E cost/pass). On `claude-sonnet-5.5`, Arm C scored `20/20 (100%)` cheaper than Control A (`$0.044` vs `$0.049`/pass). `gpt-6-luna + Arm C` delivered **`20/20 (100%)` at `$0.016`/pass** (beating both Sonnet and Sol Control A) and quadrupled Luna's E2E pass rate (`1/6 -> 4/6`, `$0.934 -> $0.276`/pass).
+- **`arm_a_regular` (Control — Stock `@reviewer` + Gaia `AGENTS.md`, personas stripped):** `55/60 (91.7%) [82–96%]`, `90.3%` recall, `97.9%` precision, `0/12` clean FPR, `$3.586` (`$0.065`/pass, `42s`), Track 2 E2E `10/18 (55.6%)`, `$0.371`/pass. Blind spots were concentrated in `design` (`41.7%` recall) and `product_scope` (`87.5%`).
+- **`arm_b_7personas` (Single-Pass 7 Personas — prior Gaia practice):** **`53/60 (88.3%) [78–94%]`**, `90.0%` recall, `97.3%` precision, `0/12` clean FPR, **`$7.498` (`$0.141`/pass — 2.1× Control A, +36% vs Arm C)**, `60s`, Track 2 E2E `11/18 (61.1%)`, `$0.447`/pass. Soft persona prose failed to elevate `design` token/CTA violations (`54.2%` recall) and diluted `data` (`87.5%`) and `engineering` (`93.8%`).
+- **`arm_d_7subagents` (7 Parallel Persona Subagents + Council Synthesizer):** `60/60 (100.0%)`, `98.1%` recall (`-0.7 pp` vs Arm C), `100.0%` precision, `0/12` clean FPR, **`$19.196` (`$0.320`/pass — 3.5× Arm C)**, `73s`, Track 2 E2E `12/18 (66.7%)`, `$0.694`/pass. `claude-sonnet-5.5` skipped the 7-subagent fan-out on `12/20` trials (`avg_kids = 2.80`) and still passed `20/20`.
+- **Empirical Law Confirmed:** Persona role-play prose does not beat a regular reviewer, and 7-subagent fan-out adds `3.5×` cost without beating a compact, explicit institutional contract checklist. Gaia's review guide was updated to replace the 7-persona review prose with Arm C's 7-item flat blocking contract checklist.
 
 ---
 

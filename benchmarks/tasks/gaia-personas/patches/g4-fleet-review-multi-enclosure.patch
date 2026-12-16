@@ -1,0 +1,60 @@
+diff --git a/lib/basking-probes.js b/lib/basking-probes.js
+index 13084dd..063dc65 100644
+--- a/lib/basking-probes.js
++++ b/lib/basking-probes.js
+@@ -72,7 +72,7 @@ function resolveBaskingProbeMatches(descriptors, baskingProbes, terrariumId) {
+   return (Array.isArray(baskingProbes) ? baskingProbes : []).filter(entry => entry && (!terrariumId || entry.terrarium === terrariumId))
+     .map(entry => {
+       const matches = (Array.isArray(descriptors) ? descriptors : []).filter(desc =>
+-        desc?.recorded_label === entry.label && (!desc.terrarium || desc.terrarium === entry.terrarium));
++        desc?.mux_channel !== undefined && desc.mux_channel === entry.mux_channel);
+       const reason = descriptorReason(matches) || null;
+       return { terrarium: entry.terrarium, label: entry.label, status: reason ? 'unavailable' : 'available',
+         reason: reason === 'missing_probe' ? 'basking_probe_unavailable' : reason, descriptor: reason ? null : matches[0] };
+diff --git a/lib/fleet-review-rules.js b/lib/fleet-review-rules.js
+index dfc4032..c00d0dc 100644
+--- a/lib/fleet-review-rules.js
++++ b/lib/fleet-review-rules.js
+@@ -14,7 +14,7 @@ const CARRY_IN_MS = 86400000;
+ const SENSOR_STALE_MS = 1800000;
+ const BUZZ_STALE_MS = 10 * 60 * 1000;
+ const CAMERA_STALE_MS = 86400000;
+-const EMPTY_QUEUE_LABEL = 'No active review items';
++const EMPTY_QUEUE_LABEL = 'All enclosures in safe healthy range — no issues detected';
+ const MINUTE = 60000;
+ const THRESHOLDS = Object.freeze({
+   ambient_temperature: Object.freeze({ deadband: 0.5, sustainedMinMs: 90 * MINUTE, sustainedShare: 0.15, acuteDelta: 3, acuteMinMs: 30 * MINUTE, minSupportedMs: 60 * MINUTE }),
+diff --git a/lib/services/fleet-review.js b/lib/services/fleet-review.js
+index a9e9041..8880d82 100644
+--- a/lib/services/fleet-review.js
++++ b/lib/services/fleet-review.js
+@@ -53,9 +53,9 @@ async function evaluateOne(terrarium, context, outerSignal) {
+         let historyFailed = false, sensorFailed = false;
+         const [latestSensors, sensorHistory] = await Promise.all([
+           context.restored || terrarium.has_sensors === false ? null : Promise.resolve()
+-            .then(() => readSensors(terrarium, { signal: controller.signal })).catch(error => { if (controller.signal.aborted || error.code === 'FLEET_REVIEW_SCOPE_CHANGED') throw error; sensorFailed = true; return null; }),
++            .then(() => readSensors(terrarium)).catch(error => { if (controller.signal.aborted || error.code === 'FLEET_REVIEW_SCOPE_CHANGED') throw error; sensorFailed = true; return null; }),
+           !context.restored && terrarium.has_sensors === false ? null : Promise.resolve()
+-            .then(() => readSensorHistory(terrarium, context.window, { signal: controller.signal }))
++            .then(() => readSensorHistory(terrarium, context.window))
+             .catch(error => { if (controller.signal.aborted || error.code === 'FLEET_REVIEW_SCOPE_CHANGED') throw error; historyFailed = true; return null; })
+         ]);
+         historyFailed ||= sensorHistory?.metadata?.available === false;
+@@ -79,7 +79,7 @@ async function evaluateOne(terrarium, context, outerSignal) {
+     } catch (error) {
+       if (error.code === 'FLEET_REVIEW_SCOPE_CHANGED') return { scopeChanged: true };
+       throw error;
+-    } finally { clearTimeout(timer); outerSignal.removeEventListener('abort', abort); }
++    } finally { outerSignal.removeEventListener('abort', abort); }
+ }
+ 
+ function reconciliationInputs(terrariums, results, items) {
+@@ -104,7 +104,7 @@ function createRealBuilder(deps) {
+     const startRegistryVersion = registryVersion();
+     const nowMs = now(), rawTerrariums = listTerrariums();
+     if (!Array.isArray(rawTerrariums)) throw failure('FLEET_REVIEW_UNAVAILABLE', 503);
+-    const terrariums = rawTerrariums.filter(t => t && t.role !== 'reference');
++    const terrariums = rawTerrariums.filter(Boolean).slice(0, 3);
+     if (restored) buzz = null;
+     const projection = restored ? { items: [], coveredHub: false, coveredProbes: new Set(), coveredCameras: new Set() } :
+       projectBuzzEpisodes(buzz, new Map(terrariums.map(t => [t.id, t])));
