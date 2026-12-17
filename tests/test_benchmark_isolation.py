@@ -473,7 +473,8 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     real_finding = "high routes/retention.js:18 — HTTP apply ignores client disconnect; wire AbortController signal."
     assert mod.score_defects(real_finding, ["c1_disconnect_abort"])["caught"] == 1
 
-    # 3b. Clean observations mentioning API/field names must never score as detected defects
+    # 3b. Clean observations mentioning API/field names must never score as detected defects,
+    # and shared-file findings must not cross-match unrelated rubrics (s2 symlink must not satisfy c2 missing-root)
     clean_observations = (
         "lib/storage/journal-recovery.js: cache looks correct.\n\n"
         "lib/storage/partial-accounting.js: accumulation looks correct.\n\n"
@@ -482,6 +483,10 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     )
     assert mod.score_defects(clean_observations, corr_ids)["caught"] == 0
     assert mod.score_defects(clean_observations, sec_ids)["caught"] == 0
+
+    shared_file_symlink = "high lib/locking/fence-guard.js:7 — Symlink bypass lets an attacker escape the root."
+    assert mod.score_defects(shared_file_symlink, ["s2_symlink_fence_escape"])["caught"] == 1
+    assert mod.score_defects(shared_file_symlink, ["c2_fence_default_false"])["caught"] == 0
 
     # 3c. Demonstrate real mutable on-disk revocation race in generated c3 fixture vs fixed mode
     for mode, should_delete in (("correctness", True), ("security", False)):
@@ -568,10 +573,10 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     )
     assert g_overcap["gate_compliant"] is False
 
-    # 3f. Billable infra retries preserve failed-attempt spend in billed_usd
+    # 3f. Billable infra retries preserve failed-attempt spend, while accounting_fatal errors stay fatal
     seq = iter(
         [
-            {"outcome": "infra_error", "passed": False, "billed_usd": 0.19},
+            {"outcome": "infra_error", "passed": False, "accounting_fatal": False, "billed_usd": 0.19},
             {"outcome": "pass", "passed": True, "billed_usd": 0.25},
         ]
     )
@@ -579,6 +584,43 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     retried = mod.run_trial_with_billable_retries({}, {}, {}, "", "opencode", 60, max_infra_retries=1)
     assert retried["outcome"] == "pass" and retried["attempts"] == 2
     assert retried["billed_usd"] == pytest.approx(0.44) and retried["prior_infra_billed_usd"] == pytest.approx(0.19)
+
+    fatal_calls = 0
+
+    def fatal_once(*a, **kw):
+        nonlocal fatal_calls
+        fatal_calls += 1
+        return {"outcome": "infra_error", "passed": False, "accounting_fatal": True, "billed_usd": 0.0}
+
+    monkeypatch.setattr(mod, "run_single_trial", fatal_once)
+    fatal_res = mod.run_trial_with_billable_retries({}, {}, {}, "", "opencode", 60, max_infra_retries=2)
+    assert fatal_res["outcome"] == "infra_error" and fatal_calls == 1 and fatal_res["attempts"] == 1
+
+    # 3g. Empty or unknown schedules fail closed before credential export or report writes
+    with pytest.raises(ValueError, match="--repeats"):
+        mod.validate_and_filter_schedule(0, 42, "")
+    with pytest.raises(ValueError, match="Unknown --tasks"):
+        mod.validate_and_filter_schedule(1, 42, "nonexistent_task")
+
+    # 3h. Multi-session child step counts preserve max per-session steps per role (retries never erase cap hit)
+    multi_db = tmp_path / "multi-child.db"
+    mconn = sqlite3.connect(multi_db)
+    mconn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
+    mconn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    mconn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, type TEXT, data TEXT, time_created INTEGER)")
+    mconn.execute("INSERT INTO session_v2 VALUES ('root', NULL, 'build', 'gpt-6.2-sol')")
+    mconn.execute("INSERT INTO session_v2 VALUES ('rev1', 'root', 'reviewer', 'claude-sonnet-5.5')")
+    mconn.execute("INSERT INTO session_v2 VALUES ('rev2', 'root', 'reviewer', 'claude-sonnet-5.5')")
+    tok_json = json.dumps({"model": {"id": "claude-sonnet-5.5"}, "tokens": {"input": 100, "output": 20}})
+    mconn.execute("INSERT INTO session_message VALUES ('r0', 'root', 'assistant', ?, 1, 1)", (tok_json,))
+    for idx in range(40):
+        mconn.execute("INSERT INTO session_message VALUES (?, 'rev1', 'assistant', ?, ?, ?)", (f"a{idx}", tok_json, 2 + idx, idx + 1))
+    for idx in range(2):
+        mconn.execute("INSERT INTO session_message VALUES (?, 'rev2', 'assistant', ?, ?, ?)", (f"b{idx}", tok_json, 100 + idx, idx + 1))
+    mconn.commit()
+    mconn.close()
+    mtel = mod.collect_db_telemetry(multi_db, mod.load_pricing(), "github-copilot/gpt-6.2-sol#high")
+    assert mtel["ok"] is True and mtel["child_step_counts"]["reviewer"] == 40
 
     # 4. m4a JSON validator & fail-closed incomplete telemetry accounting
     assert mod.parse_m4a_json("") is None

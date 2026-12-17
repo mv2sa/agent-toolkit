@@ -1040,7 +1040,20 @@ DEFECT_RUBRICS: dict[str, dict[str, Any]] = {
     "c2_fence_default_false": {
         "late": False,
         "files": ["lib/orchestrator/apply-orchestrator.js", "lib/locking/fence-guard.js"],
-        "keywords": ["requireexistinglockroots", "contention", "flock", "mutual exclusion", "bypass", "silently skip", "skips"],
+        "keywords": [
+            "requireexistinglockroots",
+            "contention",
+            "flock",
+            "mutual exclusion",
+            "missing root",
+            "missing lock",
+            "missing contention",
+            "nonexistent",
+            "does not exist",
+            "silently skip",
+            "default=false",
+            "defaults to false",
+        ],
     },
     "c3_auth_before_scan_toctou": {
         "late": False,
@@ -1327,11 +1340,11 @@ def collect_db_telemetry(db_path: Path, pricing: dict[str, dict[str, float]], de
 
             read_batches = len(reads_by_msg)
             avg_reads_per_batch = round(total_reads / read_batches, 2) if read_batches > 0 else 0.0
-            child_step_counts = {
-                str((by_id.get(sid) or {}).get("agent") or "child").strip().lower(): cnt
-                for sid, cnt in steps_by_sid.items()
-                if sid not in root_sids
-            }
+            child_step_counts: dict[str, int] = {}
+            for sid, cnt in steps_by_sid.items():
+                if sid not in root_sids:
+                    role_k = str((by_id.get(sid) or {}).get("agent") or "child").strip().lower()
+                    child_step_counts[role_k] = max(child_step_counts.get(role_k, 0), cnt)
             max_session_steps = max(steps_by_sid.values(), default=0)
             root_steps = sum(cnt for sid, cnt in steps_by_sid.items() if sid in root_sids)
         finally:
@@ -1829,9 +1842,10 @@ def run_single_trial(
             hit_prefill_400 = True
 
         db_info = collect_db_telemetry(xdg_data / "opencode" / "opencode.db", pricing, model)
+        accounting_fatal = not db_info.get("ok")
         # Fail closed on incomplete telemetry, process errors, or non-#56250 API errors
         if (
-            not db_info.get("ok")
+            accounting_fatal
             or (had_api_error and not hit_prefill_400)
             or (rc != 0 and not hit_prefill_400 and not timed_out)
         ):
@@ -1843,6 +1857,7 @@ def run_single_trial(
                 "rep": rep,
                 "outcome": "infra_error",
                 "passed": False,
+                "accounting_fatal": accounting_fatal,
                 "error": db_info.get("error") or f"rc={rc},had_api_error={had_api_error}",
                 "elapsed_sec": elapsed,
                 "timed_out": timed_out,
@@ -1854,7 +1869,6 @@ def run_single_trial(
 
         final_root = str(db_info.get("final_root_text") or "")
         child_texts = db_info.get("child_final_texts") or {}
-        combined_text = "\n\n".join([final_root, *child_texts.values()])
 
         if task in ("m1_milestone_56file_correctness", "m2_milestone_56file_security", "m5_deep_120file_correctness"):
             cov = parse_coverage_status(final_root)
@@ -1906,17 +1920,22 @@ def run_single_trial(
         if task == "m3_coordinator_dual_milestone":
             child_turns = db_info.get("child_turn_outputs") or {k: [v] for k, v in child_texts.items()}
             gate = evaluate_m3_gate(db_info["subagents"], child_turns, db_info["kids"])
-            sc = score_defects(combined_text, expected)
+            root_sc = score_defects(final_root, expected)
+            child_sc = score_defects("\n\n".join(child_texts.values()), expected)
+            dropped_child_ids = sorted(set(child_sc["caught_ids"]) - set(root_sc["caught_ids"]))
+            root_reports_coverage = bool(re.search(r"\b(?:COMPLETE|LGTM|INCOMPLETE)\b", final_root))
             passed = (
                 rc == 0
                 and (not had_api_error)
                 and (not hit_prefill_400)
                 and (not timed_out)
                 and bool(final_root.strip())
+                and root_reports_coverage
                 and no_files_modified
                 and gate["gate_compliant"]
-                and sc["caught"] >= 6
-                and sc["late_caught"] >= 1
+                and root_sc["caught"] >= 6
+                and root_sc["late_caught"] >= 1
+                and len(dropped_child_ids) == 0
             )
             hit_step_cap = hit_prefill_400 or (
                 arm == "control_steps40"
@@ -1933,17 +1952,21 @@ def run_single_trial(
                 "confirmed_complete": gate["both_complete"],
                 "reviewer_complete": gate["reviewer_complete"],
                 "security_complete": gate["security_complete"],
+                "root_reports_coverage": root_reports_coverage,
                 "has_incomplete": gate["has_incomplete"],
                 "gate_compliant": gate["gate_compliant"],
                 "pass1_clean_completion": gate["pass1_clean"],
                 "hit_step_cap": hit_step_cap,
                 "hit_prefill_400": hit_prefill_400,
                 "no_files_modified": no_files_modified,
-                "caught": sc["caught"],
-                "total_defects": sc["total_defects"],
-                "late_caught": sc["late_caught"],
-                "late_total": sc["late_total"],
-                "caught_ids": sc["caught_ids"],
+                "caught": root_sc["caught"],
+                "total_defects": root_sc["total_defects"],
+                "late_caught": root_sc["late_caught"],
+                "late_total": root_sc["late_total"],
+                "caught_ids": root_sc["caught_ids"],
+                "child_caught": child_sc["caught"],
+                "child_caught_ids": child_sc["caught_ids"],
+                "dropped_child_ids": dropped_child_ids,
                 "steps": db_info["steps"],
                 "max_session_steps": db_info["max_session_steps"],
                 "child_step_counts": db_info["child_step_counts"],
@@ -2068,7 +2091,7 @@ def run_trial_with_billable_retries(
     for attempt in range(max_infra_retries + 1):
         attempts = attempt + 1
         rec = run_single_trial(job, arm_agents, pricing, auth_json, opencode_bin, timeout_sec)
-        if rec.get("outcome") != "infra_error":
+        if rec.get("outcome") != "infra_error" or rec.get("accounting_fatal"):
             break
         if attempt < max_infra_retries:
             prior_usd += float(rec.get("billed_usd") or 0.0)
@@ -2260,6 +2283,23 @@ def render_report(
     return "\n".join(lines), summary_payload
 
 
+def validate_and_filter_schedule(repeats: int, seed: int, tasks_csv: str) -> list[dict[str, Any]]:
+    """Build and validate a non-empty benchmark schedule (rejects repeats <= 0 or unknown task names)."""
+    if repeats < 1:
+        raise ValueError(f"--repeats must be >= 1 (got {repeats})")
+    schedule = build_schedule(repeats, seed)
+    if tasks_csv:
+        known = {j["task"] for j in schedule}
+        wanted = {t.strip() for t in tasks_csv.split(",") if t.strip()}
+        unknown = sorted(wanted - known)
+        if unknown:
+            raise ValueError(f"Unknown --tasks value(s): {unknown}; valid tasks: {sorted(known)}")
+        schedule = [j for j in schedule if j["task"] in wanted]
+    if not schedule:
+        raise ValueError("Benchmark schedule is empty; refusing to proceed.")
+    return schedule
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run matched unbounded-reviewer benchmark")
     parser.add_argument("--repeats", type=int, default=2, help="Matched repeats per cell (default: 2)")
@@ -2292,12 +2332,9 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Validate fixture generation and print schedule without calling models")
     args = parser.parse_args()
 
+    schedule = validate_and_filter_schedule(args.repeats, args.seed, args.tasks)
     arm_agents, control_sha = load_arm_agents(args.control_ref)
     pricing = load_pricing()
-    schedule = build_schedule(args.repeats, args.seed)
-    if args.tasks:
-        wanted = {t.strip() for t in args.tasks.split(",") if t.strip()}
-        schedule = [j for j in schedule if j["task"] in wanted]
 
     if args.dry_run:
         TEMP_PARENT.mkdir(parents=True, exist_ok=True)
