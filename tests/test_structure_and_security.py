@@ -355,6 +355,10 @@ def test_benchmark_label_workflow_security_and_matching():
     assert "github.paginate(github.rest.pulls.listFiles" in wf, "must paginate PR files beyond page 1"
     assert "github.paginate(github.rest.issues.listLabelsOnIssue" in wf, "must fetch live PR labels"
     assert "github.event.label.name == 'benchmark-exempt'" in wf, "must guard labeled/unlabeled to avoid loops"
+    assert "edited" in wf and "github.event.changes.base != null" in wf, "must reconcile labels when PR base changes"
+    assert "livePr.changed_files > files.length" in wf and "refusing to mutate" in wf, (
+        "must fail closed without mutating labels when PR file list is truncated"
+    )
 
     script_section = wf.split("script: |", 1)[1]
     assert "${{" not in script_section, "must not interpolate GitHub expressions inside script body"

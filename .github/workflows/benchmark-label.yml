@@ -2,7 +2,7 @@ name: Benchmark Evidence Label
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions: {}
 
@@ -13,8 +13,9 @@ concurrency:
 jobs:
   label:
     if: >-
-      (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
-      github.event.label.name == 'benchmark-exempt'
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled' && github.event.action != 'edited') ||
+      github.event.label.name == 'benchmark-exempt' ||
+      (github.event.action == 'edited' && github.event.changes.base != null)
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -37,14 +38,26 @@ jobs:
             const { owner, repo } = context.repo;
             const pull_number = pr.number;
 
+            const { data: livePr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number,
+            });
             const files = await github.paginate(github.rest.pulls.listFiles, {
               owner,
               repo,
               pull_number,
               per_page: 100,
             });
-            if (files.length >= 3000) {
-              core.warning('PR file list reached GitHub 3000-file pagination cap; label decision may be incomplete.');
+            if (
+              files.length >= 3000 ||
+              (typeof livePr.changed_files === 'number' && livePr.changed_files > files.length)
+            ) {
+              core.setFailed(
+                `PR #${pull_number} changed-file list is incomplete (${files.length} fetched of ` +
+                  `${livePr.changed_files ?? 'unknown'} changed); refusing to mutate '${NEEDS_LABEL}' label.`
+              );
+              return;
             }
 
             const touchesWatched = files.some(
