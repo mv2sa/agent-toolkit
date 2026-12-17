@@ -347,11 +347,14 @@ def test_benchmark_label_workflow_security_and_matching():
     assert wf_path.is_file(), "Missing .github/workflows/benchmark-label.yml"
     wf = wf_path.read_text(encoding="utf-8")
 
-    # Security invariants for pull_request_target workflows
-    assert "pull_request_target:" in wf
-    assert "actions/checkout" not in wf, "pull_request_target workflow must never check out untrusted PR code"
+    # Security invariants for PR auto-labeler workflow
+    assert "pull_request:" in wf and "pull_request_target:" not in wf, (
+        "must use pull_request (not pull_request_target, which GitHub restricts on public repos by default)"
+    )
+    assert "actions/checkout" not in wf, "benchmark-label workflow must not check out untrusted PR code"
     assert "contents: write" not in wf, "benchmark-label workflow must not request contents: write"
     assert "issues: write" in wf and "pull-requests: write" in wf
+    assert "isForkPr" in wf and "core.notice(" in wf, "must handle read-only fork PR tokens gracefully"
     assert "github.paginate(github.rest.pulls.listFiles" in wf, "must paginate PR files beyond page 1"
     assert "github.paginate(github.rest.issues.listLabelsOnIssue" in wf, "must fetch live PR labels"
     assert "github.event.label.name == 'benchmark-exempt'" in wf, "must guard labeled/unlabeled to avoid loops"

@@ -1,7 +1,7 @@
 name: Benchmark Evidence Label
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions: {}
@@ -98,6 +98,16 @@ jobs:
               `PR #${pull_number}: files=${files.length}, touchesWatched=${touchesWatched}, ` +
                 `hasBenchmarkEvidence=${hasBenchmarkEvidence}, isExempt=${isExempt}, needsBenchmark=${needsBenchmark}`
             );
+
+            const isForkPr =
+              !livePr.head?.repo?.full_name ||
+              livePr.head.repo.full_name !== livePr.base?.repo?.full_name;
+            if (isForkPr) {
+              core.notice(
+                `Fork PR #${pull_number}: read-only GITHUB_TOKEN cannot mutate labels (needsBenchmark=${needsBenchmark}).`
+              );
+              return;
+            }
 
             if (needsBenchmark && !hasNeedsLabel) {
               try {
