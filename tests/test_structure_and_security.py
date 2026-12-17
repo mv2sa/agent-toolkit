@@ -362,18 +362,30 @@ def test_benchmark_label_workflow_security_and_matching():
     assert wf_path.is_file(), "Missing .github/workflows/benchmark-label.yml"
     wf = wf_path.read_text(encoding="utf-8")
 
-    # Security invariants for pull_request_target workflows
-    assert "pull_request_target:" in wf
-    assert "actions/checkout" not in wf, "pull_request_target workflow must never check out untrusted PR code"
+    # Security invariants for metadata-only pull_request_target labeler workflow
+    assert "pull_request_target:" in wf and "workflow_dispatch:" in wf
+    assert "actions/checkout" not in wf, "benchmark-label workflow must never check out untrusted PR code"
     assert "contents: write" not in wf, "benchmark-label workflow must not request contents: write"
     assert "issues: write" in wf and "pull-requests: write" in wf
+    assert re.search(r"actions/github-script@[0-9a-f]{40}", wf), "actions/github-script must be pinned to a full commit SHA"
+    assert "const NEEDS_LABEL = 'needs:benchmark';" in wf
+    assert "const EXEMPT_LABEL = 'benchmark:exempt';" in wf
     assert "github.paginate(github.rest.pulls.listFiles" in wf, "must paginate PR files beyond page 1"
     assert "github.paginate(github.rest.issues.listLabelsOnIssue" in wf, "must fetch live PR labels"
-    assert "github.event.label.name == 'benchmark-exempt'" in wf, "must guard labeled/unlabeled to avoid loops"
+    assert "github.event.label.name == 'benchmark:exempt'" in wf, "must guard labeled/unlabeled to avoid loops"
     assert "edited" in wf and "github.event.changes.base != null" in wf, "must reconcile labels when PR base changes"
     assert "livePr.changed_files > files.length" in wf and "refusing to mutate" in wf, (
         "must fail closed without mutating labels when PR file list is truncated"
     )
+
+    intake_path = REPO_ROOT / ".github" / "workflows" / "pr-intake.yml"
+    assert intake_path.is_file(), "Missing .github/workflows/pr-intake.yml"
+    intake = intake_path.read_text(encoding="utf-8")
+    assert "pull_request_target:" in intake and "actions/checkout" not in intake
+    assert re.search(r"mv2sa/\.github/\.github/workflows/pr-intake\.yml@[0-9a-f]{40}", intake), (
+        "pr-intake workflow must pin mv2sa/.github reusable workflow to a full commit SHA"
+    )
+    assert "benchmarks/reports/" in intake and "benchmarks/uv.lock" in intake
 
     script_section = wf.split("script: |", 1)[1]
     assert "${{" not in script_section, "must not interpolate GitHub expressions inside script body"
@@ -408,18 +420,18 @@ def test_benchmark_label_workflow_security_and_matching():
             if m:
                 by_dir.setdefault(m.group(1), set()).add(m.group(2))
         has_evidence = any({"report.md", "summary.json"}.issubset(arts) for arts in by_dir.values())
-        return touches and not has_evidence and "benchmark-exempt" not in labels
+        return touches and not has_evidence and "benchmark:exempt" not in labels
 
-    # Agent edit without benchmark report -> needs-benchmark
+    # Agent edit without benchmark report -> needs:benchmark
     assert eval_needs_label([{"filename": "agents/reviewer.md", "status": "modified"}]) is True
-    # Rename out of agents/ -> still triggers needs-benchmark
+    # Rename out of agents/ -> still triggers needs:benchmark
     assert eval_needs_label([{"filename": "archive/old.md", "previous_filename": "agents/old.md", "status": "renamed", "changes": 0}]) is True
-    # Report.md alone without summary.json -> still needs-benchmark
+    # Report.md alone without summary.json -> still needs:benchmark
     assert eval_needs_label([
         {"filename": "agents/reviewer.md", "status": "modified"},
         {"filename": "benchmarks/reports/run1/report.md", "status": "added"},
     ]) is True
-    # Report.md and summary.json in different folders -> still needs-benchmark
+    # Report.md and summary.json in different folders -> still needs:benchmark
     assert eval_needs_label([
         {"filename": "agents/reviewer.md", "status": "modified"},
         {"filename": "benchmarks/reports/run1/report.md", "status": "added"},
@@ -437,13 +449,13 @@ def test_benchmark_label_workflow_security_and_matching():
         {"filename": "benchmarks/reports/new/report.md", "status": "renamed", "changes": 0},
         {"filename": "benchmarks/reports/new/summary.json", "status": "renamed", "changes": 0},
     ]) is True
-    # Matched pair in same run directory clears needs-benchmark
+    # Matched pair in same run directory clears needs:benchmark
     assert eval_needs_label([
         {"filename": "agents/reviewer.md", "status": "modified"},
         {"filename": "benchmarks/reports/run1/report.md", "status": "added"},
         {"filename": "benchmarks/reports/run1/summary.json", "status": "added"},
     ]) is False
-    # benchmark-exempt label clears needs-benchmark
-    assert eval_needs_label([{"filename": "global/AGENTS.md", "status": "modified"}], {"benchmark-exempt"}) is False
-    # Unrelated installer/doc edits do not trigger needs-benchmark
+    # benchmark:exempt label clears needs:benchmark
+    assert eval_needs_label([{"filename": "global/AGENTS.md", "status": "modified"}], {"benchmark:exempt"}) is False
+    # Unrelated installer/doc edits do not trigger needs:benchmark
     assert eval_needs_label([{"filename": "lib/toolkit/installer.py", "status": "modified"}, {"filename": "AGENTS.md", "status": "modified"}]) is False
