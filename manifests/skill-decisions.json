@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-13",
-  "benchmark_methodology": "Isolated 2x2 paired Harbor evaluations (gpt-6-luna#high vs gpt-6.2-sol#high x control vs single skill, subagents disabled, no-hint prompts, --strict) + non-nudged N=25/25 hard-negative activation evals.",
+  "updated_at": "2026-12-17",
+  "benchmark_methodology": "Isolated 2x2 paired Harbor evaluations (gpt-6-luna#high vs gpt-6.2-sol#high x control vs single skill, subagents disabled, no-hint prompts, --strict) + non-nudged N=35/35 hard-negative activation evals across all 7 kept skills.",
   "empirical_law": "Generic textbook/methodology skills do not beat control on either Luna or Sol (+18% to +116% cost; prose templates can break structured deliverables). Profitable skills encode non-public institutional rules, opinionated engineering contracts, or deterministic runtime guard scripts—lifting pass rate 0% -> 100% and enabling 12x-20x Luna-vs-Sol price arbitrage.",
   "skills": [
     {

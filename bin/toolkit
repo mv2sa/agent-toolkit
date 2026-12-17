@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from lib.toolkit import __version__  # noqa: E402
 from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
@@ -30,6 +31,7 @@ from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="toolkit", description="Manage mv2sa/agent-toolkit")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--home", type=Path, default=None, help="Override HOME directory (testing)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

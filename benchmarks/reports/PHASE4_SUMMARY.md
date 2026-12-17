@@ -1,9 +1,35 @@
-# Phase 4, Round 2, Round 3, Round 4 & Round 5 Empirical Benchmark Summary (`v1.2.1+`)
+# Phase 4 & Rounds 2–7 Empirical Benchmark Summary (`v1.3.0`)
 
-**Date:** 2026-12-16  
-**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate) + hardened Lean 4 (`v4.33.1` & `v4.36.0`) / Mathlib `CheckEnv.lean` (`importModules(trustLevel := 0)` + `Meta.isDefEq` + `Lean.collectAxioms`) kernel verifier + isolated Gaia PR-review / E2E held-out test harness  
-**Total Live First-Party Evaluations:** **1,055** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents, Round 3 real Lean 4 `v4.33.1` `@scientist` benchmarks, Round 4 real Lean 4 `v4.36.0` + `lean-beam-mcp` benchmarks, Round 5 Gaia 7-persona reviewer evaluation (`312` trials), and non-nudged activation checks across all 7 kept skills  
+**Date:** 2026-12-17  
+**Harness:** Harbor `0.28.0` + pinned OpenCode CLI `v2.5.1` (`HardenedOpenCodeBenchAgent`, unprivileged numeric UID `65000`, root-locked allowlisted aggregate collector, randomized interleaved paired execution, `--strict` integrity gate) + hardened Lean 4 (`v4.33.1` & `v4.36.0`) / Mathlib `CheckEnv.lean` (`importModules(trustLevel := 0)` + `Meta.isDefEq` + `Lean.collectAxioms`) kernel verifier + isolated Gaia PR-review / E2E held-out test harness + hardened interleaved reviewer policy/cap suites  
+**Total Live First-Party Evaluations:** **1,155** across multi-turn coding, bundled specialists, isolated 1-on-1 agent ablations, creative Blender 3D & Clean Vector SVG 3-way benchmarks, Round 2 upgraded V2 agents, Round 3 real Lean 4 `v4.33.1` `@scientist` benchmarks, Round 4 real Lean 4 `v4.36.0` + `lean-beam-mcp` benchmarks, Round 5 Gaia 7-persona reviewer evaluation (`312` trials), Round 6 dual-pass milestone review policy evaluation (`40` trials), Round 7 unbounded deep reviewer & parallel read-batching evaluation (`60` trials), and non-nudged activation checks across all 7 kept skills  
 **Infra Errors:** **0** | **Forbidden Artifact Leaks (`*.db*`, `*.jsonl`, `*.stderr*`, `*auth*`):** **0**
+
+---
+
+## 000. Round 7: Unbounded Deep Reviewer, Parallel Module Read-Batching & Read-Only Git Parity (60 Live Paired Trials, `v1.3.0`)
+
+Source: [`reviewer-unbounded-eval/report.md`](reviewer-unbounded-eval/report.md) | Harness: `benchmarks/scripts/run_reviewer_unbounded_eval.py`
+
+Randomized interleaved 3-arm comparison (`k=2`, `seed=20261217`, pinned control SHA `de6b5c14eb41`, allowlisted trial env, read-only coordinator permissions, content-hash workspace verification, path-stripped finding-local defect scoring, subagent-inclusive OpenCode SQLite accounting, fail-closed `all_attempts_cost_per_pass`):
+
+- **`treatment_unbounded_batched` (`steps:` omitted, read-only `git rev-parse *` / `git branch --show-current` allowlisted, direct-git no-pipes guidance, parallel per-module read-batching, external-limit `INCOMPLETE` wording):** **`21/24 (87.5%)`** pass, **`24/24 (100.0%)`** confirmed complete, **`$0.260`/pass** (`$5.457` total), `10.5` avg steps, `96.6s` avg time.
+- **`control_steps40` (pre-PR #12 `steps: 40`, no read-batching or read-only git parity):** `16/24 (66.7%)` pass, `19/24 (79.2%)` complete, `$0.426`/pass (`$6.817` total), `17.4` avg steps, `111.0s` avg time.
+- **`ablation_unbounded_only` (`steps: 40` removed + git allowlist only on milestone tasks `m1`, `m2`, `m5`):** `9/12 (75.0%)` pass, `9/12 (75.0%)` complete, `$0.395`/pass (`$3.554` total), cleanly isolating the 3-arm milestone ladder (`66.7% -> 75.0% -> 83.3%` pass rate; `$0.421 -> $0.395 -> $0.289`/pass).
+- **Key task wins:** `-39%` overall $/pass, `-40%` steps, and `-13%` time vs control; `m2` 56-file security lifted `1/4 -> 3/4` (`4/4` complete, `-78%` $/pass; Opus `0/2 -> 2/2`, `100%` recall, `$0.226`/pass); `m3` dual-review lifted `2/4 -> 3/4` (Pass 1 clean `1/4 -> 3/4`, `-51%` $/pass); `8/8 (100%)` clean/routine restraint (`m4a` + `m4b`) with `0%` false positives.
+
+---
+
+## 00A. Round 6: Dual-Pass Milestone Review Policy & Pass 2 Retry/Handoff (40 Live Paired Trials, `v1.3.0`)
+
+Source: [`pr10-dual-review-policy-eval/report.md`](pr10-dual-review-policy-eval/report.md)
+
+Interleaved paired evaluation (`k=2`, root `build` on `gpt-6-luna#high` and `gpt-6.2-sol#high`, `@reviewer` = `claude-sonnet-5.5#high`, `@security-reviewer` = `claude-opus-5.5#medium`) across 24 Task × Policy trials and 16 Pass 2 `INCOMPLETE` retry/handoff trials:
+
+- **Routine clean-diff restraint (`p3_routine_2file_clean`):** `4/4` pass on both `old_policy_v1` and `new_policy_v2` with `0.00` reviewer calls.
+- **Small trust-boundary PR (`p3_small_safety_committed`, `<=1` reviewer):** `new_policy_v2` lifted `gpt-6.2-sol` `1/2 -> 2/2` (`7/8 -> 8/8`, `100%` blockers caught) at `1.00` `@security-reviewer` call (Luna scored `0/2`, `4/8` vs `1/2`, `6/8` control).
+- **Large milestone PR (`p3_large_milestone_12files`, dual `@reviewer` + `@security-reviewer`):** `new_policy_v2` achieved `4/4` pass (`2.00` kids / `2.00` calls), lifting Luna `1/2 -> 2/2` (`13/20 -> 20/20` blockers) and matching Sol `2/2` (`16/20` vs `20/20`).
+- **Pass 2 `INCOMPLETE` retry & blocked-gate handoff (`16` trials):** `new_policy_v2` lifted Sol recovery on `p3_incomplete_retry_recovers` from `0/2 -> 2/2` (resuming session `kids == 1`, `calls == 2`, `part4` caught, `confirmed_complete: true`, `gate_cleared: false`), held Luna `1/2`, and passed `4/4` cap-respecting blocked-gate handoffs on `p3_incomplete_stays_blocked` (`within_cap: 4/4`, `gate_blocked: 4/4`).
 
 ---
 

@@ -684,3 +684,28 @@ def test_toolkit_model_cli_set_clear_validation_and_rollback(tmp_path: Path, mon
         set_agent_model(paths, "reviewer", "provider-c/model-3#high")
 
 
+def test_cli_version_flag_and_metadata_sync():
+    import re
+    import tomllib
+    from lib.toolkit import __version__
+
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.strip() == f"toolkit {__version__}"
+    assert proc.stderr == ""
+
+    pyproject = tomllib.loads((REPO_ROOT / "benchmarks" / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["version"] == __version__
+
+    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    match = re.search(r"^## \[(\d+\.\d+\.\d+)\]\s*-\s*\d{4}-\d{2}-\d{2}\s*$", changelog, re.MULTILINE)
+    assert match is not None, "CHANGELOG.md must contain a dated semantic release heading"
+    assert match.group(1) == __version__
+
+
+
