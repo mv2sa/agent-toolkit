@@ -2,7 +2,7 @@
 
 Most AI coding setups accumulate unmeasured prompts, overlapping skills, and extra agent layers that raise cost without improving outcomes. This toolkit treats agent configuration like production software: every specialist, skill, and model choice must beat the baseline in isolated benchmarks before shipping, and rejected ideas stay blocked in CI.
 
-Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 3 budget-capped core skills, 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,055 live evaluations).
+Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 3 budget-capped core skills, 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
 
 ## Quick Start
 
@@ -58,7 +58,7 @@ For a desktop and mobile web UI to configure default and specialist agent models
 
 ## Offline CI & Benchmarks
 
-See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) and [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) for the full 1,055-evaluation empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `35/35` non-nudged single-skill activation / `0/35` hard-negative FPR across all 7 kept skills, `0/2 -> 2/2` on both `gpt-6-luna#high` and `gpt-6.2-sol#high` with `12×–26×` Luna-vs-Sol cost arbitrage across all proven skills, and the 312-trial Gaia 7-persona reviewer evaluation proving flat institutional contract checklists beat persona prose and 7-subagent fan-out).
+See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) and [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) for the full 1,155-evaluation empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `35/35` non-nudged single-skill activation / `0/35` hard-negative FPR across all 7 kept skills, `0/2 -> 2/2` on both `gpt-6-luna#high` and `gpt-6.2-sol#high` with `12×–26×` Luna-vs-Sol cost arbitrage across all proven skills, the 312-trial Gaia 7-persona reviewer evaluation proving flat institutional contract checklists beat persona prose and 7-subagent fan-out, the 40-trial dual-pass milestone review policy evaluation, and the 60-trial unbounded deep reviewer and parallel read-batching evaluation achieving `21/24` pass / `24/24` complete at `-39%` cost per pass and `0%` FP).
 
 ```bash
 # Offline deterministic CI suite (no model calls)
