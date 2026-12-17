@@ -4,6 +4,8 @@
 {
   // Optional default model & per-agent model routing overrides.
   // Agents without an override inherit your active OpenCode session model automatically.
+  // Shipped @reviewer and @security-reviewer omit `steps` so deep milestone reviews are
+  // never cut off; add `"steps": <N>` under any agent below if you want a local cap.
   // Replace provider/model IDs below with whichever providers you have connected.
   // "model": "github-copilot/gpt-6.2-sol#high",
   // "agents": {
