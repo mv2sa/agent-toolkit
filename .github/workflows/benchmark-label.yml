@@ -1,0 +1,142 @@
+name: Benchmark Evidence Label
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: benchmark-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled' && github.event.action != 'edited') ||
+      github.event.label.name == 'benchmark-exempt' ||
+      (github.event.action == 'edited' && github.event.changes.base != null)
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Sync needs-benchmark label
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const NEEDS_LABEL = 'needs-benchmark';
+            const EXEMPT_LABEL = 'benchmark-exempt';
+            const WATCHED_RE = /^(?:agents\/|skills\/|global\/AGENTS\.md$)/;
+            const REPORT_RE = /^benchmarks\/reports\/([^/]+(?:\/[^/]+)*)\/(report\.md|summary\.json)$/;
+
+            const pr = context.payload.pull_request;
+            if (!pr || !pr.number) {
+              core.setFailed('Missing pull_request payload.');
+              return;
+            }
+            const { owner, repo } = context.repo;
+            const pull_number = pr.number;
+
+            const { data: livePr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number,
+            });
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+            if (
+              files.length >= 3000 ||
+              (typeof livePr.changed_files === 'number' && livePr.changed_files > files.length)
+            ) {
+              core.setFailed(
+                `PR #${pull_number} changed-file list is incomplete (${files.length} fetched of ` +
+                  `${livePr.changed_files ?? 'unknown'} changed); refusing to mutate '${NEEDS_LABEL}' label.`
+              );
+              return;
+            }
+
+            const touchesWatched = files.some(
+              (f) =>
+                WATCHED_RE.test(f.filename) ||
+                (typeof f.previous_filename === 'string' && WATCHED_RE.test(f.previous_filename))
+            );
+
+            const reportsByDir = new Map();
+            for (const f of files) {
+              if (f.status === 'removed') continue;
+              if (f.status === 'renamed' && (!f.changes || f.changes <= 0)) continue;
+              const match = REPORT_RE.exec(f.filename);
+              if (!match) continue;
+              const [, runDir, artifact] = match;
+              if (!reportsByDir.has(runDir)) {
+                reportsByDir.set(runDir, new Set());
+              }
+              reportsByDir.get(runDir).add(artifact);
+            }
+
+            const hasBenchmarkEvidence = [...reportsByDir.values()].some(
+              (artifacts) => artifacts.has('report.md') && artifacts.has('summary.json')
+            );
+
+            const currentLabels = await github.paginate(github.rest.issues.listLabelsOnIssue, {
+              owner,
+              repo,
+              issue_number: pull_number,
+              per_page: 100,
+            });
+            const labelNames = new Set(currentLabels.map((l) => l.name));
+            const isExempt = labelNames.has(EXEMPT_LABEL);
+            const hasNeedsLabel = labelNames.has(NEEDS_LABEL);
+            const needsBenchmark = touchesWatched && !hasBenchmarkEvidence && !isExempt;
+
+            core.info(
+              `PR #${pull_number}: files=${files.length}, touchesWatched=${touchesWatched}, ` +
+                `hasBenchmarkEvidence=${hasBenchmarkEvidence}, isExempt=${isExempt}, needsBenchmark=${needsBenchmark}`
+            );
+
+            if (needsBenchmark && !hasNeedsLabel) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name: NEEDS_LABEL });
+              } catch (err) {
+                if (err.status === 404) {
+                  try {
+                    await github.rest.issues.createLabel({
+                      owner,
+                      repo,
+                      name: NEEDS_LABEL,
+                      color: 'fbca04',
+                      description:
+                        'Changes agents/, skills/, or global/AGENTS.md without matched benchmark report.md + summary.json',
+                    });
+                  } catch (createErr) {
+                    if (createErr.status !== 422) throw createErr;
+                  }
+                } else {
+                  throw err;
+                }
+              }
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number: pull_number,
+                labels: [NEEDS_LABEL],
+              });
+              core.info(`Added '${NEEDS_LABEL}' label to PR #${pull_number}.`);
+            } else if (!needsBenchmark && hasNeedsLabel) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                  name: NEEDS_LABEL,
+                });
+                core.info(`Removed '${NEEDS_LABEL}' label from PR #${pull_number}.`);
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+            }

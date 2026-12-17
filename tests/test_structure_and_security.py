@@ -340,3 +340,95 @@ def test_public_runtime_docs_and_governance_have_no_legacy_migration_baggage():
         text = fp.read_text(encoding="utf-8")
         m = forbidden_re.search(text)
         assert m is None, f"Forbidden legacy/personal migration reference {m.group(0)!r} in {fp.relative_to(REPO_ROOT)}"
+
+
+def test_benchmark_label_workflow_security_and_matching():
+    wf_path = REPO_ROOT / ".github" / "workflows" / "benchmark-label.yml"
+    assert wf_path.is_file(), "Missing .github/workflows/benchmark-label.yml"
+    wf = wf_path.read_text(encoding="utf-8")
+
+    # Security invariants for pull_request_target workflows
+    assert "pull_request_target:" in wf
+    assert "actions/checkout" not in wf, "pull_request_target workflow must never check out untrusted PR code"
+    assert "contents: write" not in wf, "benchmark-label workflow must not request contents: write"
+    assert "issues: write" in wf and "pull-requests: write" in wf
+    assert "github.paginate(github.rest.pulls.listFiles" in wf, "must paginate PR files beyond page 1"
+    assert "github.paginate(github.rest.issues.listLabelsOnIssue" in wf, "must fetch live PR labels"
+    assert "github.event.label.name == 'benchmark-exempt'" in wf, "must guard labeled/unlabeled to avoid loops"
+    assert "edited" in wf and "github.event.changes.base != null" in wf, "must reconcile labels when PR base changes"
+    assert "livePr.changed_files > files.length" in wf and "refusing to mutate" in wf, (
+        "must fail closed without mutating labels when PR file list is truncated"
+    )
+
+    script_section = wf.split("script: |", 1)[1]
+    assert "${{" not in script_section, "must not interpolate GitHub expressions inside script body"
+
+    watched_m = re.search(r"const WATCHED_RE = /(.+)/;", script_section)
+    report_m = re.search(r"const REPORT_RE = /(.+)/;", script_section)
+    assert watched_m and report_m, "Missing WATCHED_RE or REPORT_RE in benchmark-label workflow"
+
+    watched_re = re.compile(watched_m.group(1).replace(r"\/", "/"))
+    report_re = re.compile(report_m.group(1).replace(r"\/", "/"))
+
+    # Watched paths
+    for p in ("agents/reviewer.md", "skills/core/skill-creator/SKILL.md", "global/AGENTS.md"):
+        assert watched_re.search(p), f"Expected watched match for {p}"
+    for p in ("AGENTS.md", "README.md", "lib/toolkit/installer.py", "benchmarks/reports/x/report.md"):
+        assert not watched_re.search(p), f"Unexpected watched match for {p}"
+
+    # Report evidence matching (requires both report.md and summary.json in same named run directory)
+    def eval_needs_label(files: list[dict], labels: set[str] | None = None) -> bool:
+        labels = labels or set()
+        touches = any(
+            watched_re.search(f["filename"]) or (f.get("previous_filename") and watched_re.search(f["previous_filename"]))
+            for f in files
+        )
+        by_dir: dict[str, set[str]] = {}
+        for f in files:
+            if f.get("status") == "removed":
+                continue
+            if f.get("status") == "renamed" and (f.get("changes") or 0) <= 0:
+                continue
+            m = report_re.search(f["filename"])
+            if m:
+                by_dir.setdefault(m.group(1), set()).add(m.group(2))
+        has_evidence = any({"report.md", "summary.json"}.issubset(arts) for arts in by_dir.values())
+        return touches and not has_evidence and "benchmark-exempt" not in labels
+
+    # Agent edit without benchmark report -> needs-benchmark
+    assert eval_needs_label([{"filename": "agents/reviewer.md", "status": "modified"}]) is True
+    # Rename out of agents/ -> still triggers needs-benchmark
+    assert eval_needs_label([{"filename": "archive/old.md", "previous_filename": "agents/old.md", "status": "renamed", "changes": 0}]) is True
+    # Report.md alone without summary.json -> still needs-benchmark
+    assert eval_needs_label([
+        {"filename": "agents/reviewer.md", "status": "modified"},
+        {"filename": "benchmarks/reports/run1/report.md", "status": "added"},
+    ]) is True
+    # Report.md and summary.json in different folders -> still needs-benchmark
+    assert eval_needs_label([
+        {"filename": "agents/reviewer.md", "status": "modified"},
+        {"filename": "benchmarks/reports/run1/report.md", "status": "added"},
+        {"filename": "benchmarks/reports/run2/summary.json", "status": "added"},
+    ]) is True
+    # Removing an old report does not count as evidence
+    assert eval_needs_label([
+        {"filename": "agents/reviewer.md", "status": "modified"},
+        {"filename": "benchmarks/reports/old/report.md", "status": "removed"},
+        {"filename": "benchmarks/reports/old/summary.json", "status": "removed"},
+    ]) is True
+    # Pure zero-change rename of an old report does not count as evidence
+    assert eval_needs_label([
+        {"filename": "agents/reviewer.md", "status": "modified"},
+        {"filename": "benchmarks/reports/new/report.md", "status": "renamed", "changes": 0},
+        {"filename": "benchmarks/reports/new/summary.json", "status": "renamed", "changes": 0},
+    ]) is True
+    # Matched pair in same run directory clears needs-benchmark
+    assert eval_needs_label([
+        {"filename": "agents/reviewer.md", "status": "modified"},
+        {"filename": "benchmarks/reports/run1/report.md", "status": "added"},
+        {"filename": "benchmarks/reports/run1/summary.json", "status": "added"},
+    ]) is False
+    # benchmark-exempt label clears needs-benchmark
+    assert eval_needs_label([{"filename": "global/AGENTS.md", "status": "modified"}], {"benchmark-exempt"}) is False
+    # Unrelated installer/doc edits do not trigger needs-benchmark
+    assert eval_needs_label([{"filename": "lib/toolkit/installer.py", "status": "modified"}, {"filename": "AGENTS.md", "status": "modified"}]) is False
