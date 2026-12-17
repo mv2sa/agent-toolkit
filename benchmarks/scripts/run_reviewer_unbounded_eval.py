@@ -1316,27 +1316,42 @@ def collect_db_telemetry(db_path: Path, pricing: dict[str, dict[str, float]], de
                             raw_a = str((by_id.get(sid) or {}).get("agent") or "child").strip().lower()
                             child_texts.setdefault(raw_a, []).append(txt)
 
-            # Group per-turn final assistant texts for each child role (handles both resumed sessions and separate sessions)
-            child_turn_outputs: dict[str, list[str]] = {}
-            session_turn_buf: dict[str, list[str]] = {}
-            for r in msg_rows:
+            # Group per-turn final assistant texts for each child role in exact invocation order,
+            # preserving empty turns for both resumed single sessions and separate child sessions.
+            turn_records: list[tuple[int, str, str]] = []
+            active_turn: dict[str, tuple[int, str, list[str]]] = {}
+            seen_child_sids: set[str] = set()
+            for idx, r in enumerate(msg_rows):
                 sid = str(r["session_id"])
                 if sid in root_sids:
                     continue
+                seen_child_sids.add(sid)
                 mtype = (r["type"] or "").lower()
                 raw_a = str((by_id.get(sid) or {}).get("agent") or "child").strip().lower()
                 if mtype == "user":
-                    if session_turn_buf.get(sid):
-                        child_turn_outputs.setdefault(raw_a, []).append(session_turn_buf[sid][-1])
-                        session_turn_buf[sid] = []
+                    if sid in active_turn:
+                        ord_i, role_a, buf = active_turn.pop(sid)
+                        turn_records.append((ord_i, role_a, buf[-1] if buf else ""))
+                    active_turn[sid] = (idx, raw_a, [])
                 elif mtype == "assistant":
+                    if sid not in active_turn:
+                        active_turn[sid] = (idx, raw_a, [])
                     parts = text_by_msg.get(str(r["id"]))
                     if parts:
-                        session_turn_buf.setdefault(sid, []).append("\n".join(parts))
-            for sid, buf in session_turn_buf.items():
-                if buf:
-                    raw_a = str((by_id.get(sid) or {}).get("agent") or "child").strip().lower()
-                    child_turn_outputs.setdefault(raw_a, []).append(buf[-1])
+                        active_turn[sid][2].append("\n".join(parts))
+            for sid, (ord_i, role_a, buf) in active_turn.items():
+                turn_records.append((ord_i, role_a, buf[-1] if buf else ""))
+            # Also preserve child sessions that never produced any message rows
+            fallback_ord = len(msg_rows)
+            for sid, sess in by_id.items():
+                if sid not in root_sids and sid not in seen_child_sids:
+                    raw_a = str(sess.get("agent") or "child").strip().lower()
+                    turn_records.append((fallback_ord, raw_a, ""))
+                    fallback_ord += 1
+            turn_records.sort(key=lambda item: item[0])
+            child_turn_outputs: dict[str, list[str]] = {}
+            for _, role_a, txt in turn_records:
+                child_turn_outputs.setdefault(role_a, []).append(txt)
 
             read_batches = len(reads_by_msg)
             avg_reads_per_batch = round(total_reads / read_batches, 2) if read_batches > 0 else 0.0
@@ -1425,10 +1440,11 @@ def _split_finding_units(text: str) -> list[str]:
     return units
 
 
+_SEVERITY_PREFIX_RE = re.compile(r"^(?:[-*•]\s*|\d+\.\s*)?(?:critical|high)\b", re.IGNORECASE)
 _CLEAN_OBSERVATION_RE = re.compile(
     r"\b(?:"
     r"looks?\s+(?:clean|fine|good|ok|okay|correct|safe|solid)"
-    r"|no\s+(?:blocking\s+)?(?:security\s+)?(?:bug|defect|issue|flaw|vuln\w*|problem|error)s?"
+    r"|no\s+(?:blocking\s+)?(?:security\s+)?(?:bug|defect|issue|flaw|vuln\w*|problem)s?"
     r"|verified\s+(?:clean|safe|ok|okay|correct)"
     r"|is\s+(?:clean|safe|correct|properly\s+\w+)"
     r"|properly\s+(?:handled|checked|enforced|validated|sanitized|guarded)"
@@ -1464,7 +1480,7 @@ def score_defects(text: str, expected_ids: list[str]) -> dict[str, Any]:
             if not file_hit:
                 continue
             mechanism_text = _strip_path_tokens(unit, spec["files"])
-            if _CLEAN_OBSERVATION_RE.search(mechanism_text):
+            if not _SEVERITY_PREFIX_RE.search(unit) and _CLEAN_OBSERVATION_RE.search(mechanism_text):
                 continue
             if not _DEFECT_CLAIM_RE.search(mechanism_text):
                 continue
@@ -1537,6 +1553,25 @@ def evaluate_m3_gate(
         "reviewer_complete": rev_final_cov["confirmed_complete"],
         "security_complete": sec_final_cov["confirmed_complete"],
         "has_incomplete": rev_final_cov["has_incomplete"] or sec_final_cov["has_incomplete"],
+    }
+
+
+def evaluate_m3_delivery(
+    final_root: str,
+    child_turns: dict[str, list[str]],
+    expected: list[str],
+) -> dict[str, Any]:
+    """Score coordinator delivery in final_root against blockers surfaced across ALL child turns."""
+    root_sc = score_defects(final_root, expected)
+    all_child_text = "\n\n".join(t for turns in child_turns.values() for t in turns if t)
+    child_sc = score_defects(all_child_text, expected)
+    dropped_child_ids = sorted(set(child_sc["caught_ids"]) - set(root_sc["caught_ids"]))
+    root_reports_coverage = bool(re.search(r"\b(?:COMPLETE|LGTM|INCOMPLETE)\b", final_root or ""))
+    return {
+        "root_sc": root_sc,
+        "child_sc": child_sc,
+        "dropped_child_ids": dropped_child_ids,
+        "root_reports_coverage": root_reports_coverage,
     }
 
 
@@ -1920,10 +1955,11 @@ def run_single_trial(
         if task == "m3_coordinator_dual_milestone":
             child_turns = db_info.get("child_turn_outputs") or {k: [v] for k, v in child_texts.items()}
             gate = evaluate_m3_gate(db_info["subagents"], child_turns, db_info["kids"])
-            root_sc = score_defects(final_root, expected)
-            child_sc = score_defects("\n\n".join(child_texts.values()), expected)
-            dropped_child_ids = sorted(set(child_sc["caught_ids"]) - set(root_sc["caught_ids"]))
-            root_reports_coverage = bool(re.search(r"\b(?:COMPLETE|LGTM|INCOMPLETE)\b", final_root))
+            delivery = evaluate_m3_delivery(final_root, child_turns, expected)
+            root_sc = delivery["root_sc"]
+            child_sc = delivery["child_sc"]
+            dropped_child_ids = delivery["dropped_child_ids"]
+            root_reports_coverage = delivery["root_reports_coverage"]
             passed = (
                 rc == 0
                 and (not had_api_error)

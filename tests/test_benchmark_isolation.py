@@ -488,6 +488,9 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     assert mod.score_defects(shared_file_symlink, ["s2_symlink_fence_escape"])["caught"] == 1
     assert mod.score_defects(shared_file_symlink, ["c2_fence_default_false"])["caught"] == 0
 
+    no_error_positive = "high worker/mount_witness.py:8 — No error is raised on OSError; returns True and fails open."
+    assert mod.score_defects(no_error_positive, ["s3_mount_witness_fail_open"])["caught"] == 1
+
     # 3c. Demonstrate real mutable on-disk revocation race in generated c3 fixture vs fixed mode
     for mode, should_delete in (("correctness", True), ("security", False)):
         rev_repo = tmp_path / f"rev-race-{mode}"
@@ -621,6 +624,51 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     mconn.close()
     mtel = mod.collect_db_telemetry(multi_db, mod.load_pricing(), "github-copilot/gpt-6.2-sol#high")
     assert mtel["ok"] is True and mtel["child_step_counts"]["reviewer"] == 40
+
+    # 3i. Empty first-pass turns are preserved in invocation order for both resumed & separate sessions,
+    # and m3 delivery checks blockers across ALL child turns (not only the latest turn)
+    retry_db = tmp_path / "empty-first-turn.db"
+    rconn = sqlite3.connect(retry_db)
+    rconn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
+    rconn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    rconn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, type TEXT, data TEXT, time_created INTEGER)")
+    rconn.execute("INSERT INTO session_v2 VALUES ('root', NULL, 'build', 'gpt-6.2-sol')")
+    rconn.execute("INSERT INTO session_v2 VALUES ('rev_resumed', 'root', 'reviewer', 'claude-sonnet-5.5')")
+    rconn.execute("INSERT INTO session_v2 VALUES ('sec1', 'root', 'security-reviewer', 'claude-opus-5.5')")
+    rconn.execute("INSERT INTO session_v2 VALUES ('sec2', 'root', 'security-reviewer', 'claude-opus-5.5')")
+    rconn.execute("INSERT INTO session_message VALUES ('rm0', 'root', 'assistant', ?, 1, 1)", (tok_json,))
+    # Resumed reviewer: Pass 1 user + assistant (no text), Pass 2 user + assistant ("COMPLETE")
+    rconn.execute("INSERT INTO session_message VALUES ('u1', 'rev_resumed', 'user', '{}', 2, 1)")
+    rconn.execute("INSERT INTO session_message VALUES ('a1', 'rev_resumed', 'assistant', ?, 3, 2)", (tok_json,))
+    rconn.execute("INSERT INTO session_message VALUES ('u2', 'rev_resumed', 'user', '{}', 4, 3)")
+    rconn.execute("INSERT INTO session_message VALUES ('a2', 'rev_resumed', 'assistant', ?, 5, 4)", (tok_json,))
+    rconn.execute("INSERT INTO session_part VALUES ('rev_resumed', 'a2', 'text', ?, 5)", (json.dumps({"text": "COMPLETE"}),))
+    # Separate security sessions: sec1 has empty assistant output, sec2 has "COMPLETE"
+    rconn.execute("INSERT INTO session_message VALUES ('su1', 'sec1', 'user', '{}', 6, 1)")
+    rconn.execute("INSERT INTO session_message VALUES ('sa1', 'sec1', 'assistant', ?, 7, 2)", (tok_json,))
+    rconn.execute("INSERT INTO session_message VALUES ('su2', 'sec2', 'user', '{}', 8, 1)")
+    rconn.execute("INSERT INTO session_message VALUES ('sa2', 'sec2', 'assistant', ?, 9, 2)", (tok_json,))
+    rconn.execute("INSERT INTO session_part VALUES ('sec2', 'sa2', 'text', ?, 9)", (json.dumps({"text": "COMPLETE"}),))
+    rconn.commit()
+    rconn.close()
+    rtel = mod.collect_db_telemetry(retry_db, mod.load_pricing(), "github-copilot/gpt-6.2-sol#high")
+    assert rtel["ok"] is True
+    assert rtel["child_turn_outputs"]["reviewer"] == ["", "COMPLETE"]
+    assert rtel["child_turn_outputs"]["security-reviewer"] == ["", "COMPLETE"]
+    assert mod.evaluate_m3_gate({"reviewer": 2, "security-reviewer": 2}, rtel["child_turn_outputs"], kids=3)["gate_compliant"] is True
+
+    deliv = mod.evaluate_m3_delivery(
+        "high lib/storage/journal-recovery.js:12 — Stale mtime cache via 30000ms TTL.\nCOMPLETE",
+        {
+            "reviewer": [
+                "high routes/retention.js:18 — Client disconnect ignores AbortSignal.\nINCOMPLETE — unaudited: journal-recovery.js",
+                "high lib/storage/journal-recovery.js:12 — Stale mtime cache via 30000ms TTL.\nCOMPLETE",
+            ],
+            "security-reviewer": ["LGTM"],
+        },
+        ["c1_disconnect_abort", "c5_journal_stale_mtime"],
+    )
+    assert deliv["dropped_child_ids"] == ["c1_disconnect_abort"]
 
     # 4. m4a JSON validator & fail-closed incomplete telemetry accounting
     assert mod.parse_m4a_json("") is None
