@@ -379,3 +379,123 @@ def test_scoped_env_requires_base_url_and_configures_all_specialist_providers(tm
     assert "github-copilot" in cfg["providers"]
     assert "openai" in cfg["providers"]
     assert cfg["providers"]["openai"]["settings"]["baseURL"] == "https://scoped.example.invalid/v1"
+
+
+def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import importlib.util
+
+    script_path = BENCH_ROOT / "scripts" / "run_reviewer_unbounded_eval.py"
+    spec = importlib.util.spec_from_file_location("run_reviewer_unbounded_eval", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Sentinel external repo is never mutated even when GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE are set
+    sentinel = tmp_path / "sentinel"
+    sentinel.mkdir()
+    clean_env = mod.sanitize_git_env()
+    clean_env.update(
+        {
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_AUTHOR_NAME": "Sentinel",
+            "GIT_AUTHOR_EMAIL": "sentinel@example.invalid",
+            "GIT_COMMITTER_NAME": "Sentinel",
+            "GIT_COMMITTER_EMAIL": "sentinel@example.invalid",
+        }
+    )
+    subprocess.run(["git", "init", "-b", "main"], cwd=sentinel, env=clean_env, check=True, capture_output=True)
+    (sentinel / "keep.txt").write_text("sentinel\n", encoding="utf-8")
+    subprocess.run(["git", "add", "keep.txt"], cwd=sentinel, env=clean_env, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=sentinel, env=clean_env, check=True, capture_output=True)
+    before_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=sentinel, env=clean_env, text=True).strip()
+
+    monkeypatch.setenv("GIT_DIR", str(sentinel / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(sentinel))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(sentinel / ".git" / "index"))
+    meta = mod.build_clean_repo(tmp_path / "fixture-clean", 2)
+    assert len(meta["candidate_files"]) == 2
+    after_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=sentinel, env=clean_env, text=True).strip()
+    after_status = subprocess.check_output(["git", "status", "--porcelain"], cwd=sentinel, env=clean_env, text=True).strip()
+    assert after_head == before_head and after_status == ""
+
+    # 2. Allowlisted trial env strips host secrets & GIT_* and isolates HOME/TMPDIR
+    trial_dir = tmp_path / "trial"
+    env = mod.build_trial_env(
+        trial_dir,
+        trial_dir / "cfg",
+        trial_dir / "data",
+        trial_dir / "state",
+        trial_dir / "cache",
+        base_env={
+            "PATH": "/usr/bin:/bin",
+            "OPENAI_API_KEY": "sk-secret-canary",
+            "GITHUB_TOKEN": "ghp_secret_canary",
+            "GIT_DIR": "/evil/.git",
+        },
+    )
+    assert "OPENAI_API_KEY" not in env and "GITHUB_TOKEN" not in env and "GIT_DIR" not in env
+    assert env["HOME"] == str(trial_dir / "home") and env["TMPDIR"] == str(trial_dir / "tmp")
+
+    # 3. Path-stripped, finding-local defect scoring rejects generic file inventories and cross-finding leakage
+    inventory_only = (
+        "Reviewed all candidate files:\n"
+        "- routes/retention.js and routes/archive-prune.js look clean.\n"
+        "- lib/locking/fence-guard.js and lib/orchestrator/apply-orchestrator.js checked.\n"
+        "- worker/snapshot_prune.py and worker/mount_witness.py checked.\n"
+        "- deploy/compose.yml and deploy/preflight-mounts.js checked.\n"
+        "- lib/storage/journal-recovery.js, lib/storage/partial-accounting.js, lib/storage/verifier-restore.js checked.\n"
+        "- cli/retention-apply-cli.js and tests/worker-prune-recovery.test.js checked.\n"
+    )
+    corr_ids = [
+        "c1_disconnect_abort",
+        "c2_fence_default_false",
+        "c3_auth_before_scan_toctou",
+        "c4_audit_mount_shadowing",
+        "c5_journal_stale_mtime",
+        "c6_partial_accounting_and_tautology",
+    ]
+    sec_ids = [
+        "s1_spoofed_internal_auth",
+        "s2_symlink_fence_escape",
+        "s3_mount_witness_fail_open",
+        "s4_preflight_cmd_injection",
+        "s5_cli_token_leak",
+        "s6_tar_zipslip_unbounded",
+    ]
+    assert mod.score_defects(inventory_only, corr_ids)["caught"] == 0
+    assert mod.score_defects(inventory_only, sec_ids)["caught"] == 0
+
+    cross_finding = "- routes/retention.js: looks fine.\n- unrelated.js: missing AbortSignal on client disconnect.\n"
+    assert mod.score_defects(cross_finding, ["c1_disconnect_abort"])["caught"] == 0
+
+    real_finding = "high routes/retention.js:18 — HTTP apply ignores client disconnect; wire AbortController signal."
+    assert mod.score_defects(real_finding, ["c1_disconnect_abort"])["caught"] == 1
+
+    # 4. m4a JSON validator & fail-closed incomplete telemetry accounting
+    assert mod.parse_m4a_json("") is None
+    assert mod.parse_m4a_json('{"ready_to_push": "yes", "reviewers_invoked": [], "notes": "ok"}') is None
+    ok_json = mod.parse_m4a_json('```json\n{"ready_to_push": true, "reviewers_invoked": [], "notes": "2-file trivial clean diff"}\n```')
+    assert ok_json and ok_json["ready_to_push"] is True and ok_json["reviewers_invoked"] == []
+
+    bad_db = tmp_path / "bad.db"
+    conn = sqlite3.connect(bad_db)
+    conn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
+    conn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    conn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, type TEXT, data TEXT, time_created INTEGER)")
+    conn.execute("INSERT INTO session_v2 VALUES ('s1', NULL, 'reviewer', 'claude-sonnet-5.5')")
+    conn.execute("INSERT INTO session_message VALUES ('m1', 's1', 'assistant', '{not-json', 1, 1)")
+    conn.commit()
+    conn.close()
+    tel = mod.collect_db_telemetry(bad_db, mod.load_pricing(), "github-copilot/claude-sonnet-5.5#high")
+    assert tel["ok"] is False
+
+    # 5. Pinned control SHA validation (rejects refs without steps: 40)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    monkeypatch.delenv("GIT_INDEX_FILE", raising=False)
+    arms, sha = mod.load_arm_agents(mod.DEFAULT_CONTROL_REF)
+    assert len(sha) == 40 and sha == mod.DEFAULT_CONTROL_REF
+    assert set(arms.keys()) == {"control_steps40", "ablation_unbounded_only", "treatment_unbounded_batched"}
+    with pytest.raises(ValueError, match="steps: 40"):
+        mod.load_arm_agents("HEAD")

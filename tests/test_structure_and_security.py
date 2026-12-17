@@ -66,6 +66,15 @@ def test_all_agents_frontmatter_and_permissions():
             assert "step budget runs low" not in body.lower(), (
                 f"{name} should not imply a fixed step budget cap when steps is omitted"
             )
+            assert 'resource: "git rev-parse *"' in text and 'resource: "git branch --show-current"' in text, (
+                f"{name} must allow read-only git rev-parse and git branch --show-current so compound git inspection never trips shell deny"
+            )
+            assert 'resource: "git branch*"' not in text and 'resource: "git branch *"' not in text, (
+                f"{name} must not wildcard git branch (which would allow branch creation/deletion)"
+            )
+            assert "without pipes" in body.lower(), (
+                f"{name} should instruct direct read-only git calls without pipes so non-git shell utilities do not trip shell deny"
+            )
         else:
             raw_steps = fm.get("steps", "")
             assert re.fullmatch(r"[1-9]\d*", raw_steps), (
