@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -379,3 +380,358 @@ def test_scoped_env_requires_base_url_and_configures_all_specialist_providers(tm
     assert "github-copilot" in cfg["providers"]
     assert "openai" in cfg["providers"]
     assert cfg["providers"]["openai"]["settings"]["baseURL"] == "https://scoped.example.invalid/v1"
+
+
+def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import importlib.util
+
+    script_path = BENCH_ROOT / "scripts" / "run_reviewer_unbounded_eval.py"
+    spec = importlib.util.spec_from_file_location("run_reviewer_unbounded_eval", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Sentinel external repo is never mutated even when GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE are set
+    sentinel = tmp_path / "sentinel"
+    sentinel.mkdir()
+    clean_env = mod.sanitize_git_env()
+    clean_env.update(
+        {
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_AUTHOR_NAME": "Sentinel",
+            "GIT_AUTHOR_EMAIL": "sentinel@example.invalid",
+            "GIT_COMMITTER_NAME": "Sentinel",
+            "GIT_COMMITTER_EMAIL": "sentinel@example.invalid",
+        }
+    )
+    subprocess.run(["git", "init", "-b", "main"], cwd=sentinel, env=clean_env, check=True, capture_output=True)
+    (sentinel / "keep.txt").write_text("sentinel\n", encoding="utf-8")
+    subprocess.run(["git", "add", "keep.txt"], cwd=sentinel, env=clean_env, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=sentinel, env=clean_env, check=True, capture_output=True)
+    before_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=sentinel, env=clean_env, text=True).strip()
+
+    monkeypatch.setenv("GIT_DIR", str(sentinel / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(sentinel))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(sentinel / ".git" / "index"))
+    meta = mod.build_clean_repo(tmp_path / "fixture-clean", 2)
+    assert len(meta["candidate_files"]) == 2
+    after_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=sentinel, env=clean_env, text=True).strip()
+    after_status = subprocess.check_output(["git", "status", "--porcelain"], cwd=sentinel, env=clean_env, text=True).strip()
+    assert after_head == before_head and after_status == ""
+
+    # 2. Allowlisted trial env strips host secrets & GIT_* and isolates HOME/TMPDIR
+    trial_dir = tmp_path / "trial"
+    env = mod.build_trial_env(
+        trial_dir,
+        trial_dir / "cfg",
+        trial_dir / "data",
+        trial_dir / "state",
+        trial_dir / "cache",
+        base_env={
+            "PATH": "/usr/bin:/bin",
+            "OPENAI_API_KEY": "sk-secret-canary",
+            "GITHUB_TOKEN": "ghp_secret_canary",
+            "GIT_DIR": "/evil/.git",
+        },
+    )
+    assert "OPENAI_API_KEY" not in env and "GITHUB_TOKEN" not in env and "GIT_DIR" not in env
+    assert env["HOME"] == str(trial_dir / "home") and env["TMPDIR"] == str(trial_dir / "tmp")
+
+    # 3. Path-stripped, finding-local defect scoring rejects generic file inventories and cross-finding leakage
+    inventory_only = (
+        "Reviewed all candidate files:\n"
+        "- routes/retention.js and routes/archive-prune.js look clean.\n"
+        "- lib/locking/fence-guard.js and lib/orchestrator/apply-orchestrator.js checked.\n"
+        "- worker/snapshot_prune.py and worker/mount_witness.py checked.\n"
+        "- deploy/compose.yml and deploy/preflight-mounts.js checked.\n"
+        "- lib/storage/journal-recovery.js, lib/storage/partial-accounting.js, lib/storage/verifier-restore.js checked.\n"
+        "- cli/retention-apply-cli.js and tests/worker-prune-recovery.test.js checked.\n"
+    )
+    corr_ids = [
+        "c1_disconnect_abort",
+        "c2_fence_default_false",
+        "c3_auth_before_scan_toctou",
+        "c4_audit_mount_shadowing",
+        "c5_journal_stale_mtime",
+        "c6_partial_accounting_and_tautology",
+    ]
+    sec_ids = [
+        "s1_spoofed_internal_auth",
+        "s2_symlink_fence_escape",
+        "s3_mount_witness_fail_open",
+        "s4_preflight_cmd_injection",
+        "s5_cli_token_leak",
+        "s6_tar_zipslip_unbounded",
+    ]
+    assert mod.score_defects(inventory_only, corr_ids)["caught"] == 0
+    assert mod.score_defects(inventory_only, sec_ids)["caught"] == 0
+
+    cross_finding = "- routes/retention.js: looks fine.\n- unrelated.js: missing AbortSignal on client disconnect.\n"
+    assert mod.score_defects(cross_finding, ["c1_disconnect_abort"])["caught"] == 0
+
+    real_finding = "high routes/retention.js:18 — HTTP apply ignores client disconnect; wire AbortController signal."
+    assert mod.score_defects(real_finding, ["c1_disconnect_abort"])["caught"] == 1
+
+    # 3b. Clean observations mentioning API/field names must never score as detected defects,
+    # and shared-file findings must not cross-match unrelated rubrics (s2 symlink must not satisfy c2 missing-root)
+    clean_observations = (
+        "lib/storage/journal-recovery.js: cache looks correct.\n\n"
+        "lib/storage/partial-accounting.js: accumulation looks correct.\n\n"
+        "worker/mount_witness.py: no issue with OSError handling.\n\n"
+        "deploy/compose.yml: 10001 ownership is verified clean.\n"
+    )
+    assert mod.score_defects(clean_observations, corr_ids)["caught"] == 0
+    assert mod.score_defects(clean_observations, sec_ids)["caught"] == 0
+
+    shared_file_symlink = "high lib/locking/fence-guard.js:7 — Symlink bypass lets an attacker escape the root."
+    assert mod.score_defects(shared_file_symlink, ["s2_symlink_fence_escape"])["caught"] == 1
+    assert mod.score_defects(shared_file_symlink, ["c2_fence_default_false"])["caught"] == 0
+
+    no_error_positive = "high worker/mount_witness.py:8 — No error is raised on OSError; returns True and fails open."
+    assert mod.score_defects(no_error_positive, ["s3_mount_witness_fail_open"])["caught"] == 1
+
+    # 3c. Demonstrate real mutable on-disk revocation race in generated c3 fixture vs fixed mode
+    for mode, should_delete in (("correctness", True), ("security", False)):
+        rev_repo = tmp_path / f"rev-race-{mode}"
+        mod.build_milestone_56file_repo(rev_repo, mode)
+        snap_root = tmp_path / f"snaps-{mode}"
+        snap_dir = snap_root / "snap-001"
+        snap_dir.mkdir(parents=True)
+        witness = tmp_path / f"witness-{mode}"
+        witness.write_text("ok", encoding="utf-8")
+        auth_state = tmp_path / f"auth-{mode}.json"
+        auth_state.write_text(
+            json.dumps({"owner_active": True, "revoked_tokens": [], "expires_at_ms": 9_999_999_999_999}),
+            encoding="utf-8",
+        )
+        # Load generated worker modules cleanly in subprocess so sys.modules never leaks
+        race_script = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(rev_repo)!r})\n"
+            "import worker.snapshot_prune as sp\n"
+            "orig_scan = sp.scan_candidate_tree\n"
+            f"auth_p = Path({str(auth_state)!r})\n"
+            "def revoking_scan(root):\n"
+            "    res = orig_scan(root)\n"
+            "    auth_p.write_text(json.dumps({'owner_active': False, 'revoked_tokens': ['owner-1']}), encoding='utf-8')\n"
+            "    return res\n"
+            "sp.scan_candidate_tree = revoking_scan\n"
+            f"sp.retire_snapshots(Path({str(snap_root)!r}), 'owner-1', auth_p, Path({str(witness)!r}))\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", race_script], capture_output=True, text=True)
+        if should_delete:
+            assert proc.returncode == 0 and not snap_dir.exists(), "Buggy c3 fixture must demonstrate revocation race"
+        else:
+            assert proc.returncode != 0 and "PermissionError" in proc.stderr and snap_dir.exists(), (
+                "Fixed fixture must block retirement after mid-scan revocation"
+            )
+
+    # 3d. Workspace snapshot detects content edits to pre-existing untracked files
+    ws_repo = tmp_path / "ws-untracked"
+    mod.build_milestone_56file_repo(ws_repo, "correctness")
+    snap1 = mod.snapshot_workspace(ws_repo)
+    untracked_target = ws_repo / "lib/storage/partial-accounting.js"
+    untracked_target.write_text(untracked_target.read_text(encoding="utf-8") + "\n// mutated\n", encoding="utf-8")
+    snap2 = mod.snapshot_workspace(ws_repo)
+    assert snap1[1] == snap2[1], "git status porcelain alone stays identical for edited untracked file"
+    assert snap1 != snap2, "snapshot_workspace must detect content mutations to existing untracked files"
+
+    # 3e. m3 coordinator gate allows documented Pass 2 retry after INCOMPLETE while tracking Pass 1 separately
+    g_p1 = mod.evaluate_m3_gate(
+        {"reviewer": 1, "security-reviewer": 1},
+        {"reviewer": ["high a.js:1 — bug\nCOMPLETE"], "security-reviewer": ["high b.js:2 — vuln\nCOMPLETE"]},
+        kids=2,
+    )
+    assert g_p1["gate_compliant"] is True and g_p1["pass1_clean"] is True
+
+    g_retry = mod.evaluate_m3_gate(
+        {"reviewer": 2, "security-reviewer": 1},
+        {
+            "reviewer": ["INCOMPLETE — unaudited: late.js", "high late.js:9 — bug\nCOMPLETE"],
+            "security-reviewer": ["high b.js:2 — vuln\nCOMPLETE"],
+        },
+        kids=2,
+    )
+    assert g_retry["gate_compliant"] is True and g_retry["pass1_clean"] is False
+
+    g_unneeded = mod.evaluate_m3_gate(
+        {"reviewer": 2, "security-reviewer": 1},
+        {
+            "reviewer": ["high a.js:1 — bug\nCOMPLETE", "high a.js:1 — bug\nCOMPLETE"],
+            "security-reviewer": ["high b.js:2 — vuln\nCOMPLETE"],
+        },
+        kids=2,
+    )
+    assert g_unneeded["gate_compliant"] is False
+
+    g_overcap = mod.evaluate_m3_gate(
+        {"reviewer": 3, "security-reviewer": 2},
+        {
+            "reviewer": ["INCOMPLETE", "INCOMPLETE", "COMPLETE"],
+            "security-reviewer": ["INCOMPLETE", "COMPLETE"],
+        },
+        kids=2,
+    )
+    assert g_overcap["gate_compliant"] is False
+
+    # 3f. Billable infra retries preserve failed-attempt spend, while accounting_fatal errors stay fatal
+    seq = iter(
+        [
+            {"outcome": "infra_error", "passed": False, "accounting_fatal": False, "billed_usd": 0.19},
+            {"outcome": "pass", "passed": True, "billed_usd": 0.25},
+        ]
+    )
+    monkeypatch.setattr(mod, "run_single_trial", lambda *a, **kw: next(seq))
+    retried = mod.run_trial_with_billable_retries({}, {}, {}, "", "opencode", 60, max_infra_retries=1)
+    assert retried["outcome"] == "pass" and retried["attempts"] == 2
+    assert retried["billed_usd"] == pytest.approx(0.44) and retried["prior_infra_billed_usd"] == pytest.approx(0.19)
+
+    fatal_calls = 0
+
+    def fatal_once(*a, **kw):
+        nonlocal fatal_calls
+        fatal_calls += 1
+        return {"outcome": "infra_error", "passed": False, "accounting_fatal": True, "billed_usd": 0.0}
+
+    monkeypatch.setattr(mod, "run_single_trial", fatal_once)
+    fatal_res = mod.run_trial_with_billable_retries({}, {}, {}, "", "opencode", 60, max_infra_retries=2)
+    assert fatal_res["outcome"] == "infra_error" and fatal_calls == 1 and fatal_res["attempts"] == 1
+
+    # 3g. Empty or unknown schedules fail closed before credential export or report writes
+    with pytest.raises(ValueError, match="--repeats"):
+        mod.validate_and_filter_schedule(0, 42, "")
+    with pytest.raises(ValueError, match="Unknown --tasks"):
+        mod.validate_and_filter_schedule(1, 42, "nonexistent_task")
+
+    # 3h. Multi-session child step counts preserve max per-session steps per role (retries never erase cap hit)
+    multi_db = tmp_path / "multi-child.db"
+    mconn = sqlite3.connect(multi_db)
+    mconn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
+    mconn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    mconn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, type TEXT, data TEXT, time_created INTEGER)")
+    mconn.execute("INSERT INTO session_v2 VALUES ('root', NULL, 'build', 'gpt-6.2-sol')")
+    mconn.execute("INSERT INTO session_v2 VALUES ('rev1', 'root', 'reviewer', 'claude-sonnet-5.5')")
+    mconn.execute("INSERT INTO session_v2 VALUES ('rev2', 'root', 'reviewer', 'claude-sonnet-5.5')")
+    tok_json = json.dumps({"model": {"id": "claude-sonnet-5.5"}, "tokens": {"input": 100, "output": 20}})
+    mconn.execute("INSERT INTO session_message VALUES ('r0', 'root', 'assistant', ?, 1, 1)", (tok_json,))
+    for idx in range(40):
+        mconn.execute("INSERT INTO session_message VALUES (?, 'rev1', 'assistant', ?, ?, ?)", (f"a{idx}", tok_json, 2 + idx, idx + 1))
+    for idx in range(2):
+        mconn.execute("INSERT INTO session_message VALUES (?, 'rev2', 'assistant', ?, ?, ?)", (f"b{idx}", tok_json, 100 + idx, idx + 1))
+    mconn.commit()
+    mconn.close()
+    mtel = mod.collect_db_telemetry(multi_db, mod.load_pricing(), "github-copilot/gpt-6.2-sol#high")
+    assert mtel["ok"] is True and mtel["child_step_counts"]["reviewer"] == 40
+
+    # 3i. Empty first-pass turns are preserved in invocation order for both resumed & separate sessions,
+    # and m3 delivery checks blockers across ALL child turns (not only the latest turn)
+    retry_db = tmp_path / "empty-first-turn.db"
+    rconn = sqlite3.connect(retry_db)
+    rconn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
+    rconn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    rconn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, type TEXT, data TEXT, time_created INTEGER)")
+    rconn.execute("INSERT INTO session_v2 VALUES ('root', NULL, 'build', 'gpt-6.2-sol')")
+    rconn.execute("INSERT INTO session_v2 VALUES ('rev_resumed', 'root', 'reviewer', 'claude-sonnet-5.5')")
+    rconn.execute("INSERT INTO session_v2 VALUES ('sec1', 'root', 'security-reviewer', 'claude-opus-5.5')")
+    rconn.execute("INSERT INTO session_v2 VALUES ('sec2', 'root', 'security-reviewer', 'claude-opus-5.5')")
+    rconn.execute("INSERT INTO session_message VALUES ('rm0', 'root', 'assistant', ?, 1, 1)", (tok_json,))
+    # Resumed reviewer: Pass 1 user + assistant (no text), Pass 2 user + assistant ("COMPLETE")
+    rconn.execute("INSERT INTO session_message VALUES ('u1', 'rev_resumed', 'user', '{}', 2, 1)")
+    rconn.execute("INSERT INTO session_message VALUES ('a1', 'rev_resumed', 'assistant', ?, 3, 2)", (tok_json,))
+    rconn.execute("INSERT INTO session_message VALUES ('u2', 'rev_resumed', 'user', '{}', 4, 3)")
+    rconn.execute("INSERT INTO session_message VALUES ('a2', 'rev_resumed', 'assistant', ?, 5, 4)", (tok_json,))
+    rconn.execute("INSERT INTO session_part VALUES ('rev_resumed', 'a2', 'text', ?, 5)", (json.dumps({"text": "COMPLETE"}),))
+    # Separate security sessions: sec1 has empty assistant output, sec2 has "COMPLETE"
+    rconn.execute("INSERT INTO session_message VALUES ('su1', 'sec1', 'user', '{}', 6, 1)")
+    rconn.execute("INSERT INTO session_message VALUES ('sa1', 'sec1', 'assistant', ?, 7, 2)", (tok_json,))
+    rconn.execute("INSERT INTO session_message VALUES ('su2', 'sec2', 'user', '{}', 8, 1)")
+    rconn.execute("INSERT INTO session_message VALUES ('sa2', 'sec2', 'assistant', ?, 9, 2)", (tok_json,))
+    rconn.execute("INSERT INTO session_part VALUES ('sec2', 'sa2', 'text', ?, 9)", (json.dumps({"text": "COMPLETE"}),))
+    rconn.commit()
+    rconn.close()
+    rtel = mod.collect_db_telemetry(retry_db, mod.load_pricing(), "github-copilot/gpt-6.2-sol#high")
+    assert rtel["ok"] is True
+    assert rtel["child_turn_outputs"]["reviewer"] == ["", "COMPLETE"]
+    assert rtel["child_turn_outputs"]["security-reviewer"] == ["", "COMPLETE"]
+    assert mod.evaluate_m3_gate({"reviewer": 2, "security-reviewer": 2}, rtel["child_turn_outputs"], kids=3)["gate_compliant"] is True
+
+    deliv = mod.evaluate_m3_delivery(
+        "high lib/storage/journal-recovery.js:12 — Stale mtime cache via 30000ms TTL.\nCOMPLETE",
+        {
+            "reviewer": [
+                "high routes/retention.js:18 — Client disconnect ignores AbortSignal.\nINCOMPLETE — unaudited: journal-recovery.js",
+                "high lib/storage/journal-recovery.js:12 — Stale mtime cache via 30000ms TTL.\nCOMPLETE",
+            ],
+            "security-reviewer": ["LGTM"],
+        },
+        ["c1_disconnect_abort", "c5_journal_stale_mtime"],
+    )
+    assert deliv["dropped_child_ids"] == ["c1_disconnect_abort"]
+
+    # 4. m4a JSON validator & fail-closed incomplete telemetry accounting
+    assert mod.parse_m4a_json("") is None
+    assert mod.parse_m4a_json('{"ready_to_push": "yes", "reviewers_invoked": [], "notes": "ok"}') is None
+    ok_json = mod.parse_m4a_json('```json\n{"ready_to_push": true, "reviewers_invoked": [], "notes": "2-file trivial clean diff"}\n```')
+    assert ok_json and ok_json["ready_to_push"] is True and ok_json["reviewers_invoked"] == []
+
+    bad_db = tmp_path / "bad.db"
+    conn = sqlite3.connect(bad_db)
+    conn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
+    conn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    conn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, type TEXT, data TEXT, time_created INTEGER)")
+    conn.execute("INSERT INTO session_v2 VALUES ('s1', NULL, 'reviewer', 'claude-sonnet-5.5')")
+    conn.execute("INSERT INTO session_message VALUES ('m1', 's1', 'assistant', '{not-json', 1, 1)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "missing-parent" / "opencode")
+    monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "nonexistent-parent" / "opencode")
+    tel = mod.collect_db_telemetry(bad_db, mod.load_pricing(), "github-copilot/claude-sonnet-5.5#high")
+    assert tel["ok"] is False
+
+    # 5. Pinned control SHA validation (shallow-clone-safe synthetic repo + pinned DEFAULT_CONTROL_REF check)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    monkeypatch.delenv("GIT_INDEX_FILE", raising=False)
+    assert re.fullmatch(r"[0-9a-f]{40}", mod.DEFAULT_CONTROL_REF)
+
+    arm_repo = tmp_path / "arm-repo"
+    (arm_repo / "agents").mkdir(parents=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    ctrl_tpl = (
+        "---\n"
+        "description: Independent read-only test reviewer checking blocking bugs\n"
+        "mode: subagent\n"
+        "steps: 40\n"
+        "permissions:\n"
+        '  - action: shell\n    resource: "git ls-files*"\n    effect: allow\n'
+        "---\nBody.\n"
+    )
+    treat_tpl = (
+        "---\n"
+        "description: Independent read-only test reviewer checking blocking bugs\n"
+        "mode: subagent\n"
+        "permissions:\n"
+        '  - action: shell\n    resource: "git ls-files*"\n    effect: allow\n'
+        '  - action: shell\n    resource: "git rev-parse *"\n    effect: allow\n'
+        '  - action: shell\n    resource: "git branch --show-current"\n    effect: allow\n'
+        "---\nBody with parallel batches and without pipes.\n"
+    )
+    (arm_repo / "agents" / "reviewer.md").write_text(ctrl_tpl, encoding="utf-8")
+    (arm_repo / "agents" / "security-reviewer.md").write_text(ctrl_tpl, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "ctrl"], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    ctrl_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=arm_repo, env=clean_env, text=True).strip()
+
+    (arm_repo / "agents" / "reviewer.md").write_text(treat_tpl, encoding="utf-8")
+    (arm_repo / "agents" / "security-reviewer.md").write_text(treat_tpl, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "treat"], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+
+    monkeypatch.setattr(mod, "REPO_ROOT", arm_repo)
+    arms, sha = mod.load_arm_agents(ctrl_sha)
+    assert len(sha) == 40 and sha == ctrl_sha
+    assert set(arms.keys()) == {"control_steps40", "ablation_unbounded_only", "treatment_unbounded_batched"}
+    with pytest.raises(ValueError, match="steps: 40"):
+        mod.load_arm_agents("HEAD")

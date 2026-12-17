@@ -29,6 +29,7 @@ SECRET_SCAN_RE = re.compile(
 )
 REQUIRED_AGENTS = {"architect", "artist", "explorer", "reviewer", "security-reviewer"}
 READONLY_AGENTS = {"architect", "explorer", "reviewer", "security-reviewer"}
+UNBOUNDED_REVIEW_AGENTS = {"reviewer", "security-reviewer"}
 
 
 def test_all_agents_frontmatter_and_permissions():
@@ -54,13 +55,36 @@ def test_all_agents_frontmatter_and_permissions():
             "(configure per-agent model overrides in machine.local.jsonc instead)"
         )
         assert fm.get("description") and len(fm["description"]) >= 30
-        raw_steps = fm.get("steps", "")
-        assert re.fullmatch(r"[1-9]\d*", raw_steps), f"{name} missing valid positive integer V2 steps cap: {raw_steps!r}"
-        steps_cap = int(raw_steps)
-        assert 16 <= steps_cap <= 40, (
-            f"{name} steps cap {steps_cap} out of safe range [16, 40] "
-            "(too-tight caps trip OpenCode #56250 assistant-prefill 400 on final step; unbounded caps risk runaway loops)"
-        )
+        assert "maxSteps" not in fm, f"{name} must not use deprecated V1 maxSteps"
+        if name in UNBOUNDED_REVIEW_AGENTS:
+            assert "steps" not in fm, (
+                f"{name} must omit fixed steps cap so deep milestone reviews are never truncated mid-audit "
+                "(users can still configure local agents.<id>.steps in machine.local.jsonc)"
+            )
+            assert "parallel batches" in body.lower(), f"{name} should instruct parallel batched reads on large diffs"
+            assert "INCOMPLETE" in body, f"{name} must keep fail-closed INCOMPLETE coverage reporting"
+            assert "step budget runs low" not in body.lower(), (
+                f"{name} should not imply a fixed step budget cap when steps is omitted"
+            )
+            assert 'resource: "git rev-parse *"' in text and 'resource: "git branch --show-current"' in text, (
+                f"{name} must allow read-only git rev-parse and git branch --show-current so compound git inspection never trips shell deny"
+            )
+            assert 'resource: "git branch*"' not in text and 'resource: "git branch *"' not in text, (
+                f"{name} must not wildcard git branch (which would allow branch creation/deletion)"
+            )
+            assert "without pipes" in body.lower(), (
+                f"{name} should instruct direct read-only git calls without pipes so non-git shell utilities do not trip shell deny"
+            )
+        else:
+            raw_steps = fm.get("steps", "")
+            assert re.fullmatch(r"[1-9]\d*", raw_steps), (
+                f"{name} missing valid positive integer V2 steps cap: {raw_steps!r}"
+            )
+            steps_cap = int(raw_steps)
+            assert 16 <= steps_cap <= 40, (
+                f"{name} steps cap {steps_cap} out of safe range [16, 40] "
+                "(too-tight caps trip OpenCode #56250 assistant-prefill 400 on final step; unbounded caps risk runaway loops)"
+            )
         if name in READONLY_AGENTS:
             assert "action: edit" in text and "effect: deny" in text, f"{name} must deny edit via V2 permissions"
         assert len(body.splitlines()) <= 45, f"{name} body too long"

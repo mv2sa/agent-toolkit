@@ -162,35 +162,35 @@
       "id": "architect",
       "status": "keep",
       "model": "openai/gpt-6.3-astra#high",
-      "steps": 10,
+      "steps": 24,
       "rationale": "2-fail escalation only ($0 tax on routine tasks); 14% faster and fewer steps on Sol a1 MVCC, 6/6 on s1."
     },
     {
       "id": "reviewer",
       "status": "keep",
       "model": "github-copilot/claude-sonnet-5.5#high",
-      "steps": 8,
-      "rationale": "Cross-family Sonnet beat same-family Sol reviewer by -33% time, -41% steps, -25% cost; 0/6 routine-edit FP; drove 8/8 multi-turn win."
+      "steps": null,
+      "rationale": "Cross-family Sonnet beat same-family Sol reviewer by -33% time, -41% steps, -25% cost; 0/6 routine-edit FP; drove 8/8 multi-turn win. Unbounded steps with parallel module read-batching so deep milestone reviews are never cut off."
     },
     {
       "id": "security-reviewer",
       "status": "keep",
       "model": "github-copilot/claude-opus-5.5#medium",
-      "steps": 8,
-      "rationale": "Faster than Sol direct on a3 (212s vs 223s) and b3 (-18% time) for +$0.05; 0/6 routine-edit FP; drove 8/8 multi-turn win."
+      "steps": null,
+      "rationale": "Faster than Sol direct on a3 (212s vs 223s) and b3 (-18% time) for +$0.05; 0/6 routine-edit FP; drove 8/8 multi-turn win. Unbounded steps with parallel module read-batching so deep milestone security audits are never cut off."
     },
     {
       "id": "explorer",
       "status": "keep",
       "model": "github-copilot/gpt-6-luna#high",
-      "steps": 8,
+      "steps": 20,
       "rationale": "Frontier-root heavy recon (>15 files / >100 KB logs); faster on a4 (42s vs 44s) with structured 3-part handoff."
     },
     {
       "id": "artist",
       "status": "keep",
       "model": "github-copilot/gemini-4-neon#high",
-      "steps": 18,
+      "steps": 32,
       "rationale": "Explicit-only quality-first visual specialist; proved 0 standing MCP token tax on build for isolated Blender MCP."
     },
     {
