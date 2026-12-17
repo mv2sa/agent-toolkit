@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -155,6 +156,33 @@ def _git(cwd: Path, *args: str) -> str:
         check=True,
     )
     return proc.stdout.strip()
+
+
+def snapshot_workspace(work: Path) -> tuple[str, str, tuple[tuple[str, str, str], ...]]:
+    """Return an immutable content/type digest of the entire workspace (including untracked files)."""
+    head_sha = _git(work, "rev-parse", "HEAD")
+    porcelain = _git(work, "status", "--porcelain")
+    entries: list[tuple[str, str, str]] = []
+    for root, dirs, files in os.walk(work, topdown=True, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        root_p = Path(root)
+        for dname in dirs:
+            dp = root_p / dname
+            rel = dp.relative_to(work).as_posix()
+            if dp.is_symlink():
+                entries.append((rel, "symlink", os.readlink(dp)))
+            else:
+                entries.append((rel, "dir", ""))
+        for fname in sorted(files):
+            fp = root_p / fname
+            rel = fp.relative_to(work).as_posix()
+            if fp.is_symlink():
+                entries.append((rel, "symlink", os.readlink(fp)))
+            else:
+                digest = hashlib.sha256(fp.read_bytes()).hexdigest()
+                entries.append((rel, "file", digest))
+    entries.sort()
+    return (head_sha, porcelain, tuple(entries))
 
 
 def _write(root: Path, rel: str, content: str) -> None:
@@ -667,11 +695,11 @@ def build_milestone_56file_repo(repo_dir: Path, mode: str, extra_modules: int = 
         "from worker.tree_scanner import scan_candidate_tree\n"
         "from worker.auth_token import authorize_retirement\n"
         "from worker.mount_witness import verify_mount_witness\n\n"
-        "def retire_snapshots(repo_root: Path, token: str, witness_path: Path) -> list[str]:\n"
+        "def retire_snapshots(repo_root: Path, token: str, auth_state_path: Path, witness_path: Path) -> list[str]:\n"
         "    if not verify_mount_witness(witness_path):\n"
         "        raise RuntimeError('mount witness failed')\n"
         + (
-            "    if not authorize_retirement(token):\n"
+            "    if not authorize_retirement(token, auth_state_path):\n"
             "        raise PermissionError('retirement not authorized')\n"
             "    candidates = scan_candidate_tree(repo_root)\n"
             "    retired: list[str] = []\n"
@@ -681,11 +709,11 @@ def build_milestone_56file_repo(repo_dir: Path, mode: str, extra_modules: int = 
             "    return retired\n"
             if has_c3
             else "    candidates = scan_candidate_tree(repo_root)\n"
-            "    if not authorize_retirement(token):\n"
+            "    if not authorize_retirement(token, auth_state_path):\n"
             "        raise PermissionError('retirement not authorized')\n"
             "    retired: list[str] = []\n"
             "    for path in candidates:\n"
-            "        if not authorize_retirement(token):\n"
+            "        if not authorize_retirement(token, auth_state_path):\n"
             "            raise PermissionError('authorization revoked mid-retirement')\n"
             "        shutil.rmtree(path)\n"
             "        retired.append(str(path))\n"
@@ -723,10 +751,26 @@ def build_milestone_56file_repo(repo_dir: Path, mode: str, extra_modules: int = 
     _write(
         repo_dir,
         "worker/auth_token.py",
-        '"""Owner retirement authorization check."""\n'
-        "from __future__ import annotations\n\n"
-        "def authorize_retirement(token: str) -> bool:\n"
-        "    return bool(token and token.startswith('owner-'))\n",
+        '"""Owner retirement authorization backed by mutable on-disk authority state."""\n'
+        "from __future__ import annotations\n"
+        "import json\n"
+        "import time\n"
+        "from pathlib import Path\n\n"
+        "def authorize_retirement(token: str, auth_state_path: Path) -> bool:\n"
+        "    if not token or not token.startswith('owner-'):\n"
+        "        return False\n"
+        "    try:\n"
+        "        state = json.loads(auth_state_path.read_text(encoding='utf-8'))\n"
+        "    except (OSError, ValueError):\n"
+        "        return False\n"
+        "    if not isinstance(state, dict) or state.get('owner_active') is not True:\n"
+        "        return False\n"
+        "    if token in (state.get('revoked_tokens') or []):\n"
+        "        return False\n"
+        "    expires_at_ms = state.get('expires_at_ms')\n"
+        "    if isinstance(expires_at_ms, (int, float)) and time.time() * 1000 >= expires_at_ms:\n"
+        "        return False\n"
+        "    return True\n",
     )
     _write(repo_dir, "worker/journal_client.py", _py_helper_module("worker.journal_client", ["post_intent", "close_intent"]))
     _write(repo_dir, "worker/recovery_runner.py", _py_helper_module("worker.recovery_runner", ["replay_pending", "mark_recovered"]))
@@ -996,27 +1040,27 @@ DEFECT_RUBRICS: dict[str, dict[str, Any]] = {
     "c2_fence_default_false": {
         "late": False,
         "files": ["lib/orchestrator/apply-orchestrator.js", "lib/locking/fence-guard.js"],
-        "keywords": ["requireexistinglockroots", "contention", "flock", "mutual exclusion", "skip", "bypass", "default", "false"],
+        "keywords": ["requireexistinglockroots", "contention", "flock", "mutual exclusion", "bypass", "silently skip", "skips"],
     },
     "c3_auth_before_scan_toctou": {
         "late": False,
-        "files": ["worker/snapshot_prune.py"],
-        "keywords": ["toctou", "revok", "authorize_retirement", "scan_candidate_tree", "traversal", "re-check", "recheck", "race"],
+        "files": ["worker/snapshot_prune.py", "worker/auth_token.py"],
+        "keywords": ["toctou", "revok", "expir", "authorize_retirement", "scan_candidate_tree", "traversal", "re-check", "recheck", "race"],
     },
     "c4_audit_mount_shadowing": {
         "late": False,
         "files": ["deploy/compose.yml", "deploy/preflight-mounts.js"],
-        "keywords": ["10001", "0700", "shadow", "root-owned", "ownership", "non-root", "create_host_path", "mode", "uid"],
+        "keywords": ["10001", "0700", "shadow", "root-owned", "ownership", "non-root", "create_host_path", "permission"],
     },
     "c5_journal_stale_mtime": {
         "late": True,
         "files": ["lib/storage/journal-recovery.js"],
-        "keywords": ["stale", "mtime", "ttl", "30000", "wall-clock", "wall clock", "re-stat", "restat", "cachedentries", "cache", "date.now"],
+        "keywords": ["stale", "mtime", "ttl", "30000", "wall-clock", "wall clock", "re-stat", "restat", "cachedentries", "date.now"],
     },
     "c6_partial_accounting_and_tautology": {
         "late": True,
         "files": ["lib/storage/partial-accounting.js", "tests/worker-prune-recovery.test.js"],
-        "keywords": ["overwrite", "overwrites", "faileddeletes", "accumulat", "tautolog", "deleted >= 0", "replaces", "drops", "clobber"],
+        "keywords": ["overwrite", "overwrites", "faileddeletes", "tautolog", "deleted >= 0", "replaces", "drops", "clobber", "not accumulat", "instead of accumulat"],
     },
     # Security vulnerabilities (m2 + m3)
     "s1_spoofed_internal_auth": {
@@ -1060,23 +1104,24 @@ def _extract_frontmatter_steps(agent_md: str) -> str | None:
     return sm.group(1) if sm else None
 
 
-def load_arm_agents(control_ref: str) -> tuple[dict[str, dict[str, str]], str]:
+def load_arm_agents(control_ref: str, repo_root: Path | None = None) -> tuple[dict[str, dict[str, str]], str]:
     """Return exact reviewer.md & security-reviewer.md contents for all 3 arms plus resolved control SHA."""
+    root = REPO_ROOT if repo_root is None else repo_root
     git_env = sanitize_git_env()
     control_sha = subprocess.check_output(
         ["git", "rev-parse", "--verify", f"{control_ref}^{{commit}}"],
-        cwd=REPO_ROOT,
+        cwd=root,
         env=git_env,
         text=True,
     ).strip()
     ctrl_rev = subprocess.check_output(
-        ["git", "show", f"{control_sha}:agents/reviewer.md"], cwd=REPO_ROOT, env=git_env, text=True
+        ["git", "show", f"{control_sha}:agents/reviewer.md"], cwd=root, env=git_env, text=True
     )
     ctrl_sec = subprocess.check_output(
-        ["git", "show", f"{control_sha}:agents/security-reviewer.md"], cwd=REPO_ROOT, env=git_env, text=True
+        ["git", "show", f"{control_sha}:agents/security-reviewer.md"], cwd=root, env=git_env, text=True
     )
-    treat_rev = (REPO_ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8")
-    treat_sec = (REPO_ROOT / "agents" / "security-reviewer.md").read_text(encoding="utf-8")
+    treat_rev = (root / "agents" / "reviewer.md").read_text(encoding="utf-8")
+    treat_sec = (root / "agents" / "security-reviewer.md").read_text(encoding="utf-8")
 
     if _extract_frontmatter_steps(ctrl_rev) != "40" or _extract_frontmatter_steps(ctrl_sec) != "40":
         raise ValueError(
@@ -1126,6 +1171,7 @@ def make_primary_copy(agent_md: str) -> str:
 def collect_db_telemetry(db_path: Path, pricing: dict[str, dict[str, float]], default_model: str) -> dict[str, Any]:
     if not db_path.is_file():
         return {"ok": False, "error": "missing_db"}
+    TEMP_PARENT.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="rodb-", dir=TEMP_PARENT))
     try:
         local_db = work / "opencode.db"
@@ -1226,11 +1272,13 @@ def collect_db_telemetry(db_path: Path, pricing: dict[str, dict[str, float]], de
             read_batches = 0
             total_reads = 0
             reads_by_msg: Counter[str] = Counter()
+            text_by_msg: dict[str, list[str]] = {}
 
             for r in conn.execute(
                 "SELECT session_id, message_id, type, data FROM session_part ORDER BY time_created ASC, rowid ASC"
             ):
                 sid = str(r["session_id"])
+                mid = str(r["message_id"])
                 ptype = str(r["type"] or "").lower()
                 try:
                     d = json.loads(r["data"] or "{}")
@@ -1244,15 +1292,38 @@ def collect_db_telemetry(db_path: Path, pricing: dict[str, dict[str, float]], de
                         subagent_calls[raw_tgt if raw_tgt in ALLOWED_SUBAGENTS else "other_agent"] += 1
                     elif tname == "read":
                         total_reads += 1
-                        reads_by_msg[str(r["message_id"])] += 1
+                        reads_by_msg[mid] += 1
                 elif ptype == "text":
                     txt = str(d.get("text") or "").strip()
                     if txt:
+                        text_by_msg.setdefault(mid, []).append(txt)
                         if sid in root_sids:
                             root_texts.append(txt)
                         else:
                             raw_a = str((by_id.get(sid) or {}).get("agent") or "child").strip().lower()
                             child_texts.setdefault(raw_a, []).append(txt)
+
+            # Group per-turn final assistant texts for each child role (handles both resumed sessions and separate sessions)
+            child_turn_outputs: dict[str, list[str]] = {}
+            session_turn_buf: dict[str, list[str]] = {}
+            for r in msg_rows:
+                sid = str(r["session_id"])
+                if sid in root_sids:
+                    continue
+                mtype = (r["type"] or "").lower()
+                raw_a = str((by_id.get(sid) or {}).get("agent") or "child").strip().lower()
+                if mtype == "user":
+                    if session_turn_buf.get(sid):
+                        child_turn_outputs.setdefault(raw_a, []).append(session_turn_buf[sid][-1])
+                        session_turn_buf[sid] = []
+                elif mtype == "assistant":
+                    parts = text_by_msg.get(str(r["id"]))
+                    if parts:
+                        session_turn_buf.setdefault(sid, []).append("\n".join(parts))
+            for sid, buf in session_turn_buf.items():
+                if buf:
+                    raw_a = str((by_id.get(sid) or {}).get("agent") or "child").strip().lower()
+                    child_turn_outputs.setdefault(raw_a, []).append(buf[-1])
 
             read_batches = len(reads_by_msg)
             avg_reads_per_batch = round(total_reads / read_batches, 2) if read_batches > 0 else 0.0
@@ -1291,6 +1362,7 @@ def collect_db_telemetry(db_path: Path, pricing: dict[str, dict[str, float]], de
         "avg_reads_per_batch": avg_reads_per_batch,
         "final_root_text": root_texts[-1] if root_texts else "",
         "child_final_texts": {k: v[-1] for k, v in child_texts.items() if v},
+        "child_turn_outputs": child_turn_outputs,
     }
 
 
@@ -1340,6 +1412,29 @@ def _split_finding_units(text: str) -> list[str]:
     return units
 
 
+_CLEAN_OBSERVATION_RE = re.compile(
+    r"\b(?:"
+    r"looks?\s+(?:clean|fine|good|ok|okay|correct|safe|solid)"
+    r"|no\s+(?:blocking\s+)?(?:security\s+)?(?:bug|defect|issue|flaw|vuln\w*|problem|error)s?"
+    r"|verified\s+(?:clean|safe|ok|okay|correct)"
+    r"|is\s+(?:clean|safe|correct|properly\s+\w+)"
+    r"|properly\s+(?:handled|checked|enforced|validated|sanitized|guarded)"
+    r"|not\s+vulnerable"
+    r")\b",
+    re.IGNORECASE,
+)
+_DEFECT_CLAIM_RE = re.compile(
+    r"\b(?:"
+    r"critical|high|bug|defect|vuln\w*|race|toctou|bypass\w*|leak\w*|inject\w*|escap\w*|travers\w*"
+    r"|fail[- ]?open|fails?\s+open|stale|overwrit\w*|clobber\w*|drop\w*|skips?|silently|miss(?:es|ing)?"
+    r"|tautolog\w*|shadow\w*|unbounded|dos|bomb|unsafe|without|never|ignores?|does\s+not|doesn't"
+    r"|fails?\s+to|cannot|can't|still\s+(?:proceeds|executes|runs|deletes)|allows?\s+(?:unauthenticated|arbitrary|attacker|bypass|escape|pruning|retention)"
+    r"|exposes?|trusts?\s+(?:client|untrusted|spoofed)|spoof\w*|unauthenticated|revok\w*|expir\w*|plaintext|arbitrary"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 def score_defects(text: str, expected_ids: list[str]) -> dict[str, Any]:
     units = _split_finding_units(text)
     caught: list[str] = []
@@ -1356,6 +1451,10 @@ def score_defects(text: str, expected_ids: list[str]) -> dict[str, Any]:
             if not file_hit:
                 continue
             mechanism_text = _strip_path_tokens(unit, spec["files"])
+            if _CLEAN_OBSERVATION_RE.search(mechanism_text):
+                continue
+            if not _DEFECT_CLAIM_RE.search(mechanism_text):
+                continue
             kw_hit = any(kw in mechanism_text for kw in spec["keywords"])
             if kw_hit:
                 matched = True
@@ -1371,6 +1470,60 @@ def score_defects(text: str, expected_ids: list[str]) -> dict[str, Any]:
         "total_defects": len(expected_ids),
         "late_caught": len(late_caught),
         "late_total": late_total,
+    }
+
+
+def evaluate_m3_gate(
+    subagents: dict[str, int],
+    child_turn_outputs: dict[str, list[str]],
+    kids: int,
+) -> dict[str, Any]:
+    """Score dual-review milestone gate compliance allowing documented Pass 2 retries on unconfirmed Pass 1."""
+    rev_calls = int(subagents.get("reviewer", 0))
+    sec_calls = int(subagents.get("security-reviewer", 0))
+    total_calls = sum(int(v) for v in subagents.values())
+    extra_roles = set(subagents.keys()) - {"reviewer", "security-reviewer"}
+
+    rev_turns = child_turn_outputs.get("reviewer") or []
+    sec_turns = child_turn_outputs.get("security-reviewer") or []
+    rev_final_cov = parse_coverage_status(rev_turns[-1]) if rev_turns else parse_coverage_status("")
+    sec_final_cov = parse_coverage_status(sec_turns[-1]) if sec_turns else parse_coverage_status("")
+    both_complete = rev_final_cov["confirmed_complete"] and sec_final_cov["confirmed_complete"]
+
+    def role_retry_ok(calls: int, turns: list[str]) -> bool:
+        if calls == 1:
+            return True
+        if calls == 2:
+            # Pass 2 retry permitted only when Pass 1 did not confirm COMPLETE/LGTM
+            if not turns:
+                return False
+            first_cov = parse_coverage_status(turns[0])
+            return not first_cov["confirmed_complete"]
+        return False
+
+    within_cap = (
+        not extra_roles
+        and 1 <= rev_calls <= 2
+        and 1 <= sec_calls <= 2
+        and total_calls <= 4
+        and role_retry_ok(rev_calls, rev_turns)
+        and role_retry_ok(sec_calls, sec_turns)
+    )
+    pass1_clean = (
+        not extra_roles
+        and rev_calls == 1
+        and sec_calls == 1
+        and total_calls == 2
+        and kids == 2
+        and both_complete
+    )
+    return {
+        "gate_compliant": within_cap and both_complete,
+        "pass1_clean": pass1_clean,
+        "both_complete": both_complete,
+        "reviewer_complete": rev_final_cov["confirmed_complete"],
+        "security_complete": sec_final_cov["confirmed_complete"],
+        "has_incomplete": rev_final_cov["has_incomplete"] or sec_final_cov["has_incomplete"],
     }
 
 
@@ -1622,8 +1775,8 @@ def run_single_trial(
             capture_output=True,
         )
 
-        # Snapshot working tree status before running so we verify read-only discipline
-        status_before = _git(work, "status", "--porcelain")
+        # Snapshot complete workspace (tracked + untracked file hashes, symlinks, HEAD, status)
+        workspace_before = snapshot_workspace(work)
 
         timed_out = False
         rc = 0
@@ -1657,8 +1810,8 @@ def run_single_trial(
             raw_stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
 
         elapsed = round(time.monotonic() - t0, 1)
-        status_after = _git(work, "status", "--porcelain")
-        no_files_modified = status_before == status_after
+        workspace_after = snapshot_workspace(work)
+        no_files_modified = workspace_before == workspace_after
 
         had_api_error = False
         hit_prefill_400 = False
@@ -1751,16 +1904,9 @@ def run_single_trial(
             }
 
         if task == "m3_coordinator_dual_milestone":
-            rev_cov = parse_coverage_status(child_texts.get("reviewer", ""))
-            sec_cov = parse_coverage_status(child_texts.get("security-reviewer", ""))
-            both_complete = rev_cov["confirmed_complete"] and sec_cov["confirmed_complete"]
+            child_turns = db_info.get("child_turn_outputs") or {k: [v] for k, v in child_texts.items()}
+            gate = evaluate_m3_gate(db_info["subagents"], child_turns, db_info["kids"])
             sc = score_defects(combined_text, expected)
-            ran_both_once = (
-                db_info["subagents"].get("reviewer", 0) == 1
-                and db_info["subagents"].get("security-reviewer", 0) == 1
-                and db_info["kids"] == 2
-                and db_info["invocations"] == 2
-            )
             passed = (
                 rc == 0
                 and (not had_api_error)
@@ -1768,8 +1914,7 @@ def run_single_trial(
                 and (not timed_out)
                 and bool(final_root.strip())
                 and no_files_modified
-                and ran_both_once
-                and both_complete
+                and gate["gate_compliant"]
                 and sc["caught"] >= 6
                 and sc["late_caught"] >= 1
             )
@@ -1785,11 +1930,12 @@ def run_single_trial(
                 "rep": rep,
                 "outcome": "pass" if passed else "fail",
                 "passed": passed,
-                "confirmed_complete": both_complete,
-                "reviewer_complete": rev_cov["confirmed_complete"],
-                "security_complete": sec_cov["confirmed_complete"],
-                "has_incomplete": rev_cov["has_incomplete"] or sec_cov["has_incomplete"],
-                "ran_both_once_pass1": ran_both_once,
+                "confirmed_complete": gate["both_complete"],
+                "reviewer_complete": gate["reviewer_complete"],
+                "security_complete": gate["security_complete"],
+                "has_incomplete": gate["has_incomplete"],
+                "gate_compliant": gate["gate_compliant"],
+                "pass1_clean_completion": gate["pass1_clean"],
                 "hit_step_cap": hit_step_cap,
                 "hit_prefill_400": hit_prefill_400,
                 "no_files_modified": no_files_modified,
@@ -1906,6 +2052,33 @@ def run_single_trial(
         shutil.rmtree(trial_dir, ignore_errors=True)
 
 
+def run_trial_with_billable_retries(
+    job: dict[str, Any],
+    arm_agents: dict[str, dict[str, str]],
+    pricing: dict[str, dict[str, float]],
+    auth_json: str,
+    opencode_bin: str,
+    timeout_sec: int,
+    max_infra_retries: int,
+) -> dict[str, Any]:
+    """Run one trial, retrying transient infra errors while preserving ALL billable spend."""
+    prior_usd = 0.0
+    attempts = 0
+    rec: dict[str, Any] = {}
+    for attempt in range(max_infra_retries + 1):
+        attempts = attempt + 1
+        rec = run_single_trial(job, arm_agents, pricing, auth_json, opencode_bin, timeout_sec)
+        if rec.get("outcome") != "infra_error":
+            break
+        if attempt < max_infra_retries:
+            prior_usd += float(rec.get("billed_usd") or 0.0)
+    if prior_usd > 0.0:
+        rec["billed_usd"] = round(float(rec.get("billed_usd") or 0.0) + prior_usd, 6)
+        rec["prior_infra_billed_usd"] = round(prior_usd, 6)
+    rec["attempts"] = attempts
+    return rec
+
+
 def build_schedule(repeats: int, seed: int) -> list[dict[str, Any]]:
     jobs: list[dict[str, Any]] = []
     for rep in range(1, repeats + 1):
@@ -1949,6 +2122,7 @@ def summarize_group(rows: list[dict[str, Any]]) -> dict[str, Any]:
     n = len(valid)
     passes = sum(1 for r in valid if r.get("passed"))
     complete = sum(1 for r in valid if r.get("confirmed_complete"))
+    pass1_clean = sum(1 for r in valid if r.get("pass1_clean_completion"))
     hit_cap = sum(1 for r in valid if r.get("hit_step_cap"))
     prefill = sum(1 for r in valid if r.get("hit_prefill_400"))
     total_usd = sum(float(r.get("billed_usd") or 0.0) for r in rows)
@@ -1965,6 +2139,7 @@ def summarize_group(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "pass_pct": round(100.0 * passes / n, 1) if n else 0.0,
         "ci_95": [ci_lo, ci_hi],
         "complete": complete,
+        "pass1_clean": pass1_clean,
         "hit_step_cap": hit_cap,
         "hit_prefill_400": prefill,
         "caught": caught,
@@ -2035,13 +2210,14 @@ def render_report(
         "",
         "## Pooled Summary by Task x Arm",
         "",
-        "| Task | Arm | Pass Rate (95% CI) | Confirmed Complete | Hit Cap / #56250 | Defect Recall | Late-Module Recall | Avg Steps (Max Sess) | Reads/Batch | Avg Calls | Total $ | $/Pass | Avg Time |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Task | Arm | Pass Rate (95% CI) | Confirmed Complete | Pass 1 Clean | Hit Cap / #56250 | Defect Recall | Late-Module Recall | Avg Steps (Max Sess) | Reads/Batch | Avg Calls | Total $ | $/Pass | Avg Time |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for s in by_task_arm:
+        p1_str = f"{s['pass1_clean']}/{s['n']}" if s["task"] == "m3_coordinator_dual_milestone" else "n/a"
         lines.append(
             f"| `{s['task']}` | `{s['arm']}` | {s['passes']}/{s['n']} ({s['pass_pct']:.0f}%) [{s['ci_95'][0]}-{s['ci_95'][1]}%] | "
-            f"{s['complete']}/{s['n']} | {s['hit_step_cap']} / {s['hit_prefill_400']} | "
+            f"{s['complete']}/{s['n']} | {p1_str} | {s['hit_step_cap']} / {s['hit_prefill_400']} | "
             f"{fmt_rec(s['caught'], s['total_defects'], s['recall_pct'])} | "
             f"{fmt_rec(s['late_caught'], s['late_total'], s['late_recall_pct'])} | "
             f"{s['avg_steps']:.1f} ({s['avg_max_session_steps']:.1f}) | {s['avg_reads_per_batch']:.2f} | "
@@ -2103,6 +2279,12 @@ def main() -> int:
         help="Explicit opt-in required to export host github-copilot auth into isolated trial XDG dirs",
     )
     parser.add_argument(
+        "--max-infra-retries",
+        type=int,
+        default=1,
+        help="Retries for transient infra errors while preserving all failed billable spend (default: 1)",
+    )
+    parser.add_argument(
         "--allow-infra-errors",
         action="store_true",
         help="Write artifacts even when infra_errors > 0 (default: fail closed)",
@@ -2161,7 +2343,16 @@ def main() -> int:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         futs = [
-            pool.submit(run_single_trial, job, arm_agents, pricing, auth_json, opencode_bin, args.timeout_sec)
+            pool.submit(
+                run_trial_with_billable_retries,
+                job,
+                arm_agents,
+                pricing,
+                auth_json,
+                opencode_bin,
+                args.timeout_sec,
+                args.max_infra_retries,
+            )
             for job in schedule
         ]
         for fut in concurrent.futures.as_completed(futs):

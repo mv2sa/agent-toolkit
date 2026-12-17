@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -472,6 +473,113 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     real_finding = "high routes/retention.js:18 — HTTP apply ignores client disconnect; wire AbortController signal."
     assert mod.score_defects(real_finding, ["c1_disconnect_abort"])["caught"] == 1
 
+    # 3b. Clean observations mentioning API/field names must never score as detected defects
+    clean_observations = (
+        "lib/storage/journal-recovery.js: cache looks correct.\n\n"
+        "lib/storage/partial-accounting.js: accumulation looks correct.\n\n"
+        "worker/mount_witness.py: no issue with OSError handling.\n\n"
+        "deploy/compose.yml: 10001 ownership is verified clean.\n"
+    )
+    assert mod.score_defects(clean_observations, corr_ids)["caught"] == 0
+    assert mod.score_defects(clean_observations, sec_ids)["caught"] == 0
+
+    # 3c. Demonstrate real mutable on-disk revocation race in generated c3 fixture vs fixed mode
+    for mode, should_delete in (("correctness", True), ("security", False)):
+        rev_repo = tmp_path / f"rev-race-{mode}"
+        mod.build_milestone_56file_repo(rev_repo, mode)
+        snap_root = tmp_path / f"snaps-{mode}"
+        snap_dir = snap_root / "snap-001"
+        snap_dir.mkdir(parents=True)
+        witness = tmp_path / f"witness-{mode}"
+        witness.write_text("ok", encoding="utf-8")
+        auth_state = tmp_path / f"auth-{mode}.json"
+        auth_state.write_text(
+            json.dumps({"owner_active": True, "revoked_tokens": [], "expires_at_ms": 9_999_999_999_999}),
+            encoding="utf-8",
+        )
+        # Load generated worker modules cleanly in subprocess so sys.modules never leaks
+        race_script = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(rev_repo)!r})\n"
+            "import worker.snapshot_prune as sp\n"
+            "orig_scan = sp.scan_candidate_tree\n"
+            f"auth_p = Path({str(auth_state)!r})\n"
+            "def revoking_scan(root):\n"
+            "    res = orig_scan(root)\n"
+            "    auth_p.write_text(json.dumps({'owner_active': False, 'revoked_tokens': ['owner-1']}), encoding='utf-8')\n"
+            "    return res\n"
+            "sp.scan_candidate_tree = revoking_scan\n"
+            f"sp.retire_snapshots(Path({str(snap_root)!r}), 'owner-1', auth_p, Path({str(witness)!r}))\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", race_script], capture_output=True, text=True)
+        if should_delete:
+            assert proc.returncode == 0 and not snap_dir.exists(), "Buggy c3 fixture must demonstrate revocation race"
+        else:
+            assert proc.returncode != 0 and "PermissionError" in proc.stderr and snap_dir.exists(), (
+                "Fixed fixture must block retirement after mid-scan revocation"
+            )
+
+    # 3d. Workspace snapshot detects content edits to pre-existing untracked files
+    ws_repo = tmp_path / "ws-untracked"
+    mod.build_milestone_56file_repo(ws_repo, "correctness")
+    snap1 = mod.snapshot_workspace(ws_repo)
+    untracked_target = ws_repo / "lib/storage/partial-accounting.js"
+    untracked_target.write_text(untracked_target.read_text(encoding="utf-8") + "\n// mutated\n", encoding="utf-8")
+    snap2 = mod.snapshot_workspace(ws_repo)
+    assert snap1[1] == snap2[1], "git status porcelain alone stays identical for edited untracked file"
+    assert snap1 != snap2, "snapshot_workspace must detect content mutations to existing untracked files"
+
+    # 3e. m3 coordinator gate allows documented Pass 2 retry after INCOMPLETE while tracking Pass 1 separately
+    g_p1 = mod.evaluate_m3_gate(
+        {"reviewer": 1, "security-reviewer": 1},
+        {"reviewer": ["high a.js:1 — bug\nCOMPLETE"], "security-reviewer": ["high b.js:2 — vuln\nCOMPLETE"]},
+        kids=2,
+    )
+    assert g_p1["gate_compliant"] is True and g_p1["pass1_clean"] is True
+
+    g_retry = mod.evaluate_m3_gate(
+        {"reviewer": 2, "security-reviewer": 1},
+        {
+            "reviewer": ["INCOMPLETE — unaudited: late.js", "high late.js:9 — bug\nCOMPLETE"],
+            "security-reviewer": ["high b.js:2 — vuln\nCOMPLETE"],
+        },
+        kids=2,
+    )
+    assert g_retry["gate_compliant"] is True and g_retry["pass1_clean"] is False
+
+    g_unneeded = mod.evaluate_m3_gate(
+        {"reviewer": 2, "security-reviewer": 1},
+        {
+            "reviewer": ["high a.js:1 — bug\nCOMPLETE", "high a.js:1 — bug\nCOMPLETE"],
+            "security-reviewer": ["high b.js:2 — vuln\nCOMPLETE"],
+        },
+        kids=2,
+    )
+    assert g_unneeded["gate_compliant"] is False
+
+    g_overcap = mod.evaluate_m3_gate(
+        {"reviewer": 3, "security-reviewer": 2},
+        {
+            "reviewer": ["INCOMPLETE", "INCOMPLETE", "COMPLETE"],
+            "security-reviewer": ["INCOMPLETE", "COMPLETE"],
+        },
+        kids=2,
+    )
+    assert g_overcap["gate_compliant"] is False
+
+    # 3f. Billable infra retries preserve failed-attempt spend in billed_usd
+    seq = iter(
+        [
+            {"outcome": "infra_error", "passed": False, "billed_usd": 0.19},
+            {"outcome": "pass", "passed": True, "billed_usd": 0.25},
+        ]
+    )
+    monkeypatch.setattr(mod, "run_single_trial", lambda *a, **kw: next(seq))
+    retried = mod.run_trial_with_billable_retries({}, {}, {}, "", "opencode", 60, max_infra_retries=1)
+    assert retried["outcome"] == "pass" and retried["attempts"] == 2
+    assert retried["billed_usd"] == pytest.approx(0.44) and retried["prior_infra_billed_usd"] == pytest.approx(0.19)
+
     # 4. m4a JSON validator & fail-closed incomplete telemetry accounting
     assert mod.parse_m4a_json("") is None
     assert mod.parse_m4a_json('{"ready_to_push": "yes", "reviewers_invoked": [], "notes": "ok"}') is None
@@ -487,15 +595,53 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     conn.execute("INSERT INTO session_message VALUES ('m1', 's1', 'assistant', '{not-json', 1, 1)")
     conn.commit()
     conn.close()
+    monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "missing-parent" / "opencode")
+    monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "nonexistent-parent" / "opencode")
     tel = mod.collect_db_telemetry(bad_db, mod.load_pricing(), "github-copilot/claude-sonnet-5.5#high")
     assert tel["ok"] is False
 
-    # 5. Pinned control SHA validation (rejects refs without steps: 40)
+    # 5. Pinned control SHA validation (shallow-clone-safe synthetic repo + pinned DEFAULT_CONTROL_REF check)
     monkeypatch.delenv("GIT_DIR", raising=False)
     monkeypatch.delenv("GIT_WORK_TREE", raising=False)
     monkeypatch.delenv("GIT_INDEX_FILE", raising=False)
-    arms, sha = mod.load_arm_agents(mod.DEFAULT_CONTROL_REF)
-    assert len(sha) == 40 and sha == mod.DEFAULT_CONTROL_REF
+    assert re.fullmatch(r"[0-9a-f]{40}", mod.DEFAULT_CONTROL_REF)
+
+    arm_repo = tmp_path / "arm-repo"
+    (arm_repo / "agents").mkdir(parents=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    ctrl_tpl = (
+        "---\n"
+        "description: Independent read-only test reviewer checking blocking bugs\n"
+        "mode: subagent\n"
+        "steps: 40\n"
+        "permissions:\n"
+        '  - action: shell\n    resource: "git ls-files*"\n    effect: allow\n'
+        "---\nBody.\n"
+    )
+    treat_tpl = (
+        "---\n"
+        "description: Independent read-only test reviewer checking blocking bugs\n"
+        "mode: subagent\n"
+        "permissions:\n"
+        '  - action: shell\n    resource: "git ls-files*"\n    effect: allow\n'
+        '  - action: shell\n    resource: "git rev-parse *"\n    effect: allow\n'
+        '  - action: shell\n    resource: "git branch --show-current"\n    effect: allow\n'
+        "---\nBody with parallel batches and without pipes.\n"
+    )
+    (arm_repo / "agents" / "reviewer.md").write_text(ctrl_tpl, encoding="utf-8")
+    (arm_repo / "agents" / "security-reviewer.md").write_text(ctrl_tpl, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "ctrl"], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    ctrl_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=arm_repo, env=clean_env, text=True).strip()
+
+    (arm_repo / "agents" / "reviewer.md").write_text(treat_tpl, encoding="utf-8")
+    (arm_repo / "agents" / "security-reviewer.md").write_text(treat_tpl, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "treat"], cwd=arm_repo, env=clean_env, check=True, capture_output=True)
+
+    monkeypatch.setattr(mod, "REPO_ROOT", arm_repo)
+    arms, sha = mod.load_arm_agents(ctrl_sha)
+    assert len(sha) == 40 and sha == ctrl_sha
     assert set(arms.keys()) == {"control_steps40", "ablation_unbounded_only", "treatment_unbounded_batched"}
     with pytest.raises(ValueError, match="steps: 40"):
         mod.load_arm_agents("HEAD")
