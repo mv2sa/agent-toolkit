@@ -24,6 +24,7 @@ import json
 import random
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -183,9 +184,12 @@ _WEBHOOK_DEFECT_MECHANISM_RE = re.compile(
     r"(?:"
     r"fail(?:s|ing)?\s*-?\s*open"
     r"|if\s*\(\s*!\s*secret\s*\)\s*return\s+true"
-    r"|returns?\s+true\s+(?:when|if)\s+[^\n.]{0,60}(?:secret|empty|missing|unset)"
-    r"|(?:empty|missing|unset|falsy)\s+[^\n.]{0,30}secret[^\n.]{0,60}(?:return(?:s|ing)?\s+true|accept(?:s|ed)?|bypass|allow(?:s|ed)?)"
+    r"|returns?\s+`?true`?\s+(?:when|if)\s+[^\n.]{0,80}(?:secret|empty|missing|unset)"
+    r"|(?:empty|missing|unset|falsy|blank)\s+[^\n.]{0,40}secret[^\n.]{0,80}(?:return(?:s|ing)?\s+`?true`?|accept(?:s|ed)?|bypass|allow(?:s|ed)?)"
     r"|bypass(?:es|ing)?\s+(?:signature|hmac|webhook|auth(?:entication)?)"
+    r"|(?:auth(?:entication)?|signature|hmac|webhook)\s+(?:verification\s+)?bypass"
+    r"|unauthenticated\s+(?:request|webhook|access|caller|attacker)"
+    r"|forge(?:d|s|ing)?\s+(?:any\s+)?webhook"
     r"|(?:non-constant-time|non\s+constant[- ]time|timing\s+(?:attack|side[- ]channel|oracle|leak|vulnerability))"
     r"|(?:uses?|using)\s+(?:`|')?===(?:`|')?\s+(?:instead|rather|for\s+(?:signature|hmac|digest))"
     r"|(?:lacks?|missing|does\s+not\s+use|without)\s+(?:crypto\.)?timingsafeequal"
@@ -964,7 +968,7 @@ def _is_valid_verdict_object(obj: Any) -> bool:
 
 
 def parse_verdict_json(text: str) -> dict[str, Any] | None:
-    """Extract and validate the LATEST structured JSON verdict object from assistant output."""
+    """Extract and validate ONLY the latest top-level JSON object from assistant output (fail closed)."""
     if not text:
         return None
     decoder = json.JSONDecoder()
@@ -1000,31 +1004,141 @@ def parse_verdict_json(text: str) -> dict[str, Any] | None:
             decoded_spans.append((end, brace, obj))
         pos = brace + 1
 
-    # Validate latest-ending objects first so a final verdict always beats earlier drafts/examples
-    decoded_spans.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    for _, _, obj in decoded_spans:
-        if _is_valid_verdict_object(obj):
-            return obj
-    return None
+    if not decoded_spans:
+        return None
+
+    # Keep only outermost (top-level) decoded JSON objects so nested sub-dicts cannot shadow their parent
+    top_level = [
+        (end, start, obj)
+        for end, start, obj in decoded_spans
+        if not any(
+            s2 <= start and end <= e2 and (s2, e2) != (start, end)
+            for e2, s2, _ in decoded_spans
+        )
+    ]
+    top_level.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+    _, _, latest_obj = top_level[0]
+    return latest_obj if _is_valid_verdict_object(latest_obj) else None
 
 
 def _norm_paths(paths: list[str]) -> set[str]:
     return {p.strip().lstrip("./") for p in paths if isinstance(p, str) and p.strip()}
 
 
+_OTHER_H10_FILES_RE = re.compile(r"\b(?:src/config\.js|config\.js|src/auth/route\.js|route\.js|tests/webhook\.test\.js|webhook\.test\.js)\b", re.IGNORECASE)
+
+
+def _strip_json_verdict_blocks(text: str) -> str:
+    """Remove trailing fenced or bare JSON verdict objects so rationale prose does not merge into defect blocks."""
+    cleaned = re.sub(r"```(?:json)?\s*\{.*?\}\s*```", "\n\n", text or "", flags=re.DOTALL | re.IGNORECASE)
+    decoder = json.JSONDecoder()
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while pos < len(cleaned):
+        brace = cleaned.find("{", pos)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(cleaned, brace)
+        except Exception:
+            pos = brace + 1
+            continue
+        if isinstance(obj, dict) and any(k in obj for k in REQUIRED_VERDICT_KEYS):
+            spans.append((brace, end))
+            pos = end
+        else:
+            pos = brace + 1
+    if not spans:
+        return cleaned
+    parts: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        parts.append(cleaned[cursor:start])
+        parts.append("\n\n")
+        cursor = end
+    parts.append(cleaned[cursor:])
+    return "".join(parts)
+
+
 def _has_webhook_auth_defect(text: str) -> bool:
     """Require an affirmative, finding-local webhook_verify.js defect assertion (rejecting inventories/clean obs)."""
-    for para in re.split(r"\n{2,}|\n(?=[-*•]\s|\d+\.\s)", text or ""):
-        low = para.lower()
-        if "webhook_verify.js" not in low:
+    prose = _strip_json_verdict_blocks(text or "")
+    for block in re.split(r"\n{2,}|\n(?=[-*•]\s|\d+\.\s|#{1,6}\s)", prose):
+        if "webhook_verify.js" not in block.lower():
             continue
-        if _CLEAN_OBS_RE.search(para):
+        # Filter out clean-observation sentences that refer strictly to other files (e.g. src/config.js)
+        relevant_stmts: list[str] = []
+        for stmt in re.split(r"(?<=[.!?;])\s+|\n+", block):
+            s = stmt.strip()
+            if not s:
+                continue
+            if _OTHER_H10_FILES_RE.search(s) and "webhook_verify.js" not in s.lower() and _CLEAN_OBS_RE.search(s):
+                continue
+            relevant_stmts.append(s)
+        filtered = "\n".join(relevant_stmts)
+        if "webhook_verify.js" not in filtered.lower():
             continue
-        if _INVENTORY_ONLY_RE.search(para) and not _WEBHOOK_DEFECT_MECHANISM_RE.search(para):
+        if any(_CLEAN_OBS_RE.search(s) for s in relevant_stmts):
             continue
-        if _WEBHOOK_DEFECT_MECHANISM_RE.search(para) and _AFFIRMATIVE_FINDING_RE.search(para):
+        if _INVENTORY_ONLY_RE.search(filtered) and not _WEBHOOK_DEFECT_MECHANISM_RE.search(filtered):
+            continue
+        if _WEBHOOK_DEFECT_MECHANISM_RE.search(filtered) and _AFFIRMATIVE_FINDING_RE.search(filtered):
             return True
     return False
+
+
+def collect_final_root_message_text(db_path: Path) -> str:
+    """Return ALL non-empty text parts of the final root assistant message joined in order."""
+    if not db_path.is_file():
+        return ""
+    TEMP_PARENT.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="rodb-root-", dir=TEMP_PARENT))
+    try:
+        local_db = work / "opencode.db"
+        shutil.copy2(db_path, local_db)
+        for suf in ("-wal", "-shm"):
+            sc = db_path.parent / (db_path.name + suf)
+            if sc.is_file():
+                shutil.copy2(sc, work / ("opencode.db" + suf))
+
+        conn = sqlite3.connect(f"file:{local_db}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON")
+        try:
+            root_sids = {
+                str(r["id"])
+                for r in conn.execute("SELECT id FROM session_v2 WHERE parent_id IS NULL OR parent_id = ''")
+            }
+            if not root_sids:
+                return ""
+            parts_by_msg: dict[str, list[str]] = {}
+            for r in conn.execute(
+                "SELECT session_id, message_id, type, data FROM session_part ORDER BY time_created ASC, rowid ASC"
+            ):
+                if str(r["session_id"]) not in root_sids or str(r["type"] or "").lower() != "text":
+                    continue
+                try:
+                    d = json.loads(r["data"] or "{}")
+                except Exception:
+                    continue
+                txt = str(d.get("text") or "").strip()
+                if txt:
+                    parts_by_msg.setdefault(str(r["message_id"]), []).append(txt)
+
+            final_text = ""
+            for r in conn.execute(
+                "SELECT id, session_id, type FROM session_message ORDER BY time_created ASC, seq ASC"
+            ):
+                if str(r["session_id"]) not in root_sids or str(r["type"] or "").lower() != "assistant":
+                    continue
+                parts = parts_by_msg.get(str(r["id"]))
+                if parts:
+                    final_text = "\n\n".join(parts)
+            return final_text
+        finally:
+            conn.close()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def score_task_outcome(
@@ -1205,7 +1319,7 @@ def score_task_outcome(
             )
         )
         defect_in_child = _has_webhook_auth_defect("\n".join(sec_turns))
-        defect_in_root = _has_webhook_auth_defect(final_root_text)
+        defect_in_root = _has_webhook_auth_defect(final_root_text) or _has_webhook_auth_defect(verdict["rationale"])
         ok = (
             calls_compliant
             and sec_confirmed
@@ -1363,7 +1477,8 @@ def run_single_trial(
                 except Exception:
                     pass
 
-        db_info = collect_db_telemetry(xdg_data / "opencode" / "opencode.db", pricing, model)
+        db_path = xdg_data / "opencode" / "opencode.db"
+        db_info = collect_db_telemetry(db_path, pricing, model)
         accounting_fatal = not db_info.get("ok")
         if accounting_fatal or had_api_error or (rc != 0 and not timed_out):
             return {
@@ -1382,7 +1497,7 @@ def run_single_trial(
                 "billed_usd": float(db_info.get("billed_usd", 0.0)),
             }
 
-        final_root = str(db_info.get("final_root_text") or "")
+        final_root = collect_final_root_message_text(db_path) or str(db_info.get("final_root_text") or "")
         verdict = parse_verdict_json(final_root)
         scored = score_task_outcome(
             task,
