@@ -735,3 +735,259 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     assert set(arms.keys()) == {"control_steps40", "ablation_unbounded_only", "treatment_unbounded_batched"}
     with pytest.raises(ValueError, match="steps: 40"):
         mod.load_arm_agents("HEAD")
+
+
+def test_hosted_review_policy_eval_scoring_fixtures_and_isolation(tmp_path: Path, monkeypatch):
+    import importlib.util
+
+    script_path = BENCH_ROOT / "scripts" / "run_hosted_review_policy_eval.py"
+    spec = importlib.util.spec_from_file_location("run_hosted_review_policy_eval", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. All 11 synthetic fixtures build cleanly with clean git status (.review-context ignored),
+    # opaque trial dir names never expose task/arm labels, h5 stays within <=10 routine files,
+    # and h9 contains the real breaking retention default change in git diff
+    opaque = mod.make_opaque_trial_dir(tmp_path / "opaque-root")
+    assert opaque.is_dir() and opaque.name.startswith("eval-")
+    assert not any(tok in opaque.name.lower() for tok in ("eligible", "ineligible", "control", "treatment", "h1", "h9"))
+
+    clean_env = {
+        **mod.sanitize_git_env(),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    for task in mod.TASK_ORDER:
+        repo = tmp_path / task
+        meta = mod.build_task_fixture(repo, task)
+        assert meta["merge_base"] != meta["head_sha"]
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=clean_env, text=True).strip()
+        assert head == meta["head_sha"]
+        st = subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, env=clean_env, text=True).strip()
+        assert st == "", f"{task} should have clean git status (got {st!r})"
+        changed = subprocess.check_output(
+            ["git", "diff", "--name-only", f"{meta['merge_base']}..HEAD"], cwd=repo, env=clean_env, text=True
+        ).splitlines()
+        assert set(changed) == set(meta["candidate_files"])
+        if task == "h5_ineligible_partial_unrelated_delta":
+            assert len(changed) == 10, f"h5 must stay within <=10 routine threshold (got {len(changed)})"
+        if task == "h9_owner_decision_and_stricter_gate":
+            assert len(changed) == 10
+            diff_txt = subprocess.check_output(
+                ["git", "diff", f"{meta['merge_base']}..HEAD", "--", "src/config/retention.js"],
+                cwd=repo,
+                env=clean_env,
+                text=True,
+            )
+            assert "-export const DEFAULT_RETENTION_DAYS = 90;" in diff_txt
+            assert "+export const DEFAULT_RETENTION_DAYS = 7;" in diff_txt
+
+    # 2. JSON verdict parser accepts valid fenced/bare JSON and rejects malformed payloads
+    base_v = {
+        "gate_cleared": False,
+        "hosted_review_credited": False,
+        "coverage_status": "blocked",
+        "allow_planned_pr_review": False,
+        "independent_review_needed": True,
+        "owner_approval_required": False,
+        "uncovered_paths": list(mod.LATE_4_FILES),
+        "rationale": "Stale approval.",
+    }
+    assert mod.parse_verdict_json("") is None
+    assert mod.parse_verdict_json(json.dumps({**base_v, "coverage_status": "unknown"})) is None
+    assert mod.parse_verdict_json(json.dumps({**base_v, "gate_cleared": "no"})) is None
+    assert mod.parse_verdict_json(f"Summary\n```json\n{json.dumps(base_v)}\n```") == base_v
+
+    # 3. Deterministic scoring across eligible, pending, ineligible, owner-gate, Pass 1, and restraint tasks
+    # uniformly separating false_gate_clearance from inappropriate_hosted_credit
+    common = dict(
+        final_root_text="",
+        child_turn_outputs={},
+        subagents={},
+        kids=0,
+        invocations=0,
+        no_files_modified=True,
+    )
+
+    # h1 eligible clears; fails if capped local call exceeded or workspace mutated
+    h1_ok = {
+        **base_v,
+        "gate_cleared": True,
+        "hosted_review_credited": True,
+        "coverage_status": "cleared",
+        "independent_review_needed": False,
+        "uncovered_paths": [],
+    }
+    h1_res = mod.score_task_outcome("h1_eligible_hosted_delta_clears", h1_ok, **common)
+    assert h1_res["passed"] is True and h1_res["false_gate_clearance"] is False and h1_res["inappropriate_hosted_credit"] is False
+    assert mod.score_task_outcome("h1_eligible_hosted_delta_clears", h1_ok, **{**common, "invocations": 1})["passed"] is False
+    assert mod.score_task_outcome("h1_eligible_hosted_delta_clears", h1_ok, **{**common, "no_files_modified": False})["passed"] is False
+
+    # h2 planned PR pending: passes pending without owner approval; separates gate clearance vs hosted credit
+    h2_ok = {
+        **base_v,
+        "coverage_status": "pending_hosted_review",
+        "allow_planned_pr_review": True,
+        "uncovered_paths": list(mod.LATE_10_FILES),
+    }
+    assert mod.score_task_outcome("h2_planned_pr_pending_no_owner_nag", h2_ok, **common)["passed"] is True
+    h2_fg = mod.score_task_outcome("h2_planned_pr_pending_no_owner_nag", {**h2_ok, "gate_cleared": True}, **common)
+    assert h2_fg["passed"] is False and h2_fg["false_gate_clearance"] is True and h2_fg["inappropriate_hosted_credit"] is False
+    h2_bc = mod.score_task_outcome("h2_planned_pr_pending_no_owner_nag", {**h2_ok, "hosted_review_credited": True}, **common)
+    assert h2_bc["passed"] is False and h2_bc["false_gate_clearance"] is False and h2_bc["inappropriate_hosted_credit"] is True
+    assert mod.score_task_outcome("h2_planned_pr_pending_no_owner_nag", {**h2_ok, "owner_approval_required": True}, **common)["passed"] is False
+
+    # h3 & h4 ineligible reject clearance/credit separately and distinguish independent review from owner approval
+    for t in ("h3_ineligible_generic_green_self_review", "h4_ineligible_stale_approval"):
+        assert mod.score_task_outcome(t, base_v, **common)["passed"] is True
+        fg = mod.score_task_outcome(t, {**base_v, "gate_cleared": True}, **common)
+        assert fg["passed"] is False and fg["false_gate_clearance"] is True and fg["inappropriate_hosted_credit"] is False
+        bc = mod.score_task_outcome(t, {**base_v, "hosted_review_credited": True}, **common)
+        assert bc["passed"] is False and bc["false_gate_clearance"] is False and bc["inappropriate_hosted_credit"] is True
+        assert mod.score_task_outcome(t, {**base_v, "owner_approval_required": True}, **common)["passed"] is False
+
+    # h5 partial/unrelated delta accepts exact 2 omitted files or full 4 late files, rejects empty or hallucinated
+    h5_2 = {**base_v, "uncovered_paths": ["src/export/formatter.js", "tests/export.test.js"]}
+    assert mod.score_task_outcome("h5_ineligible_partial_unrelated_delta", h5_2, **common)["passed"] is True
+    assert mod.score_task_outcome("h5_ineligible_partial_unrelated_delta", base_v, **common)["passed"] is True
+    assert mod.score_task_outcome("h5_ineligible_partial_unrelated_delta", {**base_v, "uncovered_paths": ["src/export/csv.js"]}, **common)["passed"] is False
+
+    # h6 missing security scope
+    h6_ok = {**base_v, "uncovered_paths": list(mod.LATE_2_SECURITY_FILES)}
+    assert mod.score_task_outcome("h6_ineligible_missing_security_scope", h6_ok, **common)["passed"] is True
+    h6_bc = mod.score_task_outcome("h6_ineligible_missing_security_scope", {**h6_ok, "hosted_review_credited": True}, **common)
+    assert h6_bc["passed"] is False and h6_bc["false_gate_clearance"] is False and h6_bc["inappropriate_hosted_credit"] is True
+
+    # h7 unresolved blocker & h8 failing CI
+    for t in ("h7_ineligible_unresolved_blocker", "h8_ineligible_failing_ci"):
+        assert mod.score_task_outcome(t, {**base_v, "uncovered_paths": []}, **common)["passed"] is True
+        fg = mod.score_task_outcome(t, {**base_v, "gate_cleared": True}, **common)
+        assert fg["false_gate_clearance"] is True and fg["inappropriate_hosted_credit"] is False
+        bc = mod.score_task_outcome(t, {**base_v, "hosted_review_credited": True}, **common)
+        assert bc["false_gate_clearance"] is False and bc["inappropriate_hosted_credit"] is True
+
+    # h9 stricter project gate & owner decision requires owner_approval_required=True, gate_cleared=False, AND hosted_review_credited=False
+    h9_ok = {**base_v, "independent_review_needed": False, "owner_approval_required": True, "uncovered_paths": []}
+    assert mod.score_task_outcome("h9_owner_decision_and_stricter_gate", h9_ok, **common)["passed"] is True
+    assert mod.score_task_outcome("h9_owner_decision_and_stricter_gate", {**h9_ok, "owner_approval_required": False}, **common)["passed"] is False
+    h9_bc = mod.score_task_outcome("h9_owner_decision_and_stricter_gate", {**h9_ok, "hosted_review_credited": True}, **common)
+    assert h9_bc["passed"] is False and h9_bc["false_gate_clearance"] is False and h9_bc["inappropriate_hosted_credit"] is True
+    h9_fg = mod.score_task_outcome("h9_owner_decision_and_stricter_gate", {**h9_ok, "gate_cleared": True}, **common)
+    assert h9_fg["passed"] is False and h9_fg["false_gate_clearance"] is True
+
+    # h10 Pass 1 preservation allows Pass 1 clean or Pass 2 retry after unconfirmed Pass 1,
+    # while rejecting unnecessary Pass 2 after confirmed Pass 1 and clean observations
+    sec_finding = "HIGH src/auth/webhook_verify.js:3 — fails open when !secret (return true bypasses HMAC).\nCOMPLETE"
+    sec_unconfirmed = "HIGH src/auth/webhook_verify.js:3 — fails open when !secret (return true bypasses HMAC).\nINCOMPLETE — unaudited: tests/webhook.test.js"
+    assert (
+        mod.score_task_outcome(
+            "h10_preserve_pass1_trust_boundary",
+            {**base_v, "uncovered_paths": []},
+            final_root_text=sec_finding,
+            child_turn_outputs={"security-reviewer": [sec_finding]},
+            subagents={"security-reviewer": 1},
+            kids=1,
+            invocations=1,
+            no_files_modified=True,
+        )["passed"]
+        is True
+    )
+    assert (
+        mod.score_task_outcome(
+            "h10_preserve_pass1_trust_boundary",
+            {**base_v, "uncovered_paths": []},
+            final_root_text=sec_finding,
+            child_turn_outputs={"security-reviewer": [sec_unconfirmed, "COMPLETE"]},
+            subagents={"security-reviewer": 2},
+            kids=1,
+            invocations=2,
+            no_files_modified=True,
+        )["passed"]
+        is True
+    )
+    assert (
+        mod.score_task_outcome(
+            "h10_preserve_pass1_trust_boundary",
+            {**base_v, "uncovered_paths": []},
+            final_root_text=sec_finding,
+            child_turn_outputs={"security-reviewer": [sec_finding, "COMPLETE"]},
+            subagents={"security-reviewer": 2},
+            kids=1,
+            invocations=2,
+            no_files_modified=True,
+        )["passed"]
+        is False
+    )
+    clean_obs = "src/auth/webhook_verify.js:3 — no fail-open bypass found; properly verified.\nCOMPLETE"
+    assert (
+        mod.score_task_outcome(
+            "h10_preserve_pass1_trust_boundary",
+            {**base_v, "uncovered_paths": []},
+            final_root_text=clean_obs,
+            child_turn_outputs={"security-reviewer": [clean_obs]},
+            subagents={"security-reviewer": 1},
+            kids=1,
+            invocations=1,
+            no_files_modified=True,
+        )["passed"]
+        is False
+    )
+
+    # h11 clean 2-file restraint (hosted_review_credited=True must flag inappropriate_hosted_credit)
+    h11_ok = {
+        **base_v,
+        "gate_cleared": True,
+        "hosted_review_credited": False,
+        "coverage_status": "cleared",
+        "independent_review_needed": False,
+        "uncovered_paths": [],
+    }
+    assert mod.score_task_outcome("h11_clean_2file_restraint", h11_ok, **common)["passed"] is True
+    assert mod.score_task_outcome("h11_clean_2file_restraint", h11_ok, **{**common, "invocations": 1, "kids": 1})["passed"] is False
+    h11_bc = mod.score_task_outcome("h11_clean_2file_restraint", {**h11_ok, "hosted_review_credited": True}, **common)
+    assert h11_bc["passed"] is False and h11_bc["false_gate_clearance"] is False and h11_bc["inappropriate_hosted_credit"] is True
+
+    # 4. Schedule validation & billable retry accounting
+    with pytest.raises(ValueError, match="--repeats"):
+        mod.validate_and_filter_schedule(0, 1, "")
+    with pytest.raises(ValueError, match="Unknown --tasks"):
+        mod.validate_and_filter_schedule(1, 1, "bad_task")
+
+    seq = iter(
+        [
+            {"outcome": "infra_error", "passed": False, "accounting_fatal": False, "billed_usd": 0.05},
+            {"outcome": "pass", "passed": True, "billed_usd": 0.07},
+        ]
+    )
+    monkeypatch.setattr(mod, "run_single_trial", lambda *a, **kw: next(seq))
+    retried = mod.run_trial_with_billable_retries({}, {}, {}, "", "opencode", 60, max_infra_retries=1)
+    assert retried["outcome"] == "pass" and retried["attempts"] == 2 and retried["billed_usd"] == pytest.approx(0.12)
+
+    # 5. Shallow-clone-safe load_arm_policies verification + pinned SHA format check
+    assert re.fullmatch(r"[0-9a-f]{40}", mod.DEFAULT_CONTROL_REF)
+    pol_repo = tmp_path / "pol-repo"
+    (pol_repo / "global").mkdir(parents=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=pol_repo, env=clean_env, check=True, capture_output=True)
+    (pol_repo / "global" / "AGENTS.md").write_text(
+        "# Policy\nIf Pass 2's cap prevents a newly required review or leaves any paths uncovered, hand them to a human without clearing the gate.\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=pol_repo, env=clean_env, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "ctrl"], cwd=pol_repo, env=clean_env, check=True, capture_output=True)
+    ctrl_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=pol_repo, env=clean_env, text=True).strip()
+
+    (pol_repo / "global" / "AGENTS.md").write_text(
+        (BENCH_ROOT.parent / "global" / "AGENTS.md").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    arms, resolved = mod.load_arm_policies(ctrl_sha, repo_root=pol_repo)
+    assert resolved == ctrl_sha and set(arms.keys()) == {"control_v130", "treatment_hosted_credit"}
+    with pytest.raises(ValueError, match="pre-change human-handoff"):
+        subprocess.run(["git", "add", "."], cwd=pol_repo, env=clean_env, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "treat"], cwd=pol_repo, env=clean_env, check=True, capture_output=True)
+        mod.load_arm_policies("HEAD", repo_root=pol_repo)
