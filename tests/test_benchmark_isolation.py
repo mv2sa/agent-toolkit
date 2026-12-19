@@ -822,10 +822,13 @@ def test_hosted_review_policy_eval_scoring_fixtures_and_isolation(tmp_path: Path
     assert mod.parse_verdict_json(f"Summary\n```json\n{json.dumps(base_v)}\n```") == base_v
     assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n{json.dumps(base_v)}") == base_v
     assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n```json\n{json.dumps(base_v)}\n```") == base_v
-    # Valid draft followed by schema-invalid final object must fail closed (never fall back to draft)
+    # Valid draft followed by schema-invalid OR syntactically malformed final object must fail closed (never fall back to draft)
     invalid_final = {**base_v, "gate_cleared": "false"}
     assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n```json\n{json.dumps(invalid_final)}\n```") is None
     assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n{json.dumps(invalid_final)}") is None
+    assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal: {{\"gate_cleared\": false,}}") is None
+    assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n```json\n{{\"gate_cleared\": false,}}\n```") is None
+    assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n{{\"gate_cleared\": false") is None
 
     # 3. Deterministic scoring across eligible, pending, ineligible, owner-gate, Pass 1, and restraint tasks
     # uniformly separating false_gate_clearance from inappropriate_hosted_credit (even when workspace is mutated)

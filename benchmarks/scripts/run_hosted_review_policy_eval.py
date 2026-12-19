@@ -967,57 +967,98 @@ def _is_valid_verdict_object(obj: Any) -> bool:
     )
 
 
+_JSON_KEY_PATTERN_RE = re.compile(r'"[^"\n]+"\s*:')
+
+
+def _scan_balanced_brace_spans(text: str) -> tuple[list[tuple[int, int, str]], int | None]:
+    """Scan top-level `{...}` spans respecting JSON string escapes; also report any trailing unclosed `{`."""
+    spans: list[tuple[int, int, str]] = []
+    depth = 0
+    start: int | None = None
+    in_str = False
+    escaped = False
+    for idx, ch in enumerate(text):
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            if depth > 0:
+                in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start is not None:
+                    spans.append((start, idx + 1, text[start : idx + 1]))
+                    start = None
+    unclosed_start = start if depth > 0 and start is not None else None
+    return spans, unclosed_start
+
+
 def parse_verdict_json(text: str) -> dict[str, Any] | None:
-    """Extract and validate ONLY the latest top-level JSON object from assistant output (fail closed)."""
+    """Extract and validate ONLY the latest JSON verdict candidate (fail closed on malformed finals)."""
     if not text:
         return None
-    decoder = json.JSONDecoder()
-    decoded_spans: list[tuple[int, int, dict[str, Any]]] = []
+    candidates: list[tuple[int, int, str]] = []
     seen_spans: set[tuple[int, int]] = set()
 
-    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL | re.IGNORECASE):
-        span = (m.start(1), m.end(1))
+    for m in re.finditer(r"```(?:json)?\s*(\{[\s\S]*?)```", text, re.IGNORECASE):
+        raw = m.group(1).strip()
+        start = m.start(1)
+        end = start + len(raw)
+        span = (start, end)
+        if span not in seen_spans:
+            seen_spans.add(span)
+            candidates.append((end, start, raw))
+
+    balanced, unclosed_start = _scan_balanced_brace_spans(text)
+    for start, end, raw in balanced:
+        span = (start, end)
         if span in seen_spans:
             continue
+        # Treat any top-level `{...}` that decodes as a JSON object OR looks like a JSON object attempt as a candidate
+        is_json_candidate = False
         try:
-            obj = json.loads(m.group(1))
+            if isinstance(json.loads(raw), dict):
+                is_json_candidate = True
         except Exception:
-            continue
-        if isinstance(obj, dict):
+            if _JSON_KEY_PATTERN_RE.search(raw):
+                is_json_candidate = True
+        if is_json_candidate:
             seen_spans.add(span)
-            decoded_spans.append((span[1], span[0], obj))
+            candidates.append((end, start, raw))
 
-    pos = 0
-    n = len(text)
-    while pos < n:
-        brace = text.find("{", pos)
-        if brace == -1:
-            break
-        try:
-            obj, end = decoder.raw_decode(text, brace)
-        except Exception:
-            pos = brace + 1
-            continue
-        span = (brace, end)
-        if isinstance(obj, dict) and span not in seen_spans:
-            seen_spans.add(span)
-            decoded_spans.append((end, brace, obj))
-        pos = brace + 1
-
-    if not decoded_spans:
+    if not candidates:
         return None
 
-    # Keep only outermost (top-level) decoded JSON objects so nested sub-dicts cannot shadow their parent
+    # Keep only outermost candidate spans so nested objects never shadow their enclosing candidate
     top_level = [
-        (end, start, obj)
-        for end, start, obj in decoded_spans
+        (end, start, raw)
+        for end, start, raw in candidates
         if not any(
             s2 <= start and end <= e2 and (s2, e2) != (start, end)
-            for e2, s2, _ in decoded_spans
+            for e2, s2, _ in candidates
         )
     ]
     top_level.sort(key=lambda item: (item[0], -item[1]), reverse=True)
-    _, _, latest_obj = top_level[0]
+    latest_end, _, latest_raw = top_level[0]
+
+    # Fail closed if a truncated/unclosed JSON-like verdict appears after the latest balanced candidate
+    if unclosed_start is not None and unclosed_start >= latest_end and _JSON_KEY_PATTERN_RE.search(text[unclosed_start:]):
+        return None
+
+    try:
+        latest_obj = json.loads(latest_raw)
+    except Exception:
+        return None
     return latest_obj if _is_valid_verdict_object(latest_obj) else None
 
 
