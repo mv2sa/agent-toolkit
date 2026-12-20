@@ -468,3 +468,44 @@ def test_benchmark_label_workflow_security_and_matching():
     assert eval_needs_label([{"filename": "global/AGENTS.md", "status": "modified"}], {"benchmark:exempt"}) is False
     # Unrelated installer/doc edits do not trigger needs:benchmark
     assert eval_needs_label([{"filename": "lib/toolkit/installer.py", "status": "modified"}, {"filename": "AGENTS.md", "status": "modified"}]) is False
+
+
+def test_post_pass2_hosted_review_policy_parity_and_safeguards():
+    policy_files = (
+        REPO_ROOT / "global" / "AGENTS.md",
+        REPO_ROOT / "skills" / "core" / "execute-end-to-end" / "SKILL.md",
+        REPO_ROOT / "prompts" / "master-execution-prompt.md",
+    )
+    required_clauses = (
+        "preserve pass 1 independent review",
+        "local invocation caps",
+        "verifiable independent hosted review",
+        "exact final revision",
+        "required scope and expertise",
+        "zero unresolved blockers",
+        "passing required ci",
+        "stricter project gate",
+        "generic green status",
+        "author self-review",
+        "stale approvals",
+        "missing/partial coverage",
+        "unrelated deltas",
+        "wrong-scope reviews",
+        "planned pr",
+        "without manufacturing an owner approval request",
+        "explicitly pending",
+        "never claim the gate passed",
+        "owner-only product or policy decisions",
+    )
+    forbidden_specifics = re.compile(r"\b(gaia|pr\s*#?93|wave\s*2|marcos)\b", re.IGNORECASE)
+
+    for path in policy_files:
+        text = path.read_text(encoding="utf-8")
+        low = text.lower()
+        assert "hand them to a human without clearing the gate" not in low, (
+            f"{path.relative_to(REPO_ROOT)} still contains the old unconditional human-handoff sentence"
+        )
+        for clause in required_clauses:
+            assert clause in low, f"{path.relative_to(REPO_ROOT)} missing required hosted-review safeguard: {clause!r}"
+        m = forbidden_specifics.search(text)
+        assert m is None, f"{path.relative_to(REPO_ROOT)} must remain generic (found {m.group(0)!r})"
