@@ -336,6 +336,20 @@ def test_base_and_example_configs_use_valid_v2_schema_and_policies():
         for sname, scfg in mcp_servers.items():
             assert "enabled" not in scfg, f"{cfg_path.name} mcp.servers.{sname} uses V1 'enabled' instead of V2 'disabled'"
 
+        # Enforce permanent rejected-default MCP ledger (e.g. context7 must not be re-enabled by default in examples)
+        ledger = json.loads((REPO_ROOT / "manifests" / "skill-decisions.json").read_text(encoding="utf-8"))
+        rejected_mcps = {
+            m["id"]
+            for m in (ledger.get("mcp_servers") or [])
+            if m.get("status") in {"rejected", "rejected_default"}
+        }
+        for sname, scfg in mcp_servers.items():
+            if sname in rejected_mcps:
+                assert scfg.get("disabled") is True, (
+                    f"{cfg_path.name} enables rejected MCP server {sname!r} by default; "
+                    "see manifests/skill-decisions.json and docs/SKILL_EVAL_LEDGER.md."
+                )
+
     base = load_jsonc(REPO_ROOT / "configs" / "base.jsonc")
     assert "model" not in base, "configs/base.jsonc must omit hardcoded model so users choose their own default"
     assert base["agents"]["explore"]["disabled"] is True

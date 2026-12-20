@@ -1381,3 +1381,120 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
                 "tool_count",
             }
             assert mode_row["connected_tool_count"] == meta["tool_count"]
+
+
+def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path):
+    import importlib.util
+
+    script_path = BENCH_ROOT / "scripts" / "run_docs_mcp_stage1_eval.py"
+    spec = importlib.util.spec_from_file_location("run_docs_mcp_stage1_eval", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. All 4 tasks define editable files, starter + reference, and shell isolation on d1-d3
+    assert set(mod.TASK_SPECS.keys()) == set(mod.ALL_TASKS)
+    for tid, tspec in mod.TASK_SPECS.items():
+        assert tspec["editable_files"]
+        for rel in tspec["editable_files"]:
+            assert rel in tspec["workspace_files"] and rel in tspec["reference_files"]
+        if tid == "d4_routine_restraint_fp":
+            assert tspec["allow_shell"] is True
+        else:
+            assert tspec["allow_shell"] is False
+
+    # 2. collect_trial_db_metrics uses SQLite JSON1 projection, skips non-object rows,
+    # redacts private Code Mode namespaces to 'other', and fails closed on unpriced models
+    db = tmp_path / "trial.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
+    conn.execute("CREATE TABLE session_part (type TEXT, data TEXT)")
+    conn.execute("INSERT INTO session_message VALUES ('assistant', 'null', 1)")
+    conn.execute("INSERT INTO session_message VALUES ('assistant', '[]', 2)")
+    conn.execute(
+        "INSERT INTO session_message VALUES ('assistant', ?, 3)",
+        (
+            json.dumps(
+                {
+                    "model": {"id": "gpt-6-luna"},
+                    "tokens": {"input": 1000, "output": 200, "reasoning": 0, "cache": {"read": 0, "write": 1000}},
+                }
+            ),
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('assistant', ?, 4)",
+        (
+            json.dumps(
+                {
+                    "model": {"id": "gpt-6-luna"},
+                    "tokens": {"input": 100, "output": 100, "reasoning": 0, "cache": {"read": 1900, "write": 0}},
+                }
+            ),
+        ),
+    )
+    conn.execute("INSERT INTO session_part VALUES ('tool', 'null')")
+    conn.execute("INSERT INTO session_part VALUES ('tool', '[]')")
+    conn.execute(
+        "INSERT INTO session_part VALUES ('tool', ?)",
+        (
+            json.dumps(
+                {
+                    "name": "execute",
+                    "state": {
+                        "status": "completed",
+                        "input": {"code": "PRIVATE_CODE_CANARY"},
+                        "metadata": {
+                            "toolCalls": [
+                                {"tool": "context7.query-docs", "status": "completed"},
+                                {"tool": "acme_private_mcp.secret", "status": "error"},
+                            ]
+                        },
+                    },
+                }
+            ),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    pricing = mod.load_pricing()
+    tel = mod.collect_trial_db_metrics(db, pricing, "github-copilot/gpt-6-luna#high")
+    assert tel["ok"] is True
+    assert tel["steps"] == 2 and tel["billed_usd"] > 0
+    assert tel["warm_cache_hit_pct"] == 95.0
+    assert tel["docs_mcp_calls"] == 1 and tel["docs_mcp_errors"] == 0
+    assert tel["codemode_ns_calls"] == {"context7": 1, "other": 1}
+    assert tel["codemode_ns_errors"] == {"other": 1}
+    assert "acme_private_mcp" not in json.dumps(tel) and "PRIVATE_CODE_CANARY" not in json.dumps(tel)
+
+    # Unpriced model fails closed
+    bad_db = tmp_path / "unpriced.db"
+    bconn = sqlite3.connect(bad_db)
+    bconn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
+    bconn.execute("CREATE TABLE session_part (type TEXT, data TEXT)")
+    bconn.execute(
+        "INSERT INTO session_message VALUES ('assistant', ?, 1)",
+        (json.dumps({"model": {"id": "unknown-model-99"}, "tokens": {"input": 10, "output": 5}}),),
+    )
+    bconn.commit()
+    bconn.close()
+    assert mod.collect_trial_db_metrics(bad_db, pricing, "vendor/unknown-model-99")["ok"] is False
+
+    # 3. Fail-closed validator rejects infra errors & unsanitized notes
+    good_t = {"outcome": "pass", "passed": True, "billed_usd": 0.01, "note": "pass"}
+    assert mod.validate_stage1_results([good_t]) == []
+    assert len(mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}])) == 1
+    assert mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}], allow_infra_errors=True) == []
+    assert len(mod.validate_stage1_results([{**good_t, "note": "/tmp/raw/path/leak"}])) == 1
+
+    # 4. Published Stage 1 report & summary.json integrity (96 trials, 0 infra, sanitized notes only)
+    s1_dir = BENCH_ROOT / "reports" / "stage1-docs-mcp-eval"
+    assert (s1_dir / "report.md").is_file()
+    s1 = json.loads((s1_dir / "summary.json").read_text(encoding="utf-8"))
+    assert len(s1["trials"]) == 96
+    assert s1["grand_total_infra_errors"] == 0
+    assert mod.validate_stage1_results(s1["trials"]) == []
+    assert s1["summary"]["gpt-6-luna"]["control_native_web"]["passes"] == 8
+    assert s1["summary"]["gpt-6.2-sol"]["control_native_web"]["passes"] == 8
+    assert s1["summary"]["gpt-6.2-sol"]["arm_context7"]["passes"] == 7
