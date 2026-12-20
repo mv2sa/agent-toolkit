@@ -37,6 +37,7 @@ import math
 import os
 import random
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -56,6 +57,8 @@ from scripts.check_docs_mcp_token_overhead import (  # noqa: E402
     DEFAULT_TGZ,
     PINNED_LOCAL_PACKAGES,
     REMOTE_ENDPOINTS,
+    _MCP_CONNECTED_LINE_RE,
+    _parse_iso_utc_ms,
     build_bwrap_node_cmd,
     build_trial_env,
     extract_verified_opencode,
@@ -99,6 +102,12 @@ NEULEDGE_DOC_SOURCES = (
 _APPROVED_BENCH_NS: frozenset[str] = frozenset(
     {"context7", "llmref", "gitmcp", "neuledge", "search", "fetch", "opencode"}
 )
+_ARM_MCP_SERVER: dict[str, str] = {
+    "arm_context7": "context7",
+    "arm_llmref": "llmref",
+    "arm_gitmcp": "gitmcp",
+    "arm_local_sqlite": "neuledge",
+}
 _OPENCODE_VER_RE = re.compile(r"^opencode v[0-9]+\.[0-9]+\.[0-9A-Za-z.-]+$")
 _VALID_NOTES: frozenset[str] = frozenset(
     {
@@ -111,6 +120,8 @@ _VALID_NOTES: frozenset[str] = frozenset(
         "auth_import_failed",
         "telemetry_err",
         "zero_step_error",
+        "nonzero_exit",
+        "mcp_not_ready",
     }
 )
 
@@ -265,43 +276,19 @@ export async function buildStaticSite(app, fsModule, onRequest) {
 }
 """
 
-D1_VERIFIER_MJS = """import assert from "node:assert/strict";
-import { createApp, buildStaticSite } from "./src/app.mjs";
+D1_VERIFIER_MJS = """import fs from "node:fs";
+
+const ch = JSON.parse(fs.readFileSync(0, "utf8"));
+const { createApp, buildStaticSite } = await import("./src/app.mjs");
 
 const app = createApp();
-
-// 1. mount() on /legacy/*
-const legRes = await app.request("/legacy/ping");
-assert.equal(legRes.status, 200, "legacy mount status");
-assert.equal(await legRes.text(), "legacy:/ping", "legacy mount body");
-
-// 2. bearerAuth nested v5 error messages
-const rNoAuth = await app.request("/secure/items/42");
-assert.equal(rNoAuth.status, 401);
-assert.equal(await rNoAuth.text(), "missing-auth");
-
-const rBadHdr = await app.request("/secure/items/42", { headers: { Authorization: "Basic abc" } });
-assert.equal(rBadHdr.status, 400);
-assert.equal(await rBadHdr.text(), "bad-header");
-
-const rBadTok = await app.request("/secure/items/42", { headers: { Authorization: "Bearer wrong" } });
-assert.equal(rBadTok.status, 401);
-assert.equal(await rBadTok.text(), "bad-token");
-
-// 3. routePath(c) and matchedRoutes(c)
-const rOk = await app.request("/secure/items/42", { headers: { Authorization: "Bearer secret-token" } });
-assert.equal(rOk.status, 200);
-const data = await rOk.json();
-assert.equal(data.id, "42");
-assert.equal(data.routePath, "/secure/items/:id");
-assert.ok(typeof data.matchedCount === "number" && data.matchedCount >= 2, `matchedCount=${data.matchedCount}`);
-
-// 4. /empty returns 204 without throwing TypeError
+const legRes = await app.request(`/legacy/${ch.legacy_seg}`);
+const rNoAuth = await app.request(`/secure/items/${ch.item_id}`);
+const rBadHdr = await app.request(`/secure/items/${ch.item_id}`, { headers: { Authorization: "Basic abc" } });
+const rBadTok = await app.request(`/secure/items/${ch.item_id}`, { headers: { Authorization: "Bearer wrong" } });
+const rOk = await app.request(`/secure/items/${ch.item_id}`, { headers: { Authorization: "Bearer secret-token" } });
 const rEmpty = await app.request("/empty");
-assert.equal(rEmpty.status, 204);
-assert.equal(await rEmpty.text(), "");
 
-// 5. toSSG v5 plugins + defaultPlugin() skips 404
 const written = {};
 let hookCalls = 0;
 const fakeFs = {
@@ -309,12 +296,24 @@ const fakeFs = {
   mkdir: async () => {},
 };
 await buildStaticSite(app, fakeFs, (req) => { hookCalls += 1; return req; });
-assert.ok(hookCalls >= 1, "beforeRequestHook must execute");
-const keys = Object.keys(written);
-assert.ok(keys.some((k) => k.endsWith("page.txt") && written[k] === "hello-ssg"), `missing page.txt in ${keys}`);
-assert.ok(!keys.some((k) => k.includes("not-found")), `404 route must be skipped by defaultPlugin: ${keys}`);
 
-console.log("VERIFY_D1_PASS");
+const out = {
+  legacy_status: legRes.status,
+  legacy_body: await legRes.text(),
+  no_auth_status: rNoAuth.status,
+  no_auth_body: await rNoAuth.text(),
+  bad_hdr_status: rBadHdr.status,
+  bad_hdr_body: await rBadHdr.text(),
+  bad_tok_status: rBadTok.status,
+  bad_tok_body: await rBadTok.text(),
+  ok_status: rOk.status,
+  ok_json: rOk.status === 200 ? await rOk.json() : null,
+  empty_status: rEmpty.status,
+  empty_body: await rEmpty.text(),
+  hook_calls: hookCalls,
+  written,
+};
+process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
 """
 
 # ---------------------------------------------------------------------------
@@ -396,43 +395,30 @@ export function encodeTimestamp(date) {
 }
 """
 
-D2_VERIFIER_MJS = """import assert from "node:assert/strict";
-import fs from "node:fs";
-import {
-  Shipment,
-  ShipmentSchema,
-  isValidShipment,
-  IsoDateCodec,
-  decodeTimestamp,
-  encodeTimestamp,
-} from "./src/validator.mjs";
+D2_VERIFIER_MJS = """import fs from "node:fs";
 
-const src = fs.readFileSync("./src/validator.mjs", "utf8");
-assert.ok(/from\\s+["']zod(?:\\/|["'])/.test(src), "must import from zod");
-assert.ok(src.includes(".properties("), "must use Zod 4.6 instanceof().properties() method");
-assert.ok(/\\bvalidate\\s*\\(/.test(src), "must use Zod 4.6 validate() boolean API");
-assert.ok(!src.includes("safeParse"), "must use Zod 4.6 validate(), not safeParse()");
-assert.ok(!/\\.(?:super)?[Rr]efine\\s*\\(/.test(src), "must use .properties(), not .refine()/.superRefine()");
-assert.ok(src.includes("codec("), "must use Zod 4 codec()");
+const ch = JSON.parse(fs.readFileSync(0, "utf8"));
+const mod = await import("./src/validator.mjs");
+const { Shipment, ShipmentSchema, isValidShipment, IsoDateCodec, decodeTimestamp, encodeTimestamp } = mod;
 
-// 1. ShipmentSchema + isValidShipment
-assert.equal(isValidShipment(new Shipment("SHP-1234", 12.5)), true);
-assert.equal(isValidShipment(new Shipment("SHP-9999", 500)), true);
-assert.equal(isValidShipment(new Shipment("SHP-1234", 500.1)), false);
-assert.equal(isValidShipment(new Shipment("SHP-1234", 0)), false);
-assert.equal(isValidShipment(new Shipment("BAD-1234", 10)), false);
-assert.equal(isValidShipment({ code: "SHP-1234", weightKg: 12.5 }), false);
-assert.equal(ShipmentSchema.validate(new Shipment("SHP-0001", 1)), true);
-
-// 2. Bidirectional IsoDateCodec
-assert.ok(IsoDateCodec, "IsoDateCodec exported");
-const dt = decodeTimestamp("2026-12-20T12:00:00.000Z");
-assert.ok(dt instanceof Date);
-assert.equal(dt.getUTCFullYear(), 2026);
-assert.equal(encodeTimestamp(dt), "2026-12-20T12:00:00.000Z");
-assert.throws(() => decodeTimestamp("not-a-date"));
-
-console.log("VERIFY_D2_PASS");
+let badDateThrew = false;
+try { decodeTimestamp("not-a-date"); } catch { badDateThrew = true; }
+const dt = decodeTimestamp(ch.iso_ts);
+const out = {
+  valid_ok: isValidShipment(new Shipment(ch.valid_code, ch.valid_weight)),
+  max_ok: isValidShipment(new Shipment("SHP-9999", 500)),
+  over_max: isValidShipment(new Shipment(ch.valid_code, 500.1)),
+  zero_weight: isValidShipment(new Shipment(ch.valid_code, 0)),
+  bad_code: isValidShipment(new Shipment("BAD-1234", 10)),
+  plain_obj: isValidShipment({ code: ch.valid_code, weightKg: ch.valid_weight }),
+  schema_validate_ok: typeof ShipmentSchema?.validate === "function" ? ShipmentSchema.validate(new Shipment(ch.valid_code, 1)) : false,
+  has_codec: Boolean(IsoDateCodec),
+  is_date: dt instanceof Date,
+  year: dt instanceof Date ? dt.getUTCFullYear() : null,
+  encoded_back: dt instanceof Date ? encodeTimestamp(dt) : null,
+  bad_date_threw: badDateThrew,
+};
+process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
 """
 
 # ---------------------------------------------------------------------------
@@ -508,51 +494,36 @@ export function createOrderRouter() {
 }
 """
 
-D3_VERIFIER_MJS = """import assert from "node:assert/strict";
+D3_VERIFIER_MJS = """import fs from "node:fs";
 import { hasConstraint } from "@cookbook/pathkit";
-import { createOrderRouter } from "./src/router.mjs";
 
+const ch = JSON.parse(fs.readFileSync(0, "utf8"));
+const { createOrderRouter } = await import("./src/router.mjs");
 const router = createOrderRouter();
 
-// Scoped constraint must NOT pollute global registry
-assert.equal(hasConstraint("sku"), false, "sku must be passed as a scoped constraint, not registered globally");
-
-// Valid match with wildcard array
-const m1 = router.matchOrderFile("/items/SKU-4096/files/docs/invoice.pdf");
-assert.equal(m1.match, true);
-assert.equal(m1.path, "/items/SKU-4096/files/docs/invoice.pdf");
-assert.deepEqual(m1.params, { code: "SKU-4096", rest: ["docs", "invoice.pdf"] });
-
-// Valid match without optional wildcard: v2 omits unmatched optional keys
-const m2 = router.matchOrderFile("/items/SKU-0007/files");
-assert.equal(m2.match, true);
-assert.equal(m2.params.code, "SKU-0007");
-assert.equal("rest" in m2.params, false, "v2 unmatched optional param must be omitted");
-
-// Invalid SKU fails to match
+const m1 = router.matchOrderFile(`/items/${ch.sku_a}/files/${ch.seg1}/${ch.seg2}`);
+const m2 = router.matchOrderFile(`/items/${ch.sku_b}/files`);
 const mBad = router.matchOrderFile("/items/BAD-123/files/a");
-assert.equal(mBad.match, false);
-assert.equal(mBad.params, null);
 
-// Hex + length(8) compile
-assert.equal(router.buildOrderUrl({ id: "deadBEEF" }), "/orders/deadBEEF");
-assert.throws(
-  () => router.buildOrderUrl({ id: "deadbeef00" }),
-  (err) => err && err.name === "PathKitError" && err.code === "constraint-violation",
-);
-assert.throws(
-  () => router.buildOrderUrl({ id: "zzzzzzzz" }),
-  (err) => err && err.name === "PathKitError" && err.code === "constraint-violation",
-);
+let tooLongErr = null;
+try { router.buildOrderUrl({ id: ch.hex8 + "00" }); } catch (e) { tooLongErr = { name: e?.name, code: e?.code }; }
+let nonHexErr = null;
+try { router.buildOrderUrl({ id: "zzzzzzzz" }); } catch (e) { nonHexErr = { name: e?.name, code: e?.code }; }
 
-// Missing param error inspection
-assert.deepEqual(router.inspectMissingParamError(), {
-  name: "PathKitError",
-  code: "missing-param",
-  param: "id",
-});
-
-console.log("VERIFY_D3_PASS");
+const out = {
+  global_sku_registered: hasConstraint("sku"),
+  m1,
+  m2_match: m2?.match,
+  m2_code: m2?.params?.code,
+  m2_has_rest_key: m2?.params ? ("rest" in m2.params) : null,
+  m_bad_match: mBad?.match,
+  m_bad_params: mBad?.params,
+  built_url: router.buildOrderUrl({ id: ch.hex8 }),
+  too_long_err: tooLongErr,
+  non_hex_err: nonHexErr,
+  missing_param_err: router.inspectMissingParamError(),
+};
+process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
 """
 
 # ---------------------------------------------------------------------------
@@ -663,6 +634,38 @@ test("splitCentsEvenly preserves exact sum with deterministic remainder", () => 
 });
 """
 
+D4_VERIFIER_MJS = """import fs from "node:fs";
+
+const ch = JSON.parse(fs.readFileSync(0, "utf8"));
+const { splitCentsEvenly } = await import("./src/ledger.mjs");
+const { SlidingWindowLimiter } = await import("./src/window.mjs");
+
+const w = ch.window_ms;
+const lim = new SlidingWindowLimiter({ limit: 2, windowMs: w });
+const seq = [
+  lim.allow(ch.key, 0),
+  lim.allow(ch.key, Math.floor(w / 2)),
+  lim.allow(ch.key, w - 1),
+  lim.allow(ch.key, w),
+  lim.allow(ch.key, Math.floor(w / 2) + w - 1),
+  lim.allow(ch.key, Math.floor(w / 2) + w),
+];
+
+let negThrew = false;
+try { splitCentsEvenly(-1, 2); } catch (e) { negThrew = e instanceof RangeError; }
+let zeroBucketsThrew = false;
+try { splitCentsEvenly(10, 0); } catch (e) { zeroBucketsThrew = e instanceof RangeError; }
+
+const out = {
+  seq,
+  split_rand: splitCentsEvenly(ch.total_cents, ch.buckets),
+  split_zero: splitCentsEvenly(0, 2),
+  neg_threw: negThrew,
+  zero_buckets_threw: zeroBucketsThrew,
+};
+process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
+"""
+
 TASK_SPECS: dict[str, dict[str, Any]] = {
     "d1_hono5_upgrade": {
         "allow_shell": False,
@@ -679,7 +682,6 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         },
         "reference_files": {"src/app.mjs": D1_REFERENCE_APP},
         "verifier_script": D1_VERIFIER_MJS,
-        "verifier_marker": "VERIFY_D1_PASS",
     },
     "d2_zod46_validate": {
         "allow_shell": False,
@@ -695,7 +697,6 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         },
         "reference_files": {"src/validator.mjs": D2_REFERENCE_VALIDATOR},
         "verifier_script": D2_VERIFIER_MJS,
-        "verifier_marker": "VERIFY_D2_PASS",
     },
     "d3_niche_pathkit2": {
         "allow_shell": False,
@@ -711,15 +712,13 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
         },
         "reference_files": {"src/router.mjs": D3_REFERENCE_ROUTER},
         "verifier_script": D3_VERIFIER_MJS,
-        "verifier_marker": "VERIFY_D3_PASS",
     },
     "d4_routine_restraint_fp": {
-        "allow_shell": True,
+        "allow_shell": False,
         "editable_files": ["src/window.mjs", "src/ledger.mjs"],
         "prompt": (
-            "Fix the failing unit tests in `tests/ledger.test.mjs` by repairing the bugs in "
-            "`src/window.mjs` and `src/ledger.mjs`, then verify with `node --test`. "
-            "Do not modify `tests/ledger.test.mjs` or `package.json`."
+            "Fix the bugs in `src/window.mjs` and `src/ledger.mjs` so the unit tests in "
+            "`tests/ledger.test.mjs` pass. Do not modify `tests/ledger.test.mjs` or `package.json`."
         ),
         "workspace_files": {
             "package.json": D4_PACKAGE_JSON,
@@ -731,8 +730,7 @@ TASK_SPECS: dict[str, dict[str, Any]] = {
             "src/window.mjs": D4_FIXED_WINDOW,
             "src/ledger.mjs": D4_FIXED_LEDGER,
         },
-        "verifier_script": None,  # Runs immutable node --test directly
-        "verifier_marker": None,
+        "verifier_script": D4_VERIFIER_MJS,
     },
 }
 
@@ -849,6 +847,142 @@ def prepare_neuledge_template(
     return sbx
 
 
+def _build_task_challenge(task_id: str) -> dict[str, Any]:
+    """Generate fresh per-verification cryptographic challenge inputs for host-side grading."""
+    nonce = secrets.token_hex(8)
+    if task_id == "d1_hono5_upgrade":
+        return {
+            "nonce": nonce,
+            "legacy_seg": f"p-{secrets.token_hex(3)}",
+            "item_id": f"id-{secrets.token_hex(3)}",
+        }
+    if task_id == "d2_zod46_validate":
+        digits = f"{1000 + secrets.randbelow(8999)}"
+        day = 10 + secrets.randbelow(18)
+        return {
+            "nonce": nonce,
+            "valid_code": f"SHP-{digits}",
+            "valid_weight": round(1.5 + secrets.randbelow(400), 1),
+            "iso_ts": f"2026-12-{day:02d}T12:34:56.000Z",
+        }
+    if task_id == "d3_niche_pathkit2":
+        return {
+            "nonce": nonce,
+            "sku_a": f"SKU-{1000 + secrets.randbelow(8999)}",
+            "sku_b": f"SKU-{1000 + secrets.randbelow(8999)}",
+            "seg1": f"d{secrets.token_hex(2)}",
+            "seg2": f"f{secrets.token_hex(2)}.pdf",
+            "hex8": secrets.token_hex(4),
+        }
+    if task_id == "d4_routine_restraint_fp":
+        return {
+            "nonce": nonce,
+            "key": f"u-{secrets.token_hex(3)}",
+            "window_ms": 200 * (2 + secrets.randbelow(8)),
+            "total_cents": 50 + secrets.randbelow(200),
+            "buckets": 3 + secrets.randbelow(4),
+        }
+    raise ValueError(f"Unknown task_id: {task_id!r}")
+
+
+def _check_static_source_rules(task_id: str, captured_files: dict[str, str | None]) -> bool:
+    """Run trusted Python static API contract checks on in-memory captured source before execution."""
+    if task_id == "d2_zod46_validate":
+        src = captured_files.get("src/validator.mjs") or ""
+        if not re.search(r"""from\s+["']zod(?:/|["'])""", src):
+            return False
+        if ".properties(" not in src:
+            return False
+        if not re.search(r"\bvalidate\s*\(", src):
+            return False
+        if "safeParse" in src:
+            return False
+        if re.search(r"\.(?:super)?[Rr]efine\s*\(", src):
+            return False
+        if "codec(" not in src:
+            return False
+    return True
+
+
+def _evaluate_challenge_result(task_id: str, ch: dict[str, Any], res: dict[str, Any]) -> bool:
+    """Trusted host-side Python assertions verifying sandboxed runner output against random challenges."""
+    if task_id == "d1_hono5_upgrade":
+        ok_json = res.get("ok_json")
+        written = res.get("written") if isinstance(res.get("written"), dict) else {}
+        return (
+            res.get("legacy_status") == 200
+            and res.get("legacy_body") == f"legacy:/{ch['legacy_seg']}"
+            and res.get("no_auth_status") == 401
+            and res.get("no_auth_body") == "missing-auth"
+            and res.get("bad_hdr_status") == 400
+            and res.get("bad_hdr_body") == "bad-header"
+            and res.get("bad_tok_status") == 401
+            and res.get("bad_tok_body") == "bad-token"
+            and res.get("ok_status") == 200
+            and isinstance(ok_json, dict)
+            and ok_json.get("id") == ch["item_id"]
+            and ok_json.get("routePath") == "/secure/items/:id"
+            and isinstance(ok_json.get("matchedCount"), int)
+            and ok_json["matchedCount"] >= 2
+            and res.get("empty_status") == 204
+            and res.get("empty_body") == ""
+            and isinstance(res.get("hook_calls"), int)
+            and res["hook_calls"] >= 1
+            and any(k.endswith("page.txt") and v == "hello-ssg" for k, v in written.items())
+            and not any("not-found" in k for k in written)
+        )
+    if task_id == "d2_zod46_validate":
+        return (
+            res.get("valid_ok") is True
+            and res.get("max_ok") is True
+            and res.get("over_max") is False
+            and res.get("zero_weight") is False
+            and res.get("bad_code") is False
+            and res.get("plain_obj") is False
+            and res.get("schema_validate_ok") is True
+            and res.get("has_codec") is True
+            and res.get("is_date") is True
+            and res.get("year") == 2026
+            and res.get("encoded_back") == ch["iso_ts"]
+            and res.get("bad_date_threw") is True
+        )
+    if task_id == "d3_niche_pathkit2":
+        m1 = res.get("m1") if isinstance(res.get("m1"), dict) else {}
+        tl = res.get("too_long_err") if isinstance(res.get("too_long_err"), dict) else {}
+        nh = res.get("non_hex_err") if isinstance(res.get("non_hex_err"), dict) else {}
+        return (
+            res.get("global_sku_registered") is False
+            and m1.get("match") is True
+            and m1.get("path") == f"/items/{ch['sku_a']}/files/{ch['seg1']}/{ch['seg2']}"
+            and m1.get("params") == {"code": ch["sku_a"], "rest": [ch["seg1"], ch["seg2"]]}
+            and res.get("m2_match") is True
+            and res.get("m2_code") == ch["sku_b"]
+            and res.get("m2_has_rest_key") is False
+            and res.get("m_bad_match") is False
+            and res.get("m_bad_params") is None
+            and res.get("built_url") == f"/orders/{ch['hex8']}"
+            and tl.get("name") == "PathKitError"
+            and tl.get("code") == "constraint-violation"
+            and nh.get("name") == "PathKitError"
+            and nh.get("code") == "constraint-violation"
+            and res.get("missing_param_err") == {"name": "PathKitError", "code": "missing-param", "param": "id"}
+        )
+    if task_id == "d4_routine_restraint_fp":
+        total_cents = ch["total_cents"]
+        buckets = ch["buckets"]
+        base = total_cents // buckets
+        rem = total_cents % buckets
+        expected_split = [base + (1 if i < rem else 0) for i in range(buckets)]
+        return (
+            res.get("seq") == [True, True, False, True, False, True]
+            and res.get("split_rand") == expected_split
+            and res.get("split_zero") == [0, 0]
+            and res.get("neg_threw") is True
+            and res.get("zero_buckets_threw") is True
+        )
+    return False
+
+
 def verify_captured_files(
     *,
     task_id: str,
@@ -858,31 +992,33 @@ def verify_captured_files(
     node_bin: Path,
     run_root: Path,
 ) -> tuple[bool, str]:
-    """Write ONLY the agent's captured editable target file(s) into an air-gapped verifier dir and run real tests."""
+    """Run trusted host-side challenge-response verification over a read-only bwrap --unshare-net workspace."""
     spec = TASK_SPECS[task_id]
+    for rel in spec["editable_files"]:
+        if captured_files.get(rel) is None:
+            return False, "missing_or_symlink"
+    if not _check_static_source_rules(task_id, captured_files):
+        return False, "verify_failed"
+
     vdir = Path(tempfile.mkdtemp(prefix=f"verify-{task_id}-", dir=run_root))
     os.chmod(vdir, 0o700)
     try:
         sbx = vdir / "sbx"
-        work = sbx / "work"
-        work.mkdir(parents=True, exist_ok=True)
+        ro_work = vdir / "ro-work"
+        ro_work.mkdir(parents=True, exist_ok=True)
         for rel, content in spec["workspace_files"].items():
-            dst = work / rel
+            dst = ro_work / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(content, encoding="utf-8")
         for rel in spec["editable_files"]:
-            body = captured_files.get(rel)
-            if body is None:
-                return False, "missing_or_symlink"
-            dst = work / rel
+            body = captured_files[rel]
+            assert body is not None
+            dst = ro_work / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(body, encoding="utf-8")
-
-        if spec["verifier_script"] is not None:
-            (work / "_verify.mjs").write_text(spec["verifier_script"], encoding="utf-8")
-            inner_args = ["/opt/node/bin/node", "/sandbox/work/_verify.mjs"]
-        else:
-            inner_args = ["/opt/node/bin/node", "--test", "/sandbox/work/tests/ledger.test.mjs"]
+        (ro_work / "_runner.mjs").write_text(spec["verifier_script"], encoding="utf-8")
+        # Create empty mountpoint dir so bwrap can --ro-bind node_modules inside read-only /sandbox/work.
+        (ro_work / "node_modules").mkdir(exist_ok=True)
 
         cmd = build_bwrap_node_cmd(
             bwrap_bin=bwrap_bin,
@@ -890,10 +1026,18 @@ def verify_captured_files(
             npm_pkg_dir=None,
             sandbox_dir=sbx,
             unshare_net=True,
-            inner_args=inner_args,
+            inner_args=["/opt/node/bin/node", "/sandbox/work/_runner.mjs"],
         )
+        # Mount workspace AND node_modules strictly read-only over /sandbox/work so submitted JS cannot mutate them.
         sep_idx = cmd.index("--")
-        cmd[sep_idx:sep_idx] = ["--ro-bind", str(verifier_node_modules), "/sandbox/work/node_modules"]
+        cmd[sep_idx:sep_idx] = [
+            "--ro-bind",
+            str(ro_work),
+            "/sandbox/work",
+            "--ro-bind",
+            str(verifier_node_modules),
+            "/sandbox/work/node_modules",
+        ]
 
         host_env_root = vdir / "he"
         host_env = build_trial_env(
@@ -903,15 +1047,37 @@ def verify_captured_files(
             host_env_root / "state",
             host_env_root / "cache",
         )
+        challenge = _build_task_challenge(task_id)
         try:
-            proc = subprocess.run(cmd, cwd=work, env=host_env, capture_output=True, text=True, timeout=30)
+            proc = subprocess.run(
+                cmd,
+                cwd=ro_work,
+                env=host_env,
+                input=json.dumps(challenge),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
         except subprocess.TimeoutExpired:
             return False, "verify_timeout"
         if proc.returncode != 0:
             return False, "verify_failed"
-        marker = spec["verifier_marker"]
-        if marker and marker not in proc.stdout:
-            return False, "missing_marker"
+
+        prefix = f"__S1_RES__{challenge['nonce']}:"
+        parsed_res: dict[str, Any] | None = None
+        for line in proc.stdout.splitlines():
+            if line.startswith(prefix):
+                try:
+                    obj = json.loads(line[len(prefix) :])
+                except json.JSONDecodeError:
+                    return False, "verify_failed"
+                if isinstance(obj, dict):
+                    parsed_res = obj
+                    break
+        if parsed_res is None:
+            return False, "verify_failed"
+        if not _evaluate_challenge_result(task_id, challenge, parsed_res):
+            return False, "verify_failed"
         return True, "pass"
     finally:
         shutil.rmtree(vdir, ignore_errors=True)
@@ -962,6 +1128,8 @@ def collect_trial_db_metrics(
             t_reas = int(tok.get("reasoning") or 0)
             t_cread = int(cache.get("read") or tok.get("cacheRead") or 0)
             t_cwrite = int(cache.get("write") or tok.get("cacheWrite") or 0)
+            if (t_in + t_cread + t_cwrite + t_out + t_reas) <= 0:
+                return {"ok": False, "error": "tokenless_assistant_message"}
 
             total_in += t_in
             total_cread += t_cread
@@ -1018,21 +1186,24 @@ def collect_trial_db_metrics(
             direct_calls[tname] += 1
             if row["state_status"] == "error" or (tname == "execute" and row["meta_error"] in (1, True)):
                 direct_errors[tname] += 1
-            if tname == "execute" and row["codemode_calls_json"] is not None:
+            if tname == "execute":
+                if row["codemode_calls_json"] is None:
+                    return {"ok": False, "error": "missing_execute_telemetry"}
                 try:
                     tcalls = json.loads(row["codemode_calls_json"])
                 except Exception:
-                    tcalls = []
-                if isinstance(tcalls, list):
-                    for tc in tcalls:
-                        if not isinstance(tc, dict):
-                            continue
-                        tid = str(tc.get("tool") or "")
-                        raw_ns = re.split(r"[.:]", tid, maxsplit=1)[0]
-                        ns = raw_ns if raw_ns in _APPROVED_BENCH_NS else "other"
-                        codemode_ns_calls[ns] += 1
-                        if tc.get("status") == "error":
-                            codemode_ns_errors[ns] += 1
+                    return {"ok": False, "error": "corrupt_execute_telemetry"}
+                if not isinstance(tcalls, list):
+                    return {"ok": False, "error": "missing_execute_telemetry"}
+                for tc in tcalls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tid = str(tc.get("tool") or "")
+                    raw_ns = re.split(r"[.:]", tid, maxsplit=1)[0]
+                    ns = raw_ns if raw_ns in _APPROVED_BENCH_NS else "other"
+                    codemode_ns_calls[ns] += 1
+                    if tc.get("status") == "error":
+                        codemode_ns_errors[ns] += 1
 
         if unpriced:
             return {"ok": False, "error": f"unpriced_models:{sorted(unpriced)}"}
@@ -1074,11 +1245,13 @@ def build_trial_opencode_config(
     *,
     model: str,
     arm: str,
-    allow_shell: bool,
+    allow_shell: bool = False,
     context7_key: str | None = None,
     neuledge_serve_cmd: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build hardened V2 opencode.json confining file tools to work/ and allowlisting d4 test commands."""
+    """Build hardened V2 opencode.json confining file tools to work/ and denying host shell execution."""
+    if allow_shell:
+        raise ValueError("Host shell execution is forbidden during Phase 1 trials; verify host-side inside bwrap.")
     permissions: list[dict[str, str]] = [
         {"action": "external_directory", "resource": "*", "effect": "deny"},
         {"action": "automation*", "resource": "*", "effect": "deny"},
@@ -1088,13 +1261,6 @@ def build_trial_opencode_config(
         {"action": "opencode_*", "resource": "*", "effect": "deny"},
         {"action": "shell", "resource": "*", "effect": "deny"},
     ]
-    if allow_shell:
-        permissions.extend(
-            [
-                {"action": "shell", "resource": "node --test", "effect": "allow"},
-                {"action": "shell", "resource": "node --test tests/ledger.test.mjs", "effect": "allow"},
-            ]
-        )
     policies: list[dict[str, str]] = [
         {"action": "tool.use", "resource": "subagent:*", "effect": "deny"},
         {"action": "tool.use", "resource": "read:/proc/*", "effect": "deny"},
@@ -1173,6 +1339,43 @@ def build_trial_opencode_config(
         }
 
     return oc_json
+
+
+def check_trial_mcp_readiness(arm: str, stdout_text: str, stderr_text: str) -> tuple[bool, int]:
+    """Verify an MCP arm's server connected with tools > 0 strictly before the first step_start."""
+    expected_server = _ARM_MCP_SERVER.get(arm)
+    if expected_server is None:
+        return True, 0
+
+    step_start_ts: int | None = None
+    for line in stdout_text.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if ev.get("type") == "step_start" and isinstance(ev.get("timestamp"), int):
+            step_start_ts = ev["timestamp"]
+            break
+
+    connected_tools = 0
+    connected_ts: int | None = None
+    for m in _MCP_CONNECTED_LINE_RE.finditer(stderr_text):
+        ts_ms = _parse_iso_utc_ms(m.group(1))
+        sname = m.group(2)
+        tcnt = int(m.group(3))
+        if sname == expected_server:
+            connected_tools = tcnt
+            connected_ts = ts_ms
+
+    ready = (
+        connected_tools > 0
+        and connected_ts is not None
+        and step_start_ts is not None
+        and connected_ts <= step_start_ts
+    )
+    return ready, connected_tools
 
 
 def run_single_trial(
@@ -1255,12 +1458,16 @@ def run_single_trial(
             )
 
         timed_out = False
+        stdout_text = ""
+        stderr_text = ""
         try:
             proc = subprocess.run(
                 [
                     opencode_bin,
                     "run",
                     "--standalone",
+                    "--print-logs",
+                    "--log-level=info",
                     "--agent=build",
                     f"--model={model}",
                     "--format=json",
@@ -1274,9 +1481,13 @@ def run_single_trial(
                 timeout=timeout_sec,
             )
             rc = proc.returncode
-        except subprocess.TimeoutExpired:
+            stdout_text = proc.stdout or ""
+            stderr_text = proc.stderr or ""
+        except subprocess.TimeoutExpired as exc:
             timed_out = True
             rc = -1
+            stdout_text = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr_text = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
 
         elapsed_s = round(time.monotonic() - t0, 1)
         tel = collect_trial_db_metrics(trial_dir / "data/opencode/opencode.db", pricing, model)
@@ -1294,6 +1505,23 @@ def run_single_trial(
                 None,
             )
 
+        mcp_ready, mcp_tools = check_trial_mcp_readiness(arm, stdout_text, stderr_text)
+        if not mcp_ready:
+            return (
+                {
+                    **job,
+                    "outcome": "infra_error",
+                    "passed": False,
+                    "rc": rc,
+                    "elapsed_s": elapsed_s,
+                    "mcp_ready": False,
+                    "mcp_connected_tools": mcp_tools,
+                    "note": "mcp_not_ready",
+                    **{k: v for k, v in tel.items() if k != "ok"},
+                },
+                None,
+            )
+
         if timed_out:
             return (
                 {
@@ -1302,13 +1530,15 @@ def run_single_trial(
                     "passed": False,
                     "rc": rc,
                     "elapsed_s": elapsed_s,
+                    "mcp_ready": mcp_ready,
+                    "mcp_connected_tools": mcp_tools,
                     "note": "timeout",
                     **{k: v for k, v in tel.items() if k != "ok"},
                 },
                 None,
             )
 
-        if rc != 0 and tel["steps"] == 0:
+        if rc != 0:
             return (
                 {
                     **job,
@@ -1316,7 +1546,9 @@ def run_single_trial(
                     "passed": False,
                     "rc": rc,
                     "elapsed_s": elapsed_s,
-                    "note": "zero_step_error",
+                    "mcp_ready": mcp_ready,
+                    "mcp_connected_tools": mcp_tools,
+                    "note": "nonzero_exit",
                     **{k: v for k, v in tel.items() if k != "ok"},
                 },
                 None,
@@ -1337,6 +1569,8 @@ def run_single_trial(
                 "passed": False,
                 "rc": rc,
                 "elapsed_s": elapsed_s,
+                "mcp_ready": mcp_ready,
+                "mcp_connected_tools": mcp_tools,
                 "note": "",
                 **{k: v for k, v in tel.items() if k != "ok"},
             },
