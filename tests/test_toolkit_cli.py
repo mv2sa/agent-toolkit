@@ -209,21 +209,199 @@ def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
             now_ms,
         ),
     )
+    old_session_ms = now_ms - 10 * 86400 * 1000
+    conn.execute("INSERT INTO session_v2 VALUES ('s_old', NULL, 'build', '{}', ?)", (old_session_ms,))
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m2', 's1', 'tool', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "name": "execute",
+                    "state": {
+                        "status": "completed",
+                        "input": {"code": "const secret = 'PRIVATE_CODE_PAYLOAD'; await tools.context7['query-docs']();"},
+                        "metadata": {
+                            "toolCalls": [
+                                {
+                                    "tool": "context7.resolve-library-id",
+                                    "status": "completed",
+                                    "input": {"libraryName": "PRIVATE_INTERNAL_LIB"},
+                                },
+                                {
+                                    "tool": "context7.query-docs",
+                                    "status": "error",
+                                    "input": {"query": "SECRET_QUERY_TEXT"},
+                                },
+                                {
+                                    "tool": "acme_internal_mcp.query_payroll",
+                                    "status": "error",
+                                },
+                                {
+                                    "tool": "bad tool name with spaces / secret",
+                                    "status": "completed",
+                                },
+                                {
+                                    "tool": "path/like/secret-file",
+                                    "status": "completed",
+                                },
+                            ]
+                        },
+                    },
+                }
+            ),
+            now_ms,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m2', 's1', 'tool', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "name": "webfetch",
+                    "state": {
+                        "status": "error",
+                        "input": {"url": "https://private.internal/secret-path"},
+                        "error": {"message": "SENSITIVE_ERROR_BODY"},
+                    },
+                }
+            ),
+            now_ms,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m2', 's1', 'tool', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "name": "private_corp_tool",
+                    "state": {"status": "error"},
+                }
+            ),
+            now_ms,
+        ),
+    )
+    # Recent tool activity inside a 10-day-old session MUST still be counted in a 7-day window!
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m_old', 's_old', 'tool', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "name": "execute",
+                    "state": {
+                        "status": "completed",
+                        "metadata": {
+                            "toolCalls": [
+                                {"tool": "context7.resolve-library-id", "status": "error"},
+                            ]
+                        },
+                    },
+                }
+            ),
+            now_ms,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m_old', 's_old', 'tool', ?, ?)",
+        (
+            json.dumps({"name": "shell", "state": {"status": "error"}}),
+            now_ms,
+        ),
+    )
+    # Non-object valid JSON rows (null, [], scalar) in session_part and session_message must be skipped cleanly
+    conn.execute("INSERT INTO session_message VALUES ('m_null', 's1', 'assistant', 'null', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_message VALUES ('m_arr', 's1', 'assistant', '[]', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_part VALUES ('m2', 's1', 'tool', 'null', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_part VALUES ('m2', 's1', 'tool', '[]', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_part VALUES ('m_old', 's_old', 'tool', '\"just-a-string\"', ?)", (now_ms,))
     conn.commit()
     conn.close()
 
     # Make DB and parent dir strictly read-only to prove zero write attempts (no wal_checkpoint!)
     os.chmod(db_path, 0o444)
     try:
-        out = export_readonly_telemetry(db_path, days=30)
+        out = export_readonly_telemetry(db_path, days=7)
         assert out["present"] is True
+        assert out["schema_version"] == 2
+        assert out["totals"]["root_sessions"] == 1
         assert out["totals"]["assistant_steps"] == 1
         assert out["totals"]["cache_hit_rate"] == 0.9
+        # Direct tool_calls and tool_errors align on both part-timestamp window and key set
+        assert list(out["tool_calls"].keys()) == list(out["tool_errors"].keys())
+        assert out["tool_calls"] == {"execute": 2, "other": 1, "shell": 1, "webfetch": 1}
+        assert out["tool_errors"] == {"execute": 0, "other": 1, "shell": 1, "webfetch": 1}
+        assert out["tool_omitted"] == {"calls": 0, "errors": 0}
+        cm = out["codemode"]
+        assert cm["execute_parts_total"] == 2
+        assert cm["execute_parts_with_metadata"] == 2
+        assert cm["execute_parts_with_calls"] == 2
+        # calls and errors MUST share the exact same displayed key set
+        assert list(cm["calls"].keys()) == list(cm["errors"].keys())
+        assert cm["calls"]["context7.resolve-library-id"] == 2
+        assert cm["errors"]["context7.resolve-library-id"] == 1
+        assert cm["calls"]["context7.query-docs"] == 1
+        assert cm["errors"]["context7.query-docs"] == 1
+        assert cm["calls"]["other"] == 3
+        assert cm["errors"]["other"] == 1
+        assert cm["omitted"] == {"calls": 0, "errors": 0}
+        assert cm["by_namespace"]["context7"] == {"calls": 3, "errors": 2}
+        assert cm["by_namespace"]["other"] == {"calls": 3, "errors": 1}
+        # Only check redacted new counters + full export for private aliases/payloads
+        raw_new = json.dumps({"tool_errors": out["tool_errors"], "codemode": out["codemode"], "totals": out["totals"]})
+        assert "acme_internal_mcp" not in raw_new
+        assert "query_payroll" not in raw_new
+        assert "private_corp_tool" not in raw_new
         raw = json.dumps(out)
         assert synth_tok not in raw
         assert "PRIVATE USER PROMPT" not in raw
+        assert "PRIVATE_CODE_PAYLOAD" not in raw
+        assert "PRIVATE_INTERNAL_LIB" not in raw
+        assert "SECRET_QUERY_TEXT" not in raw
+        assert "SENSITIVE_ERROR_BODY" not in raw
+        assert "private.internal" not in raw
+        assert "secret-file" not in raw
+        assert "acme_internal_mcp" not in raw
+        assert "query_payroll" not in raw
+        assert "private_corp_tool" not in raw
     finally:
         os.chmod(db_path, 0o644)
+
+
+def test_readonly_telemetry_aligns_codemode_calls_errors_and_omitted(tmp_path: Path):
+    from lib.toolkit.telemetry import APPROVED_PUBLIC_CODEMODE_TOOLS
+
+    db_path = tmp_path / "opencode-trunc.db"
+    conn = sqlite3.connect(str(db_path))
+    now_ms = int(time.time() * 1000)
+    conn.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        CREATE TABLE session_part (message_id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    conn.execute("INSERT INTO session_v2 VALUES ('s1', NULL, 'build', '{}', ?)", (now_ms,))
+    tools_sorted = sorted(APPROVED_PUBLIC_CODEMODE_TOOLS)
+    assert len(tools_sorted) >= 35
+    calls_payload = []
+    # First 30 tools get 2 completed calls each; tools 30..34 get 1 call (last two with errors)
+    for idx, tid in enumerate(tools_sorted[:35]):
+        if idx < 30:
+            calls_payload.append({"tool": tid, "status": "completed"})
+            calls_payload.append({"tool": tid, "status": "completed"})
+        else:
+            calls_payload.append({"tool": tid, "status": "error" if idx >= 33 else "completed"})
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m1', 's1', 'tool', ?, ?)",
+        (json.dumps({"name": "execute", "state": {"status": "completed", "metadata": {"toolCalls": calls_payload}}}), now_ms),
+    )
+    conn.commit()
+    conn.close()
+
+    out = export_readonly_telemetry(db_path, days=30)
+    cm = out["codemode"]
+    assert len(cm["calls"]) == 30
+    assert list(cm["calls"].keys()) == list(cm["errors"].keys())
+    assert cm["omitted"] == {"calls": 5, "errors": 2}
 
 
 def test_strip_jsonc_preserves_commas_inside_strings():
