@@ -49,6 +49,7 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 0,
         "total_webfetch_calls": 0,
+        "total_codemode_fetch_calls": 0,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 1,
@@ -104,6 +105,7 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 12,
         "total_webfetch_calls": 26,
+        "total_codemode_fetch_calls": 0,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
@@ -159,6 +161,7 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 0,
         "total_webfetch_calls": 0,
+        "total_codemode_fetch_calls": 0,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
@@ -214,6 +217,7 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 9,
         "total_webfetch_calls": 28,
+        "total_codemode_fetch_calls": 12,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
@@ -234,7 +238,7 @@
             "total": 2,
             "billed_usd": 0.0205,
             "docs_mcp_calls": 4,
-            "web_calls": 10
+            "web_calls": 22
           },
           "d4_routine_restraint_fp": {
             "passes": 2,
@@ -269,6 +273,7 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 13,
         "total_webfetch_calls": 18,
+        "total_codemode_fetch_calls": 3,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
@@ -289,7 +294,7 @@
             "total": 2,
             "billed_usd": 0.0156,
             "docs_mcp_calls": 0,
-            "web_calls": 8
+            "web_calls": 11
           },
           "d4_routine_restraint_fp": {
             "passes": 2,
@@ -324,6 +329,7 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 12,
         "total_webfetch_calls": 33,
+        "total_codemode_fetch_calls": 0,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
@@ -381,6 +387,7 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 0,
         "total_webfetch_calls": 0,
+        "total_codemode_fetch_calls": 0,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 1,
@@ -436,27 +443,28 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 1,
         "total_webfetch_calls": 80,
+        "total_codemode_fetch_calls": 38,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.2546,
             "docs_mcp_calls": 0,
-            "web_calls": 34
+            "web_calls": 43
           },
           "d2_zod46_validate": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.3054,
             "docs_mcp_calls": 0,
-            "web_calls": 10
+            "web_calls": 36
           },
           "d3_niche_pathkit2": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.7402,
             "docs_mcp_calls": 0,
-            "web_calls": 37
+            "web_calls": 40
           },
           "d4_routine_restraint_fp": {
             "passes": 2,
@@ -491,27 +499,28 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 0,
         "total_webfetch_calls": 22,
+        "total_codemode_fetch_calls": 110,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.3071,
             "docs_mcp_calls": 8,
-            "web_calls": 0
+            "web_calls": 74
           },
           "d2_zod46_validate": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.245,
             "docs_mcp_calls": 8,
-            "web_calls": 2
+            "web_calls": 25
           },
           "d3_niche_pathkit2": {
             "passes": 1,
             "total": 2,
             "billed_usd": 0.5132,
             "docs_mcp_calls": 8,
-            "web_calls": 20
+            "web_calls": 33
           },
           "d4_routine_restraint_fp": {
             "passes": 2,
@@ -546,27 +555,28 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 0,
         "total_webfetch_calls": 30,
+        "total_codemode_fetch_calls": 105,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.3279,
             "docs_mcp_calls": 6,
-            "web_calls": 23
+            "web_calls": 59
           },
           "d2_zod46_validate": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.2429,
             "docs_mcp_calls": 6,
-            "web_calls": 3
+            "web_calls": 39
           },
           "d3_niche_pathkit2": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.3901,
             "docs_mcp_calls": 4,
-            "web_calls": 4
+            "web_calls": 37
           },
           "d4_routine_restraint_fp": {
             "passes": 2,
@@ -601,27 +611,28 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 1,
         "total_webfetch_calls": 27,
+        "total_codemode_fetch_calls": 106,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.2692,
             "docs_mcp_calls": 0,
-            "web_calls": 6
+            "web_calls": 57
           },
           "d2_zod46_validate": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.2244,
             "docs_mcp_calls": 0,
-            "web_calls": 5
+            "web_calls": 46
           },
           "d3_niche_pathkit2": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.4605,
             "docs_mcp_calls": 0,
-            "web_calls": 17
+            "web_calls": 31
           },
           "d4_routine_restraint_fp": {
             "passes": 2,
@@ -656,27 +667,28 @@
         "total_docs_mcp_errors": 0,
         "total_websearch_calls": 1,
         "total_webfetch_calls": 35,
+        "total_codemode_fetch_calls": 82,
         "per_task": {
           "d1_hono5_upgrade": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.3137,
             "docs_mcp_calls": 11,
-            "web_calls": 14
+            "web_calls": 46
           },
           "d2_zod46_validate": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.3499,
             "docs_mcp_calls": 6,
-            "web_calls": 8
+            "web_calls": 29
           },
           "d3_niche_pathkit2": {
             "passes": 2,
             "total": 2,
             "billed_usd": 0.4269,
             "docs_mcp_calls": 0,
-            "web_calls": 14
+            "web_calls": 43
           },
           "d4_routine_restraint_fp": {
             "passes": 2,
@@ -712,7 +724,8 @@
         "search": 2,
         "context7": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -736,7 +749,8 @@
         "search": 3,
         "context7": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -760,7 +774,8 @@
         "search": 2,
         "context7": 3
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -784,7 +799,8 @@
         "search": 3,
         "context7": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -808,7 +824,8 @@
         "search": 3,
         "context7": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -832,7 +849,8 @@
         "search": 2,
         "context7": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -853,7 +871,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -874,7 +893,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -897,7 +917,8 @@
       "codemode_ns_calls": {
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -920,7 +941,8 @@
       "codemode_ns_calls": {
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -941,7 +963,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -964,7 +987,8 @@
       "codemode_ns_calls": {
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -987,7 +1011,8 @@
       "codemode_ns_calls": {
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1011,7 +1036,8 @@
         "fetch": 3,
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 3
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1032,7 +1058,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1053,7 +1080,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1077,7 +1105,8 @@
         "search": 3,
         "llmref": 7
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1101,7 +1130,8 @@
         "search": 2,
         "llmref": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1125,7 +1155,8 @@
         "search": 1,
         "llmref": 7
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1149,7 +1180,8 @@
         "search": 2,
         "llmref": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1174,7 +1206,8 @@
         "llmref": 2,
         "fetch": 12
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 12
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1198,7 +1231,8 @@
         "search": 2,
         "llmref": 2
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1219,7 +1253,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1240,7 +1275,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1263,7 +1299,8 @@
       "codemode_ns_calls": {
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1286,7 +1323,8 @@
       "codemode_ns_calls": {
         "search": 2
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1309,7 +1347,8 @@
       "codemode_ns_calls": {
         "search": 2
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1332,7 +1371,8 @@
       "codemode_ns_calls": {
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1355,7 +1395,8 @@
       "codemode_ns_calls": {
         "search": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1378,7 +1419,8 @@
       "codemode_ns_calls": {
         "search": 2
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1399,7 +1441,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1420,7 +1463,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1441,7 +1485,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1462,7 +1507,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1483,7 +1529,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1504,7 +1551,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1525,7 +1573,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1546,7 +1595,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1567,7 +1617,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1588,7 +1639,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1609,7 +1661,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1630,7 +1683,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1651,7 +1705,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -1672,7 +1727,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1693,7 +1749,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1714,7 +1771,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1735,7 +1793,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1756,7 +1815,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1781,7 +1841,8 @@
         "context7": 4,
         "fetch": 45
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 45
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1806,7 +1867,8 @@
         "context7": 4,
         "fetch": 29
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 29
     },
     {
       "task": "d2_zod46_validate",
@@ -1831,7 +1893,8 @@
         "context7": 4,
         "fetch": 9
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 9
     },
     {
       "task": "d2_zod46_validate",
@@ -1856,7 +1919,8 @@
         "context7": 4,
         "fetch": 14
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 14
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1881,7 +1945,8 @@
         "context7": 4,
         "fetch": 12
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 12
     },
     {
       "task": "d3_niche_pathkit2",
@@ -1906,7 +1971,8 @@
         "context7": 4,
         "fetch": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 1
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1927,7 +1993,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -1948,7 +2015,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1972,7 +2040,8 @@
         "search": 2,
         "fetch": 24
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 24
     },
     {
       "task": "d1_hono5_upgrade",
@@ -1996,7 +2065,8 @@
         "search": 2,
         "fetch": 27
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 27
     },
     {
       "task": "d2_zod46_validate",
@@ -2020,7 +2090,8 @@
         "search": 2,
         "fetch": 21
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 21
     },
     {
       "task": "d2_zod46_validate",
@@ -2044,7 +2115,8 @@
         "search": 2,
         "fetch": 20
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 20
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2067,7 +2139,8 @@
       "codemode_ns_calls": {
         "search": 2
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2091,7 +2164,8 @@
         "search": 2,
         "fetch": 14
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 14
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2112,7 +2186,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2133,7 +2208,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2158,7 +2234,8 @@
         "llmref": 3,
         "fetch": 36
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 36
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2182,7 +2259,8 @@
         "search": 3,
         "llmref": 3
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -2207,7 +2285,8 @@
         "llmref": 3,
         "fetch": 14
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 14
     },
     {
       "task": "d2_zod46_validate",
@@ -2232,7 +2311,8 @@
         "llmref": 3,
         "fetch": 22
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 22
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2257,7 +2337,8 @@
         "llmref": 2,
         "fetch": 13
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 13
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2282,7 +2363,8 @@
         "llmref": 2,
         "fetch": 20
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 20
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2303,7 +2385,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2324,7 +2407,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2349,7 +2433,8 @@
         "neuledge": 2,
         "fetch": 1
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 1
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2374,7 +2459,8 @@
         "neuledge": 9,
         "fetch": 31
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 31
     },
     {
       "task": "d2_zod46_validate",
@@ -2399,7 +2485,8 @@
         "neuledge": 3,
         "fetch": 11
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 11
     },
     {
       "task": "d2_zod46_validate",
@@ -2424,7 +2511,8 @@
         "neuledge": 3,
         "fetch": 10
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 10
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2448,7 +2536,8 @@
         "search": 2,
         "fetch": 4
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 4
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2472,7 +2561,8 @@
         "search": 2,
         "fetch": 25
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 25
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2493,7 +2583,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2514,7 +2605,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2535,7 +2627,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2558,7 +2651,8 @@
       "codemode_ns_calls": {
         "fetch": 9
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 9
     },
     {
       "task": "d2_zod46_validate",
@@ -2581,7 +2675,8 @@
       "codemode_ns_calls": {
         "fetch": 12
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 12
     },
     {
       "task": "d2_zod46_validate",
@@ -2604,7 +2699,8 @@
       "codemode_ns_calls": {
         "fetch": 14
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 14
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2627,7 +2723,8 @@
       "codemode_ns_calls": {
         "fetch": 3
       },
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 3
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2648,7 +2745,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2669,7 +2767,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2690,7 +2789,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2711,7 +2811,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d1_hono5_upgrade",
@@ -2732,7 +2833,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -2753,7 +2855,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d2_zod46_validate",
@@ -2774,7 +2877,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2795,7 +2899,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d3_niche_pathkit2",
@@ -2816,7 +2921,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2837,7 +2943,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     },
     {
       "task": "d4_routine_restraint_fp",
@@ -2858,7 +2965,8 @@
       "docs_mcp_calls": 0,
       "docs_mcp_errors": 0,
       "codemode_ns_calls": {},
-      "codemode_ns_errors": {}
+      "codemode_ns_errors": {},
+      "codemode_fetch_calls": 0
     }
   ]
 }

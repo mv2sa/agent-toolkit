@@ -1383,7 +1383,7 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
             assert mode_row["connected_tool_count"] == meta["tool_count"]
 
 
-def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path):
+def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import importlib.util
 
     script_path = BENCH_ROOT / "scripts" / "run_docs_mcp_stage1_eval.py"
@@ -1403,8 +1403,39 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path)
         else:
             assert tspec["allow_shell"] is False
 
+    # 1b. Hardened V2 opencode.json confines file tools (external_directory deny) and allowlists d4 shell
+    cfg_d1 = mod.build_trial_opencode_config(model="github-copilot/gpt-6-luna#high", arm="control_native_web", allow_shell=False)
+    assert {"action": "external_directory", "resource": "*", "effect": "deny"} in cfg_d1["permissions"]
+    assert {"action": "shell", "resource": "*", "effect": "deny"} in cfg_d1["permissions"]
+    assert not any(p["action"] == "shell" and p["effect"] == "allow" for p in cfg_d1["permissions"])
+    assert {"action": "tool.use", "resource": "write:/home/*", "effect": "deny"} in cfg_d1["policies"]
+
+    cfg_d4 = mod.build_trial_opencode_config(model="github-copilot/gpt-6-luna#high", arm="control_native_web", allow_shell=True)
+    assert {"action": "external_directory", "resource": "*", "effect": "deny"} in cfg_d4["permissions"]
+    shell_allows = [p["resource"] for p in cfg_d4["permissions"] if p["action"] == "shell" and p["effect"] == "allow"]
+    assert shell_allows == ["node --test", "node --test tests/ledger.test.mjs"]
+
+    # 1c. verify_captured_files catches subprocess.TimeoutExpired and returns sanitized verify_timeout
+    def _raise_timeout(*_a, **_kw):
+        raise subprocess.TimeoutExpired(cmd=["node"], timeout=30)
+
+    monkeypatch.setattr(mod.subprocess, "run", _raise_timeout)
+    fake_node = tmp_path / "node-bin"
+    fake_node.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_nm = tmp_path / "nm"
+    fake_nm.mkdir()
+    ok_to, note_to = mod.verify_captured_files(
+        task_id="d1_hono5_upgrade",
+        captured_files={"src/app.mjs": "export function createApp() {}"},
+        verifier_node_modules=fake_nm,
+        bwrap_bin="/usr/bin/bwrap",
+        node_bin=fake_node,
+        run_root=tmp_path,
+    )
+    assert ok_to is False and note_to == "verify_timeout"
+
     # 2. collect_trial_db_metrics uses SQLite JSON1 projection, skips non-object rows,
-    # redacts private Code Mode namespaces to 'other', and fails closed on unpriced models
+    # redacts private Code Mode namespaces to 'other', and fails closed on empty/tokenless/unpriced DBs
     db = tmp_path / "trial.db"
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
@@ -1447,6 +1478,7 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path)
                         "metadata": {
                             "toolCalls": [
                                 {"tool": "context7.query-docs", "status": "completed"},
+                                {"tool": "fetch", "status": "completed"},
                                 {"tool": "acme_private_mcp.secret", "status": "error"},
                             ]
                         },
@@ -1464,37 +1496,46 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path)
     assert tel["steps"] == 2 and tel["billed_usd"] > 0
     assert tel["warm_cache_hit_pct"] == 95.0
     assert tel["docs_mcp_calls"] == 1 and tel["docs_mcp_errors"] == 0
-    assert tel["codemode_ns_calls"] == {"context7": 1, "other": 1}
+    assert tel["codemode_fetch_calls"] == 1
+    assert tel["codemode_ns_calls"] == {"context7": 1, "fetch": 1, "other": 1}
     assert tel["codemode_ns_errors"] == {"other": 1}
     assert "acme_private_mcp" not in json.dumps(tel) and "PRIVATE_CODE_CANARY" not in json.dumps(tel)
 
-    # Unpriced model fails closed
-    bad_db = tmp_path / "unpriced.db"
-    bconn = sqlite3.connect(bad_db)
-    bconn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
-    bconn.execute("CREATE TABLE session_part (type TEXT, data TEXT)")
-    bconn.execute(
-        "INSERT INTO session_message VALUES ('assistant', ?, 1)",
-        (json.dumps({"model": {"id": "unknown-model-99"}, "tokens": {"input": 10, "output": 5}}),),
-    )
-    bconn.commit()
-    bconn.close()
-    assert mod.collect_trial_db_metrics(bad_db, pricing, "vendor/unknown-model-99")["ok"] is False
+    # Empty DB, tokenless assistant message, and unpriced model all fail closed
+    for label, msg_rows in (
+        ("empty", []),
+        ("tokenless", [json.dumps({"model": {"id": "gpt-6-luna"}, "tokens": {}})]),
+        ("unpriced", [json.dumps({"model": {"id": "unknown-model-99"}, "tokens": {"input": 10, "output": 5}})]),
+    ):
+        err_db = tmp_path / f"{label}.db"
+        econn = sqlite3.connect(err_db)
+        econn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
+        econn.execute("CREATE TABLE session_part (type TEXT, data TEXT)")
+        for idx, body in enumerate(msg_rows):
+            econn.execute("INSERT INTO session_message VALUES ('assistant', ?, ?)", (body, idx + 1))
+        econn.commit()
+        econn.close()
+        assert mod.collect_trial_db_metrics(err_db, pricing, "github-copilot/gpt-6-luna#high")["ok"] is False, label
 
     # 3. Fail-closed validator rejects infra errors & unsanitized notes
     good_t = {"outcome": "pass", "passed": True, "billed_usd": 0.01, "note": "pass"}
     assert mod.validate_stage1_results([good_t]) == []
+    assert mod.validate_stage1_results([{**good_t, "outcome": "fail", "passed": False, "note": "verify_timeout"}]) == []
     assert len(mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}])) == 1
     assert mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}], allow_infra_errors=True) == []
     assert len(mod.validate_stage1_results([{**good_t, "note": "/tmp/raw/path/leak"}])) == 1
 
-    # 4. Published Stage 1 report & summary.json integrity (96 trials, 0 infra, sanitized notes only)
+    # 4. Published Stage 1 report & summary.json integrity + exact Code Mode fetch reconciliation
     s1_dir = BENCH_ROOT / "reports" / "stage1-docs-mcp-eval"
     assert (s1_dir / "report.md").is_file()
     s1 = json.loads((s1_dir / "summary.json").read_text(encoding="utf-8"))
     assert len(s1["trials"]) == 96
     assert s1["grand_total_infra_errors"] == 0
     assert mod.validate_stage1_results(s1["trials"]) == []
+    reagg = mod.aggregate_report(s1["trials"], models=s1["models"], arms=s1["arms"], tasks=s1["tasks"])
+    assert s1["summary"] == reagg
     assert s1["summary"]["gpt-6-luna"]["control_native_web"]["passes"] == 8
     assert s1["summary"]["gpt-6.2-sol"]["control_native_web"]["passes"] == 8
+    assert s1["summary"]["gpt-6.2-sol"]["control_native_web"]["total_codemode_fetch_calls"] == 38
+    assert s1["summary"]["gpt-6.2-sol"]["arm_gitmcp"]["total_codemode_fetch_calls"] == 106
     assert s1["summary"]["gpt-6.2-sol"]["arm_context7"]["passes"] == 7

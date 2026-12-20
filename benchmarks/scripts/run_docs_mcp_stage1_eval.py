@@ -104,6 +104,7 @@ _VALID_NOTES: frozenset[str] = frozenset(
     {
         "pass",
         "verify_failed",
+        "verify_timeout",
         "timeout",
         "missing_or_symlink",
         "missing_marker",
@@ -902,7 +903,10 @@ def verify_captured_files(
             host_env_root / "state",
             host_env_root / "cache",
         )
-        proc = subprocess.run(cmd, cwd=work, env=host_env, capture_output=True, text=True, timeout=30)
+        try:
+            proc = subprocess.run(cmd, cwd=work, env=host_env, capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            return False, "verify_timeout"
         if proc.returncode != 0:
             return False, "verify_failed"
         marker = spec["verifier_marker"]
@@ -1033,6 +1037,10 @@ def collect_trial_db_metrics(
         if unpriced:
             return {"ok": False, "error": f"unpriced_models:{sorted(unpriced)}"}
 
+        total_tokens = total_in + total_cread + total_cwrite + total_out + total_reas
+        if steps == 0 or total_tokens == 0:
+            return {"ok": False, "error": "empty_or_tokenless_telemetry"}
+
         denom = total_in + total_cread + total_cwrite
         warm_denom = warm_in + warm_cread + warm_cwrite
         cache_pct = round(100.0 * total_cread / denom, 1) if denom > 0 else 0.0
@@ -1052,6 +1060,7 @@ def collect_trial_db_metrics(
             "warm_cache_hit_pct": warm_cache_pct,
             "websearch_calls": direct_calls["websearch"],
             "webfetch_calls": direct_calls["webfetch"],
+            "codemode_fetch_calls": codemode_ns_calls["fetch"],
             "docs_mcp_calls": docs_mcp_calls,
             "docs_mcp_errors": docs_mcp_errors,
             "codemode_ns_calls": dict(codemode_ns_calls),
@@ -1059,6 +1068,111 @@ def collect_trial_db_metrics(
         }
     finally:
         conn.close()
+
+
+def build_trial_opencode_config(
+    *,
+    model: str,
+    arm: str,
+    allow_shell: bool,
+    context7_key: str | None = None,
+    neuledge_serve_cmd: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build hardened V2 opencode.json confining file tools to work/ and allowlisting d4 test commands."""
+    permissions: list[dict[str, str]] = [
+        {"action": "external_directory", "resource": "*", "effect": "deny"},
+        {"action": "automation*", "resource": "*", "effect": "deny"},
+        {"action": "generate_image", "resource": "*", "effect": "deny"},
+        {"action": "generate_video", "resource": "*", "effect": "deny"},
+        {"action": "classify", "resource": "*", "effect": "deny"},
+        {"action": "opencode_*", "resource": "*", "effect": "deny"},
+        {"action": "shell", "resource": "*", "effect": "deny"},
+    ]
+    if allow_shell:
+        permissions.extend(
+            [
+                {"action": "shell", "resource": "node --test", "effect": "allow"},
+                {"action": "shell", "resource": "node --test tests/ledger.test.mjs", "effect": "allow"},
+            ]
+        )
+    policies: list[dict[str, str]] = [
+        {"action": "tool.use", "resource": "subagent:*", "effect": "deny"},
+        {"action": "tool.use", "resource": "read:/proc/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "read:/home/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "write:/home/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "edit:/home/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "patch:/home/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "glob:/home/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "grep:/home/*", "effect": "deny"},
+    ]
+
+    oc_json: dict[str, Any] = {
+        "$schema": "https://opencode.ai/config.json",
+        "model": model,
+        "agents": {
+            "explore": {"disabled": True},
+            "general": {"disabled": True},
+        },
+        "policies": policies,
+    }
+
+    if arm == "control_offline":
+        oc_json["websearch"] = False
+        permissions.append({"action": "webfetch", "resource": "*", "effect": "deny"})
+        permissions.append({"action": "websearch", "resource": "*", "effect": "deny"})
+        permissions.append({"action": "execute", "resource": "*", "effect": "deny"})
+    else:
+        oc_json["websearch"] = {"provider": "exa"}
+
+    oc_json["permissions"] = permissions
+
+    if arm == "arm_context7":
+        if not context7_key:
+            raise ValueError("arm_context7 requires a non-empty context7_key")
+        oc_json["mcp"] = {
+            "servers": {
+                "context7": {
+                    "type": "remote",
+                    "url": REMOTE_ENDPOINTS["context7"],
+                    "headers": {"Authorization": f"Bearer {context7_key}"},
+                    "codemode": True,
+                }
+            }
+        }
+    elif arm == "arm_llmref":
+        oc_json["mcp"] = {
+            "servers": {
+                "llmref": {
+                    "type": "remote",
+                    "url": REMOTE_ENDPOINTS["llmref"],
+                    "codemode": True,
+                }
+            }
+        }
+    elif arm == "arm_gitmcp":
+        oc_json["mcp"] = {
+            "servers": {
+                "gitmcp": {
+                    "type": "remote",
+                    "url": REMOTE_ENDPOINTS["gitmcp"],
+                    "codemode": True,
+                }
+            }
+        }
+    elif arm == "arm_local_sqlite":
+        if not neuledge_serve_cmd:
+            raise ValueError("arm_local_sqlite requires neuledge_serve_cmd")
+        oc_json["mcp"] = {
+            "servers": {
+                "neuledge": {
+                    "type": "local",
+                    "command": neuledge_serve_cmd,
+                    "codemode": True,
+                }
+            }
+        }
+
+    return oc_json
 
 
 def run_single_trial(
@@ -1091,82 +1205,13 @@ def run_single_trial(
         shutil.copy2(TOOLKIT_ROOT / "global/AGENTS.md", cfg / "AGENTS.md")
         write_task_workspace(work, task_id, use_reference=False)
 
-        # Block automation triggers & unrelated built-ins so trials cannot bypass shell/offline rules.
-        permissions: list[dict[str, str]] = [
-            {"action": "automation*", "resource": "*", "effect": "deny"},
-            {"action": "generate_image", "resource": "*", "effect": "deny"},
-            {"action": "generate_video", "resource": "*", "effect": "deny"},
-            {"action": "classify", "resource": "*", "effect": "deny"},
-            {"action": "opencode_*", "resource": "*", "effect": "deny"},
-        ]
-        policies: list[dict[str, str]] = [
-            {"action": "tool.use", "resource": "subagent:*", "effect": "deny"},
-            {"action": "tool.use", "resource": "read:/proc/*", "effect": "deny"},
-            {"action": "tool.use", "resource": "read:/home/*", "effect": "deny"},
-            {"action": "tool.use", "resource": "glob:/home/*", "effect": "deny"},
-            {"action": "tool.use", "resource": "grep:/home/*", "effect": "deny"},
-        ]
-        if not spec["allow_shell"]:
-            permissions.append({"action": "shell", "resource": "*", "effect": "deny"})
-
-        oc_json: dict[str, Any] = {
-            "$schema": "https://opencode.ai/config.json",
-            "model": model,
-            "agents": {
-                "explore": {"disabled": True},
-                "general": {"disabled": True},
-            },
-            "policies": policies,
-        }
-
-        if arm == "control_offline":
-            oc_json["websearch"] = False
-            permissions.append({"action": "webfetch", "resource": "*", "effect": "deny"})
-            permissions.append({"action": "websearch", "resource": "*", "effect": "deny"})
-            permissions.append({"action": "execute", "resource": "*", "effect": "deny"})
-        else:
-            oc_json["websearch"] = {"provider": "exa"}
-
-        oc_json["permissions"] = permissions
-
-        if arm == "arm_context7":
-            assert context7_key is not None
-            oc_json["mcp"] = {
-                "servers": {
-                    "context7": {
-                        "type": "remote",
-                        "url": REMOTE_ENDPOINTS["context7"],
-                        "headers": {"Authorization": f"Bearer {context7_key}"},
-                        "codemode": True,
-                    }
-                }
-            }
-        elif arm == "arm_llmref":
-            oc_json["mcp"] = {
-                "servers": {
-                    "llmref": {
-                        "type": "remote",
-                        "url": REMOTE_ENDPOINTS["llmref"],
-                        "codemode": True,
-                    }
-                }
-            }
-        elif arm == "arm_gitmcp":
-            oc_json["mcp"] = {
-                "servers": {
-                    "gitmcp": {
-                        "type": "remote",
-                        "url": REMOTE_ENDPOINTS["gitmcp"],
-                        "codemode": True,
-                    }
-                }
-            }
-        elif arm == "arm_local_sqlite":
+        neuledge_serve_cmd: list[str] | None = None
+        if arm == "arm_local_sqlite":
             assert neuledge_template is not None
             trial_neu = Path(tempfile.mkdtemp(prefix="s1-n-"))
             os.chmod(trial_neu, 0o700)
             shutil.copytree(neuledge_template, trial_neu / "sbx", symlinks=True)
-            serve_cmd = build_bwrap_node_cmd(
+            neuledge_serve_cmd = build_bwrap_node_cmd(
                 bwrap_bin=bwrap_bin,
                 node_bin=node_bin,
                 npm_pkg_dir=None,
@@ -1174,15 +1219,14 @@ def run_single_trial(
                 unshare_net=True,
                 inner_args=["/opt/node/bin/node", "/sandbox/pkg/node_modules/.bin/context", "serve"],
             )
-            oc_json["mcp"] = {
-                "servers": {
-                    "neuledge": {
-                        "type": "local",
-                        "command": serve_cmd,
-                        "codemode": True,
-                    }
-                }
-            }
+
+        oc_json = build_trial_opencode_config(
+            model=model,
+            arm=arm,
+            allow_shell=spec["allow_shell"],
+            context7_key=context7_key,
+            neuledge_serve_cmd=neuledge_serve_cmd,
+        )
 
         cfg_file = cfg / "opencode.json"
         cfg_file.write_text(json.dumps(oc_json, indent=2) + "\n", encoding="utf-8")
@@ -1346,13 +1390,23 @@ def aggregate_report(trials: list[dict[str, Any]], *, models: list[str], arms: l
                 "total_docs_mcp_errors": sum(int(r.get("docs_mcp_errors") or 0) for r in rows),
                 "total_websearch_calls": sum(int(r.get("websearch_calls") or 0) for r in rows),
                 "total_webfetch_calls": sum(int(r.get("webfetch_calls") or 0) for r in rows),
+                "total_codemode_fetch_calls": sum(
+                    int(r.get("codemode_fetch_calls") if r.get("codemode_fetch_calls") is not None else (r.get("codemode_ns_calls") or {}).get("fetch", 0))
+                    for r in rows
+                ),
                 "per_task": {
                     t: {
                         "passes": sum(1 for r in rows if r["task"] == t and r["passed"]),
                         "total": sum(1 for r in rows if r["task"] == t),
                         "billed_usd": round(sum(float(r.get("billed_usd") or 0.0) for r in rows if r["task"] == t), 4),
                         "docs_mcp_calls": sum(int(r.get("docs_mcp_calls") or 0) for r in rows if r["task"] == t),
-                        "web_calls": sum(int(r.get("websearch_calls") or 0) + int(r.get("webfetch_calls") or 0) for r in rows if r["task"] == t),
+                        "web_calls": sum(
+                            int(r.get("websearch_calls") or 0)
+                            + int(r.get("webfetch_calls") or 0)
+                            + int(r.get("codemode_fetch_calls") if r.get("codemode_fetch_calls") is not None else (r.get("codemode_ns_calls") or {}).get("fetch", 0))
+                            for r in rows
+                            if r["task"] == t
+                        ),
                     }
                     for t in tasks
                 },
@@ -1381,7 +1435,7 @@ def render_report_markdown(payload: dict[str, Any]) -> str:
             [
                 f"## Summary — `{model}`",
                 "",
-                "| Arm | Overall Pass (95% CI) | `d1–d3` Docs | `d4` Restraint (`MCP calls`) | Infra | Total $ | All-Attempts $/Pass | Avg Steps | Avg Time | Warm Cache | Docs MCP (Err) | Web (Search/Fetch) |",
+                "| Arm | Overall Pass (95% CI) | `d1–d3` Docs | `d4` Restraint (`MCP calls`) | Infra | Total $ | All-Attempts $/Pass | Avg Steps | Avg Time | Warm Cache | Docs MCP (Err) | Web (Search/Fetch/CM-Fetch) |",
                 "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
             ]
         )
@@ -1400,7 +1454,7 @@ def render_report_markdown(payload: dict[str, Any]) -> str:
                 f"| {s['avg_elapsed_s']:.0f}s "
                 f"| {s['avg_warm_cache_pct']:.1f}% "
                 f"| {s['total_docs_mcp_calls']} ({s['total_docs_mcp_errors']}) "
-                f"| {s['total_websearch_calls']}/{s['total_webfetch_calls']} |"
+                f"| {s['total_websearch_calls']}/{s['total_webfetch_calls']}/{s['total_codemode_fetch_calls']} |"
             )
         lines.extend(
             [
