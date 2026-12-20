@@ -8,11 +8,24 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+_SAFE_TOOL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")
+_NS_SPLIT_RE = re.compile(r"[.:]")
+
+
+def _sanitize_tool_id(raw: Any) -> str:
+    s = str(raw or "").strip()
+    return s if _SAFE_TOOL_ID_RE.fullmatch(s) else "other"
+
+
+def _tool_namespace(tool_id: str) -> str:
+    return _NS_SPLIT_RE.split(tool_id, maxsplit=1)[0] or "other"
 
 
 def default_opencode_db() -> Path:
@@ -140,6 +153,13 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
                     b["tokens_reasoning"] += t_reas
 
         tools_by_caller: dict[str, Counter[str]] = defaultdict(Counter)
+        tool_errors: Counter[str] = Counter()
+        codemode_calls: Counter[str] = Counter()
+        codemode_errors: Counter[str] = Counter()
+        codemode_by_ns: dict[str, dict[str, int]] = defaultdict(lambda: {"calls": 0, "errors": 0})
+        execute_parts_total = 0
+        execute_parts_with_metadata = 0
+        execute_parts_with_calls = 0
         subagent_targets: Counter[str] = Counter()
         subagent_new = 0
         subagent_continued = 0
@@ -161,6 +181,9 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
                 tools_by_caller[caller][tname] += 1
                 state = d.get("state") if isinstance(d.get("state"), dict) else {}
                 inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+                meta = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
+                if state.get("status") == "error" or (tname == "execute" and meta.get("error") is True):
+                    tool_errors[_sanitize_tool_id(tname)] += 1
                 if tname == "subagent":
                     subagent_targets[str(inp.get("agent") or "unknown")] += 1
                     if inp.get("sessionID"):
@@ -169,6 +192,23 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
                         subagent_new += 1
                 elif tname == "skill":
                     skill_calls[str(inp.get("id") or "unknown")] += 1
+                elif tname == "execute":
+                    execute_parts_total += 1
+                    tcalls = meta.get("toolCalls")
+                    if isinstance(tcalls, list):
+                        execute_parts_with_metadata += 1
+                        if tcalls:
+                            execute_parts_with_calls += 1
+                        for tc in tcalls:
+                            if not isinstance(tc, dict):
+                                continue
+                            clean_id = _sanitize_tool_id(tc.get("tool"))
+                            ns = _tool_namespace(clean_id)
+                            codemode_calls[clean_id] += 1
+                            codemode_by_ns[ns]["calls"] += 1
+                            if tc.get("status") == "error":
+                                codemode_errors[clean_id] += 1
+                                codemode_by_ns[ns]["errors"] += 1
 
         denom = totals["tokens_input"] + totals["tokens_cache_read"] + totals["tokens_cache_write"]
         cache_hit = round(totals["tokens_cache_read"] / denom, 4) if denom > 0 else None
@@ -180,6 +220,18 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
             "by_agent": dict(by_agent),
             "by_model": dict(by_model),
             "tools_by_caller": {k: dict(v.most_common(20)) for k, v in tools_by_caller.items()},
+            "tool_errors": dict(tool_errors.most_common(30)),
+            "codemode": {
+                "execute_parts_total": execute_parts_total,
+                "execute_parts_with_metadata": execute_parts_with_metadata,
+                "execute_parts_with_calls": execute_parts_with_calls,
+                "calls": dict(codemode_calls.most_common(30)),
+                "errors": dict(codemode_errors.most_common(30)),
+                "by_namespace": {
+                    k: dict(v)
+                    for k, v in sorted(codemode_by_ns.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))[:30]
+                },
+            },
             "subagents": {
                 "by_target": dict(subagent_targets.most_common()),
                 "new_spawns": subagent_new,

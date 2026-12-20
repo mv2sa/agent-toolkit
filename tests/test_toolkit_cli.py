@@ -209,6 +209,59 @@ def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
             now_ms,
         ),
     )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m2', 's1', 'tool', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "name": "execute",
+                    "state": {
+                        "status": "completed",
+                        "input": {"code": "const secret = 'PRIVATE_CODE_PAYLOAD'; await tools.context7['query-docs']();"},
+                        "metadata": {
+                            "toolCalls": [
+                                {
+                                    "tool": "context7.resolve-library-id",
+                                    "status": "completed",
+                                    "input": {"libraryName": "PRIVATE_INTERNAL_LIB"},
+                                },
+                                {
+                                    "tool": "context7.query-docs",
+                                    "status": "error",
+                                    "input": {"query": "SECRET_QUERY_TEXT"},
+                                },
+                                {
+                                    "tool": "bad tool name with spaces / secret",
+                                    "status": "completed",
+                                },
+                                {
+                                    "tool": "path/like/secret-file",
+                                    "status": "completed",
+                                },
+                            ]
+                        },
+                    },
+                }
+            ),
+            now_ms,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('m2', 's1', 'tool', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "name": "webfetch",
+                    "state": {
+                        "status": "error",
+                        "input": {"url": "https://private.internal/secret-path"},
+                        "error": {"message": "SENSITIVE_ERROR_BODY"},
+                    },
+                }
+            ),
+            now_ms,
+        ),
+    )
     conn.commit()
     conn.close()
 
@@ -219,9 +272,25 @@ def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
         assert out["present"] is True
         assert out["totals"]["assistant_steps"] == 1
         assert out["totals"]["cache_hit_rate"] == 0.9
+        assert out["tool_errors"] == {"webfetch": 1}
+        cm = out["codemode"]
+        assert cm["execute_parts_total"] == 1
+        assert cm["execute_parts_with_metadata"] == 1
+        assert cm["execute_parts_with_calls"] == 1
+        assert cm["calls"]["context7.resolve-library-id"] == 1
+        assert cm["calls"]["context7.query-docs"] == 1
+        assert cm["calls"]["other"] == 2
+        assert cm["errors"] == {"context7.query-docs": 1}
+        assert cm["by_namespace"]["context7"] == {"calls": 2, "errors": 1}
         raw = json.dumps(out)
         assert synth_tok not in raw
         assert "PRIVATE USER PROMPT" not in raw
+        assert "PRIVATE_CODE_PAYLOAD" not in raw
+        assert "PRIVATE_INTERNAL_LIB" not in raw
+        assert "SECRET_QUERY_TEXT" not in raw
+        assert "SENSITIVE_ERROR_BODY" not in raw
+        assert "private.internal" not in raw
+        assert "secret-file" not in raw
     finally:
         os.chmod(db_path, 0o644)
 
