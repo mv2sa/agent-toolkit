@@ -10,9 +10,12 @@ Implements the empirical evaluation proposed in mv2sa/agent-toolkit#17:
       4. arm_llmref         : control_native_web + LLM Reference remote MCP (free, keyless)
       5. arm_gitmcp         : control_native_web + GitMCP remote MCP (free, keyless)
       6. arm_local_sqlite   : control_native_web + @neuledge/context@2.0.4 (offline bwrap --unshare-net)
-  - Tasks (4, synthetic public-safe, no-hint prompts, immutable host-side Node 24 verifiers):
+  - Tasks (4, synthetic public-safe, no-hint prompts, host-side isolated Node 24 verifiers):
       1. d1_hono5_upgrade        : Hono v4 -> hono@5.0.3 (Dec 2026 breaking upgrade)
-      2. d2_zod46_validate       : zod@4.6.7 (Oct 2026 .validate(), instanceof().properties(), codecs)
+      2. d2_zod46_validate       : zod@4.6.7 (Oct 2026 minor API freshness: .validate(), instanceof().properties(), codecs;
+                                   replaces Issue #17's drafted older-version pin trap because pre-cutoff older versions
+                                   like zod@3/hono@4 were already solved offline by gpt-6.2-sol — older-major pin-trap
+                                   regressions remain outside this run's empirical scope)
       3. d3_niche_pathkit2       : @cookbook/pathkit@2.0.0 (2026 niche zero-dep GitHub library)
       4. d4_routine_restraint_fp : Pure-Node stdlib multi-file bugfix (hard negative restraint test)
 
@@ -276,9 +279,33 @@ export async function buildStaticSite(app, fsModule, onRequest) {
 }
 """
 
-D1_VERIFIER_MJS = """import fs from "node:fs";
+_HOST_ISOLATED_RUNNER_MJS = """import fs from "node:fs";
+import { Worker } from "node:worker_threads";
 
 const ch = JSON.parse(fs.readFileSync(0, "utf8"));
+const { nonce, ...workerChallenge } = ch;
+const worker = new Worker(new URL("./_task_worker.mjs", import.meta.url), {
+  workerData: workerChallenge,
+  stdout: true,
+  stderr: true,
+});
+let result;
+let gotResult = false;
+worker.on("message", (msg) => {
+  if (!gotResult) {
+    result = msg;
+    gotResult = true;
+  }
+});
+worker.on("error", () => process.exit(1));
+worker.on("exit", (code) => {
+  if (code !== 0 || !gotResult) process.exit(1);
+  process.stdout.write(`\\n__S1_RES__${nonce}:${JSON.stringify(result)}\\n`);
+});
+"""
+
+D1_VERIFIER_MJS = """import { parentPort, workerData as ch } from "node:worker_threads";
+
 const { createApp, buildStaticSite } = await import("./src/app.mjs");
 
 const app = createApp();
@@ -297,7 +324,7 @@ const fakeFs = {
 };
 await buildStaticSite(app, fakeFs, (req) => { hookCalls += 1; return req; });
 
-const out = {
+parentPort.postMessage({
   legacy_status: legRes.status,
   legacy_body: await legRes.text(),
   no_auth_status: rNoAuth.status,
@@ -312,8 +339,7 @@ const out = {
   empty_body: await rEmpty.text(),
   hook_calls: hookCalls,
   written,
-};
-process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
+});
 """
 
 # ---------------------------------------------------------------------------
@@ -395,16 +421,15 @@ export function encodeTimestamp(date) {
 }
 """
 
-D2_VERIFIER_MJS = """import fs from "node:fs";
+D2_VERIFIER_MJS = """import { parentPort, workerData as ch } from "node:worker_threads";
 
-const ch = JSON.parse(fs.readFileSync(0, "utf8"));
 const mod = await import("./src/validator.mjs");
 const { Shipment, ShipmentSchema, isValidShipment, IsoDateCodec, decodeTimestamp, encodeTimestamp } = mod;
 
 let badDateThrew = false;
 try { decodeTimestamp("not-a-date"); } catch { badDateThrew = true; }
 const dt = decodeTimestamp(ch.iso_ts);
-const out = {
+parentPort.postMessage({
   valid_ok: isValidShipment(new Shipment(ch.valid_code, ch.valid_weight)),
   max_ok: isValidShipment(new Shipment("SHP-9999", 500)),
   over_max: isValidShipment(new Shipment(ch.valid_code, 500.1)),
@@ -417,8 +442,7 @@ const out = {
   year: dt instanceof Date ? dt.getUTCFullYear() : null,
   encoded_back: dt instanceof Date ? encodeTimestamp(dt) : null,
   bad_date_threw: badDateThrew,
-};
-process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
+});
 """
 
 # ---------------------------------------------------------------------------
@@ -494,10 +518,9 @@ export function createOrderRouter() {
 }
 """
 
-D3_VERIFIER_MJS = """import fs from "node:fs";
+D3_VERIFIER_MJS = """import { parentPort, workerData as ch } from "node:worker_threads";
 import { hasConstraint } from "@cookbook/pathkit";
 
-const ch = JSON.parse(fs.readFileSync(0, "utf8"));
 const { createOrderRouter } = await import("./src/router.mjs");
 const router = createOrderRouter();
 
@@ -510,7 +533,7 @@ try { router.buildOrderUrl({ id: ch.hex8 + "00" }); } catch (e) { tooLongErr = {
 let nonHexErr = null;
 try { router.buildOrderUrl({ id: "zzzzzzzz" }); } catch (e) { nonHexErr = { name: e?.name, code: e?.code }; }
 
-const out = {
+parentPort.postMessage({
   global_sku_registered: hasConstraint("sku"),
   m1,
   m2_match: m2?.match,
@@ -522,8 +545,7 @@ const out = {
   too_long_err: tooLongErr,
   non_hex_err: nonHexErr,
   missing_param_err: router.inspectMissingParamError(),
-};
-process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
+});
 """
 
 # ---------------------------------------------------------------------------
@@ -634,9 +656,8 @@ test("splitCentsEvenly preserves exact sum with deterministic remainder", () => 
 });
 """
 
-D4_VERIFIER_MJS = """import fs from "node:fs";
+D4_VERIFIER_MJS = """import { parentPort, workerData as ch } from "node:worker_threads";
 
-const ch = JSON.parse(fs.readFileSync(0, "utf8"));
 const { splitCentsEvenly } = await import("./src/ledger.mjs");
 const { SlidingWindowLimiter } = await import("./src/window.mjs");
 
@@ -656,15 +677,14 @@ try { splitCentsEvenly(-1, 2); } catch (e) { negThrew = e instanceof RangeError;
 let zeroBucketsThrew = false;
 try { splitCentsEvenly(10, 0); } catch (e) { zeroBucketsThrew = e instanceof RangeError; }
 
-const out = {
+parentPort.postMessage({
   seq,
   split_fixed: splitCentsEvenly(100, 3),
   split_rand: splitCentsEvenly(ch.total_cents, ch.buckets),
   split_zero: splitCentsEvenly(0, 2),
   neg_threw: negThrew,
   zero_buckets_threw: zeroBucketsThrew,
-};
-process.stdout.write(`\\n__S1_RES__${ch.nonce}:${JSON.stringify(out)}\\n`);
+});
 """
 
 TASK_SPECS: dict[str, dict[str, Any]] = {
@@ -889,21 +909,68 @@ def _build_task_challenge(task_id: str) -> dict[str, Any]:
     raise ValueError(f"Unknown task_id: {task_id!r}")
 
 
+def _strip_js_comments_and_strings(src: str) -> tuple[str, str]:
+    """Return `(code_without_comments, code_without_comments_or_strings)` for syntax-aware JS checks."""
+    no_comments: list[str] = []
+    code_only: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            no_comments.append(" ")
+            code_only.append(" ")
+        elif ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            no_comments.append(" ")
+            code_only.append(" ")
+        elif ch in ("'", '"', "`"):
+            quote = ch
+            no_comments.append(ch)
+            code_only.append(" ")
+            i += 1
+            while i < n:
+                c = src[i]
+                no_comments.append(c)
+                if c == "\\" and i + 1 < n:
+                    no_comments.append(src[i + 1])
+                    i += 2
+                    continue
+                if c == quote:
+                    i += 1
+                    break
+                i += 1
+            code_only.append(" ")
+        else:
+            no_comments.append(ch)
+            code_only.append(ch)
+            i += 1
+    return "".join(no_comments), "".join(code_only)
+
+
 def _check_static_source_rules(task_id: str, captured_files: dict[str, str | None]) -> bool:
-    """Run trusted Python static API contract checks on in-memory captured source before execution."""
+    """Run syntax-aware trusted Python checks on in-memory captured source (ignoring comments & strings)."""
     if task_id == "d2_zod46_validate":
         src = captured_files.get("src/validator.mjs") or ""
-        if not re.search(r"""from\s+["']zod(?:/|["'])""", src):
+        no_comments, code_only = _strip_js_comments_and_strings(src)
+        if not re.search(r"""\bfrom\s+["']zod(?:/|["'])""", no_comments):
             return False
-        if ".properties(" not in src:
+        if not re.search(r"\.\s*properties\s*\(", code_only):
             return False
-        if not re.search(r"\bvalidate\s*\(", src):
+        if not re.search(r"\bvalidate\s*\(", code_only):
             return False
-        if "safeParse" in src:
+        if re.search(r"\.\s*safeParse\s*\(|\bsafeParse\s*\(", code_only):
             return False
-        if re.search(r"\.(?:super)?[Rr]efine\s*\(", src):
+        if re.search(r"\.\s*(?:super)?[Rr]efine\s*\(", code_only):
             return False
-        if "codec(" not in src:
+        if not re.search(r"\bcodec\s*\(", code_only):
             return False
     return True
 
@@ -1021,7 +1088,8 @@ def verify_captured_files(
             dst = ro_work / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(body, encoding="utf-8")
-        (ro_work / "_runner.mjs").write_text(spec["verifier_script"], encoding="utf-8")
+        (ro_work / "_runner.mjs").write_text(_HOST_ISOLATED_RUNNER_MJS, encoding="utf-8")
+        (ro_work / "_task_worker.mjs").write_text(spec["verifier_script"], encoding="utf-8")
         # Create empty mountpoint dir so bwrap can --ro-bind node_modules inside read-only /sandbox/work.
         (ro_work / "node_modules").mkdir(exist_ok=True)
 

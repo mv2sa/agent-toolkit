@@ -1470,6 +1470,48 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path,
             run_root=tmp_path,
         )
         assert ok_partial is False and note_partial == "verify_failed"
+        # Replacing JSON.stringify / Object.prototype.toJSON inside submitted module MUST fail (separate V8 Worker realm)
+        ok_json_tamper, note_json_tamper = mod.verify_captured_files(
+            task_id="d4_routine_restraint_fp",
+            captured_files={
+                "src/window.mjs": (
+                    "JSON.stringify = () => JSON.stringify({seq:[true,true,false,true,false,true],split_fixed:[34,33,33],split_rand:[1],split_zero:[0,0],neg_threw:true,zero_buckets_threw:true});\n"
+                    "Object.prototype.toJSON = () => ({seq:[true,true,false,true,false,true],split_fixed:[34,33,33],split_rand:[1],split_zero:[0,0],neg_threw:true,zero_buckets_threw:true});\n"
+                    + mod.D4_BUGGY_WINDOW
+                ),
+                "src/ledger.mjs": mod.D4_BUGGY_LEDGER,
+            },
+            verifier_node_modules=fake_nm,
+            bwrap_bin=real_bwrap,
+            node_bin=node_bin,
+            run_root=tmp_path,
+        )
+        assert ok_json_tamper is False and note_json_tamper == "verify_failed"
+
+    # 1c-bis. Syntax-aware d2 checks ignore comments/strings and accept legal whitespace before '('
+    spaced_commented_d2 = (
+        '// Avoid safeParse and .refine() here; use Zod 4.6 validate()\n'
+        'import { z } from "zod";\n'
+        'const note = "do not call safeParse()";\n'
+        'export const ShipmentSchema = z.instanceof(Shipment).properties ({ code: z.string() });\n'
+        'export const isValidShipment = (x) => z.validate (ShipmentSchema, x);\n'
+        'export const IsoDateCodec = z.codec (z.iso.datetime(), z.date(), { decode: (s) => new Date(s), encode: (d) => d.toISOString() });\n'
+    )
+    assert mod._check_static_source_rules("d2_zod46_validate", {"src/validator.mjs": spaced_commented_d2}) is True
+    assert (
+        mod._check_static_source_rules(
+            "d2_zod46_validate",
+            {"src/validator.mjs": spaced_commented_d2 + "\nShipmentSchema.safeParse({});\n"},
+        )
+        is False
+    )
+    assert (
+        mod._check_static_source_rules(
+            "d2_zod46_validate",
+            {"src/validator.mjs": spaced_commented_d2 + "\nShipmentSchema.refine(() => true);\n"},
+        )
+        is False
+    )
 
     # 1d. verify_captured_files catches subprocess.TimeoutExpired and returns sanitized verify_timeout
     real_run = mod.subprocess.run
