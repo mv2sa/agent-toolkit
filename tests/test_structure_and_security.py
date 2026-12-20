@@ -353,6 +353,7 @@ def test_public_runtime_docs_and_governance_have_no_legacy_migration_baggage():
     forbidden_re = re.compile(r"(oh-my-opencode-slim|opencode-patches|legacy_omos)", re.IGNORECASE)
     scan_targets = [
         REPO_ROOT / "README.md",
+        REPO_ROOT / "docs" / "CAPABILITY_VS_ORCHESTRATION.md",
         REPO_ROOT / "bin" / "toolkit",
         REPO_ROOT / "tests" / "test_toolkit_cli.py",
         *sorted((REPO_ROOT / "lib").rglob("*.py")),
@@ -509,3 +510,74 @@ def test_post_pass2_hosted_review_policy_parity_and_safeguards():
             assert clause in low, f"{path.relative_to(REPO_ROOT)} missing required hosted-review safeguard: {clause!r}"
         m = forbidden_specifics.search(text)
         assert m is None, f"{path.relative_to(REPO_ROOT)} must remain generic (found {m.group(0)!r})"
+
+
+def test_capability_vs_orchestration_architecture_guidance():
+    arch_doc = REPO_ROOT / "docs" / "CAPABILITY_VS_ORCHESTRATION.md"
+    assert arch_doc.is_file(), "Missing docs/CAPABILITY_VS_ORCHESTRATION.md"
+    arch_low = arch_doc.read_text(encoding="utf-8").lower()
+
+    required_invariants = (
+        "reusable, independently benchmarkable specialist behavior",
+        "evidence gates",
+        "persistent identities",
+        "social relationships",
+        "project/platform rules",
+        "assignments and per-run routing",
+        "budgets",
+        "approvals",
+        "history",
+        "outcome evaluation",
+        "isolated capability benchmark evaluation",
+        "live orchestration/product outcome evaluation",
+        "abstract capabilities and required tools",
+        "verified, permitted implementations",
+        "capability never grants authority",
+        "absence must be explicit",
+        "fail closed",
+        "alternative runtimes",
+        "without installing `mv2sa/agent-toolkit`",
+        "reusable placement test",
+        "sanitized feedback",
+        "contributing.md",
+        "manifests/skill-decisions.json",
+    )
+    for clause in required_invariants:
+        assert clause in arch_low, f"docs/CAPABILITY_VS_ORCHESTRATION.md missing required invariant: {clause!r}"
+
+    linked_guidance_files = (
+        REPO_ROOT / "AGENTS.md",
+        REPO_ROOT / "CONTRIBUTING.md",
+        REPO_ROOT / "README.md",
+        REPO_ROOT / ".github" / "copilot-instructions.md",
+        REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md",
+        REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "config.yml",
+        REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "new-skill-proposal.yml",
+        REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "new-agent-proposal.yml",
+    )
+    for path in linked_guidance_files:
+        text = path.read_text(encoding="utf-8")
+        assert "docs/CAPABILITY_VS_ORCHESTRATION.md" in text, (
+            f"{path.relative_to(REPO_ROOT)} must link docs/CAPABILITY_VS_ORCHESTRATION.md"
+        )
+
+    for guidance_path in (REPO_ROOT / "AGENTS.md", REPO_ROOT / "CONTRIBUTING.md"):
+        low = guidance_path.read_text(encoding="utf-8").lower()
+        for clause in (
+            "capability layer",
+            "persistent identities",
+            "social relationships",
+            "outcome evaluation",
+            "capability never grants authority",
+            "absence must be explicit",
+            "alternative runtimes",
+            "sanitized feedback",
+        ):
+            assert clause in low, (
+                f"{guidance_path.relative_to(REPO_ROOT)} missing capability-vs-orchestration invariant: {clause!r}"
+            )
+
+    skill_tmpl = (REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "new-skill-proposal.yml").read_text(encoding="utf-8").lower()
+    assert "unless proven to beat control" in skill_tmpl, (
+        "new-skill-proposal.yml must preserve the evidence-based exception for skills proven to beat control"
+    )
