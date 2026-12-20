@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Every new skill in `mv2sa/agent-toolkit` must be proposed via an issue with objective success criteria and benchmark targets before merging.
-        First check [`docs/CAPABILITY_VS_ORCHESTRATION.md`](https://github.com/mv2sa/agent-toolkit/blob/main/docs/CAPABILITY_VS_ORCHESTRATION.md) (placement test & sanitized public feedback rules), [`docs/SKILL_EVAL_LEDGER.md`](https://github.com/mv2sa/agent-toolkit/blob/main/docs/SKILL_EVAL_LEDGER.md), and `manifests/skill-decisions.json` — generic textbook/methodology skills and orchestrator-specific policies are rejected.
+        First check [`docs/CAPABILITY_VS_ORCHESTRATION.md`](https://github.com/mv2sa/agent-toolkit/blob/main/docs/CAPABILITY_VS_ORCHESTRATION.md) (placement test & sanitized public feedback rules), [`docs/SKILL_EVAL_LEDGER.md`](https://github.com/mv2sa/agent-toolkit/blob/main/docs/SKILL_EVAL_LEDGER.md), and `manifests/skill-decisions.json` — generic textbook/methodology skills are rejected unless proven to beat control, and orchestrator-specific policies belong outside this repository.
 
   - type: input
     id: skill_id
@@ -45,7 +45,7 @@ body:
       options:
         - label: Checked `manifests/skill-decisions.json` — does NOT duplicate a permanently rejected skill (or provides new counter-evidence)
           required: true
-        - label: Passes the Capability vs. Orchestration placement test (`docs/CAPABILITY_VS_ORCHESTRATION.md`) — reusable, independently benchmarkable capability (not orchestrator identities, social relationships, project/platform rules, routing, budgets, approvals, history, or outcome evaluation) and sanitized of all private repos, teams, accounts, and projects
+        - label: Passes the Capability vs. Orchestration placement test (`docs/CAPABILITY_VS_ORCHESTRATION.md`) — reusable, independently benchmarkable capability (not orchestrator identities, social relationships, project/platform rules, routing, budgets, approvals, history, or live/product outcome evaluation) and sanitized of all private repos, teams, accounts, and projects
           required: true
         - label: Not a one-off fix, project-only convention (belongs in project `AGENTS.md`), or native OpenCode V2 / OpenChamber tool
           required: true

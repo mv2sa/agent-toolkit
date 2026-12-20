@@ -41,7 +41,7 @@ body:
       options:
         - label: Checked `manifests/skill-decisions.json` — does NOT duplicate a permanently rejected agent (or provides new counter-evidence)
           required: true
-        - label: Passes the Capability vs. Orchestration placement test (`docs/CAPABILITY_VS_ORCHESTRATION.md`) — reusable, independently benchmarkable specialist behavior (not persistent identity, social relationships, project/platform rules, per-run routing, budgets, approvals, history, or outcome evaluation) and sanitized of all private repos, teams, accounts, and projects
+        - label: Passes the Capability vs. Orchestration placement test (`docs/CAPABILITY_VS_ORCHESTRATION.md`) — reusable, independently benchmarkable specialist behavior (not persistent identity, social relationships, project/platform rules, per-run routing, budgets, approvals, history, or live/product outcome evaluation) and sanitized of all private repos, teams, accounts, and projects
           required: true
         - label: Capability never grants authority — proposes explicit least-privilege permissions and fail-closed absence handling without coupling abstract contracts exclusively to `agent-toolkit`
           required: true

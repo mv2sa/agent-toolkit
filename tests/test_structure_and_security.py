@@ -528,6 +528,8 @@ def test_capability_vs_orchestration_architecture_guidance():
         "approvals",
         "history",
         "outcome evaluation",
+        "isolated capability benchmark evaluation",
+        "live orchestration/product outcome evaluation",
         "abstract capabilities and required tools",
         "verified, permitted implementations",
         "capability never grants authority",
@@ -574,3 +576,8 @@ def test_capability_vs_orchestration_architecture_guidance():
             assert clause in low, (
                 f"{guidance_path.relative_to(REPO_ROOT)} missing capability-vs-orchestration invariant: {clause!r}"
             )
+
+    skill_tmpl = (REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "new-skill-proposal.yml").read_text(encoding="utf-8").lower()
+    assert "unless proven to beat control" in skill_tmpl, (
+        "new-skill-proposal.yml must preserve the evidence-based exception for skills proven to beat control"
+    )
