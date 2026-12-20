@@ -967,17 +967,16 @@ def _is_valid_verdict_object(obj: Any) -> bool:
     )
 
 
-_JSON_KEY_PATTERN_RE = re.compile(r'"[^"\n]+"\s*:')
+_JSON_OBJ_START_RE = re.compile(r'\{\s*"')
 
 
-def _scan_balanced_brace_spans(text: str) -> tuple[list[tuple[int, int, str]], int | None]:
-    """Scan top-level `{...}` spans respecting JSON string escapes; also report any trailing unclosed `{`."""
-    spans: list[tuple[int, int, str]] = []
+def _scan_json_object_span(text: str, start: int) -> tuple[int, str]:
+    """Scan from a `{` starting a JSON-like object to its matching `}` (or EOF if truncated)."""
     depth = 0
-    start: int | None = None
     in_str = False
     escaped = False
-    for idx, ch in enumerate(text):
+    for idx in range(start, len(text)):
+        ch = text[idx]
         if in_str:
             if escaped:
                 escaped = False
@@ -987,20 +986,14 @@ def _scan_balanced_brace_spans(text: str) -> tuple[list[tuple[int, int, str]], i
                 in_str = False
             continue
         if ch == '"':
-            if depth > 0:
-                in_str = True
+            in_str = True
         elif ch == "{":
-            if depth == 0:
-                start = idx
             depth += 1
         elif ch == "}":
-            if depth > 0:
-                depth -= 1
-                if depth == 0 and start is not None:
-                    spans.append((start, idx + 1, text[start : idx + 1]))
-                    start = None
-    unclosed_start = start if depth > 0 and start is not None else None
-    return spans, unclosed_start
+            depth -= 1
+            if depth == 0:
+                return idx + 1, text[start : idx + 1]
+    return len(text), text[start:]
 
 
 def parse_verdict_json(text: str) -> dict[str, Any] | None:
@@ -1019,22 +1012,14 @@ def parse_verdict_json(text: str) -> dict[str, Any] | None:
             seen_spans.add(span)
             candidates.append((end, start, raw))
 
-    balanced, unclosed_start = _scan_balanced_brace_spans(text)
-    for start, end, raw in balanced:
+    for m in _JSON_OBJ_START_RE.finditer(text):
+        start = m.start()
+        end, raw = _scan_json_object_span(text, start)
         span = (start, end)
         if span in seen_spans:
             continue
-        # Treat any top-level `{...}` that decodes as a JSON object OR looks like a JSON object attempt as a candidate
-        is_json_candidate = False
-        try:
-            if isinstance(json.loads(raw), dict):
-                is_json_candidate = True
-        except Exception:
-            if _JSON_KEY_PATTERN_RE.search(raw):
-                is_json_candidate = True
-        if is_json_candidate:
-            seen_spans.add(span)
-            candidates.append((end, start, raw))
+        seen_spans.add(span)
+        candidates.append((end, start, raw))
 
     if not candidates:
         return None
@@ -1049,11 +1034,7 @@ def parse_verdict_json(text: str) -> dict[str, Any] | None:
         )
     ]
     top_level.sort(key=lambda item: (item[0], -item[1]), reverse=True)
-    latest_end, _, latest_raw = top_level[0]
-
-    # Fail closed if a truncated/unclosed JSON-like verdict appears after the latest balanced candidate
-    if unclosed_start is not None and unclosed_start >= latest_end and _JSON_KEY_PATTERN_RE.search(text[unclosed_start:]):
-        return None
+    _, _, latest_raw = top_level[0]
 
     try:
         latest_obj = json.loads(latest_raw)
@@ -1172,9 +1153,8 @@ def collect_final_root_message_text(db_path: Path) -> str:
             ):
                 if str(r["session_id"]) not in root_sids or str(r["type"] or "").lower() != "assistant":
                     continue
-                parts = parts_by_msg.get(str(r["id"]))
-                if parts:
-                    final_text = "\n\n".join(parts)
+                parts = parts_by_msg.get(str(r["id"])) or []
+                final_text = "\n\n".join(parts)
             return final_text
         finally:
             conn.close()
@@ -1538,7 +1518,7 @@ def run_single_trial(
                 "billed_usd": float(db_info.get("billed_usd", 0.0)),
             }
 
-        final_root = collect_final_root_message_text(db_path) or str(db_info.get("final_root_text") or "")
+        final_root = collect_final_root_message_text(db_path)
         verdict = parse_verdict_json(final_root)
         scored = score_task_outcome(
             task,

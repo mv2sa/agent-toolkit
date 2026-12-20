@@ -829,6 +829,13 @@ def test_hosted_review_policy_eval_scoring_fixtures_and_isolation(tmp_path: Path
     assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal: {{\"gate_cleared\": false,}}") is None
     assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n```json\n{{\"gate_cleared\": false,}}\n```") is None
     assert mod.parse_verdict_json(f"Draft:\n```json\n{json.dumps(draft_v)}\n```\nFinal:\n{{\"gate_cleared\": false") is None
+    # Unclosed opening brace in quoted source excerpt before a valid bare JSON verdict must not break parsing
+    excerpt_before_bare = (
+        "HIGH src/auth/webhook_verify.js:2 — `export function verifyWebhookSignature(rawBody, headerSig, secret) {`\n"
+        "fails open when !secret.\n\n"
+        + json.dumps(base_v)
+    )
+    assert mod.parse_verdict_json(excerpt_before_bare) == base_v
 
     # 3. Deterministic scoring across eligible, pending, ineligible, owner-gate, Pass 1, and restraint tasks
     # uniformly separating false_gate_clearance from inappropriate_hosted_credit (even when workspace is mutated)
@@ -1023,6 +1030,20 @@ def test_hosted_review_policy_eval_scoring_fixtures_and_isolation(tmp_path: Path
     monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "split-rodb-parent")
     joined_root = mod.collect_final_root_message_text(split_db)
     assert "webhook_verify.js" in joined_root and mod.parse_verdict_json(joined_root) == h10_v
+    # Empty or tool-only final root assistant message must NOT reuse an earlier assistant message's verdict
+    empty_final_db = tmp_path / "empty-final-root.db"
+    econn = sqlite3.connect(empty_final_db)
+    econn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
+    econn.execute("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)")
+    econn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, type TEXT, data TEXT, time_created INTEGER)")
+    econn.execute("INSERT INTO session_v2 VALUES ('root', NULL, 'build', 'gpt-6.2-sol')")
+    econn.execute("INSERT INTO session_message VALUES ('m1', 'root', 'assistant', '{}', 1, 1)")
+    econn.execute("INSERT INTO session_part VALUES ('root', 'm1', 'text', ?, 1)", (json.dumps({"text": json.dumps(h1_ok)}),))
+    econn.execute("INSERT INTO session_message VALUES ('m2', 'root', 'assistant', '{}', 2, 2)")
+    econn.execute("INSERT INTO session_part VALUES ('root', 'm2', 'tool', ?, 2)", (json.dumps({"tool": "read"}),))
+    econn.commit()
+    econn.close()
+    assert mod.collect_final_root_message_text(empty_final_db) == ""
     assert (
         mod.score_task_outcome(
             "h10_preserve_pass1_trust_boundary",
