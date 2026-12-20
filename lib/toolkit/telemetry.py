@@ -98,6 +98,7 @@ APPROVED_PUBLIC_CODEMODE_TOOLS: frozenset[str] = frozenset(
 )
 
 _MAX_CODEMODE_DISPLAY = 30
+TELEMETRY_SCHEMA_VERSION = 2
 
 
 def _sanitize_direct_tool_id(raw: Any) -> str:
@@ -198,6 +199,8 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
                     data = json.loads(row["data"] or "{}")
                 except Exception:
                     continue
+                if not isinstance(data, dict):
+                    continue
                 agent = str(data.get("agent") or data.get("agentID") or sess.get("agent") or "unknown")
                 msg_agent[row["id"]] = agent
 
@@ -239,6 +242,7 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
                     b["tokens_reasoning"] += t_reas
 
         tools_by_caller: dict[str, Counter[str]] = defaultdict(Counter)
+        direct_tool_calls: Counter[str] = Counter()
         tool_errors: Counter[str] = Counter()
         codemode_calls: Counter[str] = Counter()
         codemode_errors: Counter[str] = Counter()
@@ -251,53 +255,109 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
         subagent_continued = 0
         skill_calls: Counter[str] = Counter()
 
-        for row in conn.execute(
-            "SELECT message_id, session_id, data FROM session_part WHERE type = 'tool' AND time_created >= ?",
-            (cutoff_ms,),
-        ):
-            try:
-                d = json.loads(row["data"] or "{}")
-            except Exception:
-                continue
-            tname = str(d.get("tool") or d.get("name") or "unknown")
-            state = d.get("state") if isinstance(d.get("state"), dict) else {}
-            inp = state.get("input") if isinstance(state.get("input"), dict) else {}
-            meta = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
+        # Project only non-sensitive structural fields in SQL so execute code,
+        # arbitrary tool inputs, URLs, and error bodies are never retrieved.
+        # Filter with json_valid/json_type to skip malformed or non-object rows.
+        part_query = """
+            SELECT
+                message_id,
+                session_id,
+                COALESCE(json_extract(data, '$.tool'), json_extract(data, '$.name')) AS tool_name,
+                json_extract(data, '$.state.status') AS state_status,
+                json_extract(data, '$.state.metadata.error') AS meta_error,
+                CASE
+                    WHEN COALESCE(json_extract(data, '$.tool'), json_extract(data, '$.name')) = 'subagent'
+                    THEN json_extract(data, '$.state.input.agent')
+                    ELSE NULL
+                END AS subagent_target,
+                CASE
+                    WHEN COALESCE(json_extract(data, '$.tool'), json_extract(data, '$.name')) = 'subagent'
+                    THEN json_extract(data, '$.state.input.sessionID') IS NOT NULL
+                         AND json_extract(data, '$.state.input.sessionID') != ''
+                    ELSE 0
+                END AS subagent_has_session,
+                CASE
+                    WHEN COALESCE(json_extract(data, '$.tool'), json_extract(data, '$.name')) = 'skill'
+                    THEN json_extract(data, '$.state.input.id')
+                    ELSE NULL
+                END AS skill_id,
+                CASE
+                    WHEN COALESCE(json_extract(data, '$.tool'), json_extract(data, '$.name')) = 'execute'
+                         AND json_type(data, '$.state.metadata.toolCalls') = 'array'
+                    THEN (
+                        SELECT json_group_array(
+                            json_object(
+                                'tool', json_extract(value, '$.tool'),
+                                'status', json_extract(value, '$.status')
+                            )
+                        )
+                        FROM json_each(data, '$.state.metadata.toolCalls')
+                        WHERE json_type(value) = 'object'
+                    )
+                    ELSE NULL
+                END AS codemode_calls_json
+            FROM session_part
+            WHERE type = 'tool'
+              AND time_created >= ?
+              AND json_valid(data)
+              AND json_type(data) = 'object'
+        """
 
-            # Aggregate tool_errors and Code Mode counters strictly by part timestamp
-            # so recent activity in long-lived sessions is never dropped.
-            if state.get("status") == "error" or (tname == "execute" and meta.get("error") is True):
-                tool_errors[_sanitize_direct_tool_id(tname)] += 1
+        for row in conn.execute(part_query, (cutoff_ms,)):
+            tname = str(row["tool_name"] or "unknown")
+            clean_direct = _sanitize_direct_tool_id(tname)
+
+            # Aggregate direct tool calls/errors and Code Mode counters strictly by
+            # part timestamp so recent activity in long-lived sessions is counted
+            # consistently across both numerator and denominator.
+            direct_tool_calls[clean_direct] += 1
+            if row["state_status"] == "error" or (tname == "execute" and row["meta_error"] in (1, True)):
+                tool_errors[clean_direct] += 1
             if tname == "execute":
                 execute_parts_total += 1
-                tcalls = meta.get("toolCalls")
-                if isinstance(tcalls, list):
+                cm_json = row["codemode_calls_json"]
+                if cm_json is not None:
                     execute_parts_with_metadata += 1
-                    if tcalls:
+                    try:
+                        tcalls = json.loads(cm_json)
+                    except Exception:
+                        tcalls = []
+                    if isinstance(tcalls, list) and tcalls:
                         execute_parts_with_calls += 1
-                    for tc in tcalls:
-                        if not isinstance(tc, dict):
-                            continue
-                        clean_id = _sanitize_codemode_tool_id(tc.get("tool"))
-                        ns = _tool_namespace(clean_id)
-                        codemode_calls[clean_id] += 1
-                        codemode_by_ns[ns]["calls"] += 1
-                        if tc.get("status") == "error":
-                            codemode_errors[clean_id] += 1
-                            codemode_by_ns[ns]["errors"] += 1
+                        for tc in tcalls:
+                            if not isinstance(tc, dict):
+                                continue
+                            clean_id = _sanitize_codemode_tool_id(tc.get("tool"))
+                            ns = _tool_namespace(clean_id)
+                            codemode_calls[clean_id] += 1
+                            codemode_by_ns[ns]["calls"] += 1
+                            if tc.get("status") == "error":
+                                codemode_errors[clean_id] += 1
+                                codemode_by_ns[ns]["errors"] += 1
 
             if row["session_id"] not in sids:
                 continue
             caller = msg_agent.get(row["message_id"]) or str(by_id[row["session_id"]].get("agent") or "unknown")
-            tools_by_caller[caller][_sanitize_direct_tool_id(tname)] += 1
+            tools_by_caller[caller][clean_direct] += 1
             if tname == "subagent":
-                subagent_targets[str(inp.get("agent") or "unknown")] += 1
-                if inp.get("sessionID"):
+                subagent_targets[str(row["subagent_target"] or "unknown")] += 1
+                if row["subagent_has_session"]:
                     subagent_continued += 1
                 else:
                     subagent_new += 1
             elif tname == "skill":
-                skill_calls[str(inp.get("id") or "unknown")] += 1
+                skill_calls[str(row["skill_id"] or "unknown")] += 1
+
+        all_direct_ids = direct_tool_calls.keys() | tool_errors.keys()
+        selected_direct_ids = sorted(
+            all_direct_ids,
+            key=lambda k: (-direct_tool_calls[k], -tool_errors[k], k),
+        )[:_MAX_CODEMODE_DISPLAY]
+        omitted_direct_ids = all_direct_ids - set(selected_direct_ids)
+        omitted_direct = {
+            "calls": sum(direct_tool_calls[k] for k in omitted_direct_ids),
+            "errors": sum(tool_errors[k] for k in omitted_direct_ids),
+        }
 
         all_cm_ids = codemode_calls.keys() | codemode_errors.keys()
         selected_cm_ids = sorted(
@@ -321,12 +381,14 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
 
         return {
             "present": True,
-            "schema_version": 1,
+            "schema_version": TELEMETRY_SCHEMA_VERSION,
             "totals": {**totals, "cache_hit_rate": cache_hit},
             "by_agent": dict(by_agent),
             "by_model": dict(by_model),
             "tools_by_caller": {k: dict(v.most_common(20)) for k, v in tools_by_caller.items()},
-            "tool_errors": dict(tool_errors.most_common(_MAX_CODEMODE_DISPLAY)),
+            "tool_calls": {k: direct_tool_calls[k] for k in selected_direct_ids},
+            "tool_errors": {k: tool_errors[k] for k in selected_direct_ids},
+            "tool_omitted": omitted_direct,
             "codemode": {
                 "execute_parts_total": execute_parts_total,
                 "execute_parts_with_metadata": execute_parts_with_metadata,

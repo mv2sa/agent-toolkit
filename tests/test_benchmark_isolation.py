@@ -1222,65 +1222,94 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
     with pytest.raises(RuntimeError, match="Checksum mismatch"):
         mod.extract_verified_opencode(tampered, tmp_path / "out2")
 
-    # 4. bwrap wrapper clears env, isolates user/pid/mount namespaces, and never binds host home
+    # 4. bwrap wrapper clears env, isolates user/pid/mount/net namespaces, and mounts ONLY narrow node binary
+    fake_node = tmp_path / "node-bin"
+    fake_node.write_text("#!/bin/sh\n", encoding="utf-8")
     bcmd = mod.build_bwrap_node_cmd(
         bwrap_bin="/usr/bin/bwrap",
-        node_root=tmp_path / "node",
+        node_bin=fake_node,
+        npm_pkg_dir=None,
         sandbox_dir=tmp_path / "sbx",
-        inner_args=["/opt/node/bin/npx", "-y", "@neuledge/context@2.0.4", "serve"],
+        unshare_net=True,
+        inner_args=["/opt/node/bin/node", "/sandbox/pkg/node_modules/.bin/context", "serve"],
     )
-    assert "--clearenv" in bcmd and "--unshare-user" in bcmd and "--unshare-pid" in bcmd
-    assert "/sandbox" in bcmd and str(Path.home()) not in " ".join(bcmd)
+    assert "--clearenv" in bcmd and "--unshare-user" in bcmd and "--unshare-pid" in bcmd and "--unshare-net" in bcmd
+    assert "/etc/resolv.conf" not in bcmd and "/opt/node/lib/node_modules/npm" not in bcmd
+    assert "/opt/node/bin/node" in bcmd and "/sandbox" in bcmd and str(Path.home()) not in " ".join(bcmd)
 
-    # 5. Incremental SSE reader returns immediately upon matching JSON-RPC ID without reading to EOF
-    class _HangingSSEResp:
+    # 5. Incremental SSE reader handles >65KiB split lines without truncation, stops before EOF,
+    # and plain JSON rejects mismatched request IDs
+    class _ChunkedSSEResp:
         headers = {"Content-Type": "text/event-stream"}
 
-        def __init__(self) -> None:
-            self._lines = [
-                b": heartbeat\n",
-                b'data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}\n',
-                b"\n",
-            ]
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = list(chunks)
             self.eof_read_attempted = False
 
-        def readline(self, _limit: int = -1) -> bytes:
-            if self._lines:
-                return self._lines.pop(0)
+        def read1(self, _limit: int = -1) -> bytes:
+            if self._chunks:
+                return self._chunks.pop(0)
             self.eof_read_attempted = True
             raise AssertionError("SSE parser must stop at matching response ID without waiting for EOF")
 
-    sse_resp = _HangingSSEResp()
+    long_text = "x" * 70_000
+    sse_payload = f'data: {{"jsonrpc":"2.0","id":1,"result":{{"instructions":"{long_text}"}}}}\n\n'.encode("utf-8")
+    sse_chunks = [b": heartbeat\n", sse_payload[:20_000], sse_payload[20_000:50_000], sse_payload[50_000:]]
+    sse_resp = _ChunkedSSEResp(sse_chunks)
     parsed = mod.read_mcp_http_response(sse_resp, expected_id=1, deadline=time.monotonic() + 5.0)
-    assert parsed["id"] == 1 and sse_resp.eof_read_attempted is False
+    assert parsed["id"] == 1 and len(parsed["result"]["instructions"]) == 70_000 and sse_resp.eof_read_attempted is False
 
-    # 6. Strict stdio handshake waits for initialize before tools/list and fails when tools/list errors
+    class _PlainJsonResp:
+        headers = {"Content-Type": "application/json"}
+
+        def __init__(self, body: bytes) -> None:
+            self._parts = [body, b""]
+
+        def read1(self, _limit: int = -1) -> bytes:
+            return self._parts.pop(0)
+
+    with pytest.raises(ValueError, match="matching response ID"):
+        mod.read_mcp_http_response(
+            _PlainJsonResp(b'{"jsonrpc":"2.0","id":999,"result":{"tools":[]}}'),
+            expected_id=2,
+            deadline=time.monotonic() + 5.0,
+        )
+
+    # 6. Strict stdio handshake handles notification+reply in one write, partial lines, heavy stderr (>128KiB),
+    # and fails when tools/list errors
     strict_ok_py = tmp_path / "strict_ok.py"
     strict_ok_py.write_text(
-        "import json, sys\n"
+        "import json, os, sys, time\n"
         "stage = 0\n"
+        "sys.stderr.write('E' * 150000 + '\\n')\n"
+        "sys.stderr.flush()\n"
         "for line in sys.stdin:\n"
         "    m = json.loads(line)\n"
         "    meth = m.get('method')\n"
         "    if meth == 'initialize':\n"
         "        stage = 1\n"
-        "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'instructions':'hello world','serverInfo':{'name':'LEAK_NAME'}}})+'\\n')\n"
-        "        sys.stdout.flush()\n"
+        "        combined = (\n"
+        "            json.dumps({'jsonrpc':'2.0','method':'notifications/progress','params':{}}) + '\\n' +\n"
+        "            json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'instructions':'hello MUST world','serverInfo':{'name':'LEAK_NAME'}}}) + '\\n'\n"
+        "        ).encode('utf-8')\n"
+        "        os.write(1, combined)\n"
         "    elif meth == 'notifications/initialized':\n"
         "        assert stage == 1\n"
         "        stage = 2\n"
         "    elif meth == 'tools/list':\n"
         "        assert stage == 2\n"
-        "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'tools':[{'name':'LEAK_TOOL'}]}}) + '\\n')\n"
-        "        sys.stdout.flush()\n",
+        "        raw = (json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'tools':[{'name':'LEAK_TOOL'}]}}) + '\\n').encode('utf-8')\n"
+        "        os.write(1, raw[:15])\n"
+        "        time.sleep(0.02)\n"
+        "        os.write(1, raw[15:])\n",
         encoding="utf-8",
     )
     ok_meta = mod.inspect_local_stdio_mcp([sys.executable, str(strict_ok_py)], cwd=tmp_path, env=env)
     assert ok_meta == {
         "ok": True,
-        "instructions_chars": 11,
-        "instructions_words": 2,
-        "instructions_mandates_must": False,
+        "instructions_chars": 16,
+        "instructions_words": 3,
+        "instructions_has_must_keyword": True,
         "tool_count": 1,
     }
     assert "LEAK_NAME" not in json.dumps(ok_meta) and "LEAK_TOOL" not in json.dumps(ok_meta)
@@ -1307,11 +1336,15 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
     with pytest.raises(SystemExit, match="bwrap"):
         mod.main(["--include-local"])
 
-    # 8. Fail-closed validator rejects disconnected arms, nonzero exits, missing refresh, or high variance
+    # 8. Fail-closed validator enforces explicit zero tools, startup ordering, tool-count parity, and variance
     good_row = {
         "rc": 0,
         "mcp_connected": True,
+        "connected_tool_count": 2,
+        "tool_calls_executed": 0,
         "provider_updated_events": 5,
+        "provider_ready_before_step_start": True,
+        "mcp_ready_before_step_start": True,
         "build_step1_input_tokens": 6550,
         "protocol_meta": {"ok": True, "tool_count": 2},
     }
@@ -1321,20 +1354,30 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
     assert len(mod.validate_probe_results({"bad_rc": {**good_row, "rc": 1}}, baseline_variance_tokens=0)) == 1
     assert len(mod.validate_probe_results({"bad_tok": {**good_row, "build_step1_input_tokens": None}}, baseline_variance_tokens=0)) == 1
     assert len(mod.validate_probe_results({"bad_tool": {**good_row, "tool_calls_executed": 1}}, baseline_variance_tokens=0)) == 1
-    assert len(mod.validate_probe_results({"bad_ref": {**good_row, "provider_updated_events": 0}}, baseline_variance_tokens=0)) == 1
+    row_missing_tce = {k: v for k, v in good_row.items() if k != "tool_calls_executed"}
+    assert len(mod.validate_probe_results({"missing_tce": row_missing_tce}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"late_prov": {**good_row, "provider_ready_before_step_start": False}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"late_mcp": {**good_row, "mcp_ready_before_step_start": False}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"zero_tools": {**good_row, "connected_tool_count": 0}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"mismatch_tools": {**good_row, "connected_tool_count": 1}}, baseline_variance_tokens=0)) == 1
     assert len(mod.validate_probe_results({"bad_proto": {**good_row, "protocol_meta": {"ok": False, "error_code": "ERR_TOOLS_LIST"}}}, baseline_variance_tokens=0)) == 1
 
-    # 9. Published Stage 0 summary.json omits raw server strings, tool names, URLs, and commands
+    # 9. Published Stage 0 summary.json omits raw server strings and passes fail-closed validation
     summary_path = BENCH_ROOT / "reports" / "stage0-docs-mcp-overhead" / "summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert mod.validate_probe_results(summary["modes"], baseline_variance_tokens=summary["baseline_variance_tokens"]) == []
     for mode_row in summary["modes"].values():
         assert "connected_servers" not in mode_row
+        assert mode_row["tool_calls_executed"] == 0
+        assert mode_row["provider_ready_before_step_start"] is True
+        assert mode_row["mcp_ready_before_step_start"] is True
         meta = mode_row.get("protocol_meta")
         if meta is not None:
             assert set(meta.keys()) == {
                 "ok",
                 "instructions_chars",
                 "instructions_words",
-                "instructions_mandates_must",
+                "instructions_has_must_keyword",
                 "tool_count",
             }
+            assert mode_row["connected_tool_count"] == meta["tool_count"]

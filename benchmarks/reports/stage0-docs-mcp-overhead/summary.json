@@ -1,8 +1,8 @@
 {
-  "timestamp_utc": "2026-12-20T19:03:34Z",
+  "timestamp_utc": "2026-12-20T19:21:24Z",
   "model": "github-copilot/gpt-6.2-sol#high",
   "opencode_version": "opencode v2.5.1",
-  "baseline_variance_tokens": 4,
+  "baseline_variance_tokens": 0,
   "pinned_local_packages": {
     "neuledge": "@neuledge/context@2.0.4",
     "chub": "@aisuite/chub@0.1.4"
@@ -13,12 +13,15 @@
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 0,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
-      "build_step1_input_tokens": 6552,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
+      "build_step1_input_tokens": 6556,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6549
+        "cache_write": 6553
       },
       "delta_vs_baseline_tokens": 0
     },
@@ -27,39 +30,45 @@
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 2,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
-      "build_step1_input_tokens": 6985,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
+      "build_step1_input_tokens": 6993,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6982
+        "cache_write": 6990
       },
       "protocol_meta": {
         "ok": true,
         "instructions_chars": 1761,
         "instructions_words": 302,
-        "instructions_mandates_must": true,
+        "instructions_has_must_keyword": true,
         "tool_count": 2
       },
-      "delta_vs_baseline_tokens": 433
+      "delta_vs_baseline_tokens": 437
     },
     "context7_legacy": {
       "mode": "context7_legacy",
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 2,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
-      "build_step1_input_tokens": 8052,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
+      "build_step1_input_tokens": 8056,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 8049
+        "cache_write": 8053
       },
       "protocol_meta": {
         "ok": true,
         "instructions_chars": 1761,
         "instructions_words": 302,
-        "instructions_mandates_must": true,
+        "instructions_has_must_keyword": true,
         "tool_count": 2
       },
       "delta_vs_baseline_tokens": 1500
@@ -69,7 +78,10 @@
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 5,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
       "build_step1_input_tokens": 6974,
       "token_breakdown": {
         "input": 3,
@@ -80,28 +92,31 @@
         "ok": true,
         "instructions_chars": 1859,
         "instructions_words": 271,
-        "instructions_mandates_must": false,
+        "instructions_has_must_keyword": false,
         "tool_count": 5
       },
-      "delta_vs_baseline_tokens": 422
+      "delta_vs_baseline_tokens": 418
     },
     "gitmcp_codemode": {
       "mode": "gitmcp_codemode",
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 5,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
-      "build_step1_input_tokens": 6551,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
+      "build_step1_input_tokens": 6555,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6548
+        "cache_write": 6552
       },
       "protocol_meta": {
         "ok": true,
         "instructions_chars": 0,
         "instructions_words": 0,
-        "instructions_mandates_must": false,
+        "instructions_has_must_keyword": false,
         "tool_count": 5
       },
       "delta_vs_baseline_tokens": -1
@@ -111,7 +126,10 @@
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 3,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
       "build_step1_input_tokens": 7447,
       "token_breakdown": {
         "input": 3,
@@ -122,28 +140,31 @@
         "ok": true,
         "instructions_chars": 3752,
         "instructions_words": 533,
-        "instructions_mandates_must": false,
+        "instructions_has_must_keyword": false,
         "tool_count": 3
       },
-      "delta_vs_baseline_tokens": 895
+      "delta_vs_baseline_tokens": 891
     },
     "neuledge_context_codemode": {
       "mode": "neuledge_context_codemode",
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 3,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
-      "build_step1_input_tokens": 6558,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
+      "build_step1_input_tokens": 6562,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6555
+        "cache_write": 6559
       },
       "protocol_meta": {
         "ok": true,
         "instructions_chars": 0,
         "instructions_words": 0,
-        "instructions_mandates_must": false,
+        "instructions_has_must_keyword": false,
         "tool_count": 3
       },
       "delta_vs_baseline_tokens": 6
@@ -153,35 +174,41 @@
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 5,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
-      "build_step1_input_tokens": 6558,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
+      "build_step1_input_tokens": 6557,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6555
+        "cache_write": 6554
       },
       "protocol_meta": {
         "ok": true,
         "instructions_chars": 0,
         "instructions_words": 0,
-        "instructions_mandates_must": false,
+        "instructions_has_must_keyword": false,
         "tool_count": 5
       },
-      "delta_vs_baseline_tokens": 6
+      "delta_vs_baseline_tokens": 1
     },
     "baseline_codemode_settled_repeat": {
       "mode": "baseline_codemode_settled_repeat",
       "rc": 0,
       "mcp_connected": true,
       "connected_tool_count": 0,
+      "tool_calls_executed": 0,
       "provider_updated_events": 5,
+      "provider_ready_before_step_start": true,
+      "mcp_ready_before_step_start": true,
       "build_step1_input_tokens": 6556,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
         "cache_write": 6553
       },
-      "delta_vs_baseline_tokens": 4
+      "delta_vs_baseline_tokens": 0
     }
   }
 }

@@ -307,6 +307,12 @@ def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
             now_ms,
         ),
     )
+    # Non-object valid JSON rows (null, [], scalar) in session_part and session_message must be skipped cleanly
+    conn.execute("INSERT INTO session_message VALUES ('m_null', 's1', 'assistant', 'null', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_message VALUES ('m_arr', 's1', 'assistant', '[]', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_part VALUES ('m2', 's1', 'tool', 'null', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_part VALUES ('m2', 's1', 'tool', '[]', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_part VALUES ('m_old', 's_old', 'tool', '\"just-a-string\"', ?)", (now_ms,))
     conn.commit()
     conn.close()
 
@@ -315,11 +321,15 @@ def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
     try:
         out = export_readonly_telemetry(db_path, days=7)
         assert out["present"] is True
+        assert out["schema_version"] == 2
         assert out["totals"]["root_sessions"] == 1
         assert out["totals"]["assistant_steps"] == 1
         assert out["totals"]["cache_hit_rate"] == 0.9
-        # Includes both s1 errors (webfetch, private->other) AND s_old recent error (shell)
-        assert out["tool_errors"] == {"webfetch": 1, "other": 1, "shell": 1}
+        # Direct tool_calls and tool_errors align on both part-timestamp window and key set
+        assert list(out["tool_calls"].keys()) == list(out["tool_errors"].keys())
+        assert out["tool_calls"] == {"execute": 2, "other": 1, "shell": 1, "webfetch": 1}
+        assert out["tool_errors"] == {"execute": 0, "other": 1, "shell": 1, "webfetch": 1}
+        assert out["tool_omitted"] == {"calls": 0, "errors": 0}
         cm = out["codemode"]
         assert cm["execute_parts_total"] == 2
         assert cm["execute_parts_with_metadata"] == 2
