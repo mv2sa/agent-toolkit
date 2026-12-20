@@ -38,10 +38,8 @@
 
   "mcp": {
     "servers": {
-      "context7": {
-        "type": "remote",
-        "url": "https://mcp.context7.com/mcp"
-      },
+      // Built-in OpenCode `websearch` + `webfetch` beat Context7 in Stage 1 (#17),
+      // so no docs MCP server is enabled by default (see docs/SKILL_EVAL_LEDGER.md).
       // Leave disabled: true for pure headless bpy CLI, or set disabled: false
       // (with the global blender_* deny permission above) for @artist MCP use.
       "blender": {

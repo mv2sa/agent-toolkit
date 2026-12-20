@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-17",
+  "updated_at": "2026-12-20",
   "benchmark_methodology": "Isolated 2x2 paired Harbor evaluations (gpt-6-luna#high vs gpt-6.2-sol#high x control vs single skill, subagents disabled, no-hint prompts, --strict) + non-nudged N=35/35 hard-negative activation evals across all 7 kept skills.",
   "empirical_law": "Generic textbook/methodology skills do not beat control on either Luna or Sol (+18% to +116% cost; prose templates can break structured deliverables). Profitable skills encode non-public institutional rules, opinionated engineering contracts, or deterministic runtime guard scripts—lifting pass rate 0% -> 100% and enabling 12x-20x Luna-vs-Sol price arbitrage.",
   "skills": [
@@ -211,6 +211,31 @@
       "sol_result": "64 real Lean 4 + Mathlib kernel-verified trials (0 infra errors): Round 3 (v4.33.1, 32 trials) sol-direct 8/8 ($0.138/pass, 77s, 11.4 steps) BEAT scientist-sol 8/8 ($0.152, 101s, 19.4 steps), sol-only-scientist-sol 8/8 ($0.228, 105s), and scientist-neon 8/8 ($0.269, 112s); Round 4 (v4.36.0 + lean-beam-mcp v0.2.0, 32 trials) sol-direct 8/8 ($0.120/pass, 68s) BEAT overall cost vs scientist-beam-mcp ($0.125, 67s), sol-beam-codemode ($0.125, 74s, +165 standing tokens), and sol-delegated-beam-mcp ($0.212, 106s, +76% cost).",
       "rationale": "Both prompt-only @scientist and lean-beam-mcp (Code Mode and isolated MCP) failed to deliver pass-rate lift or overall cost savings over plain build on gpt-6.2-sol#high (16/16 across 8 theorems including IMO 1988 P6 and IMO 2019 P1). Unisolated lean-beam-mcp adds +4,093 standing tokens/turn, Code Mode was slower/pricier overall, delegated @scientist exploded cost +65% to +76%, and lean-beam drops Lean v4.33 (blocking pinned v4.33.1 repos). Closed Issue #2 as not planned.",
       "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam (CLI skill or isolated MCP) proves a genuine pass-rate lift or >=20% cost/time reduction over sol-direct on 100KB+ multi-file open proofs where sol-direct scores <75%."
+    }
+  ],
+  "mcp_servers": [
+    {
+      "id": "context7",
+      "status": "rejected_default",
+      "rejected_at": "2026-12-20",
+      "issue": "https://github.com/mv2sa/agent-toolkit/issues/17",
+      "standing_tokens_codemode": 437,
+      "standing_tokens_legacy": 1500,
+      "luna_result": "8/8 ($0.0039/pass, 30s) vs control_native_web 8/8 ($0.0046/pass, 26s); d4 routine cost +8.3%",
+      "sol_result": "7/8 ($0.1634/pass, 61s, d3 timeout) vs control_native_web 8/8 ($0.1716/pass, 64s); d4 routine cost +8.8%",
+      "rationale": "96-trial Stage 1 matched eval (0 infra errors) + Stage 0 probe/telemetry: OpenCode built-in websearch + webfetch hit 16/16 (100%) at +0 standing tokens and $0 with no quotas. Context7 was the only non-offline arm to fail a trial (sol d3 timeout), breached the <= +5% routine d4 cost gate on both models due to +437 standing tokens and blanket MUST instructions, and exhibited 79.7% 7-day keyless failure rate in redacted telemetry. Removed from default configs/examples/ overlays.",
+      "do_not_reintroduce_unless": "Demonstrates >= +20 pp pass-rate lift or >= 15% all_attempts_cost_per_pass reduction over control_native_web on BOTH luna and sol with <= +5% routine-task overhead and zero quota-exhaustion retry loops."
+    },
+    {
+      "id": "lean-beam-mcp",
+      "status": "rejected",
+      "rejected_at": "2026-12-13",
+      "issue": "https://github.com/mv2sa/agent-toolkit/issues/2",
+      "standing_tokens_codemode": 165,
+      "standing_tokens_legacy": 4093,
+      "sol_result": "sol-direct 8/8 ($0.120/pass, 68s) beat sol-beam-codemode 8/8 ($0.125, 74s) and delegated 8/8 ($0.212, +76%)",
+      "rationale": "Zero pass-rate lift or overall cost savings over plain build across 32 kernel-verified Lean 4.36 trials; drops Lean v4.33 support.",
+      "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam beats sol-direct by >=20% cost/time or genuine pass-rate lift where sol-direct scores <75%."
     }
   ]
 }

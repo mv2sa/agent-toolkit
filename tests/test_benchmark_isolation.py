@@ -1381,3 +1381,329 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
                 "tool_count",
             }
             assert mode_row["connected_tool_count"] == meta["tool_count"]
+
+
+def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import importlib.util
+
+    script_path = BENCH_ROOT / "scripts" / "run_docs_mcp_stage1_eval.py"
+    spec = importlib.util.spec_from_file_location("run_docs_mcp_stage1_eval", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. All 4 tasks define editable files, starter + reference, and uniform Phase-1 shell deny
+    assert set(mod.TASK_SPECS.keys()) == set(mod.ALL_TASKS)
+    for tid, tspec in mod.TASK_SPECS.items():
+        assert tspec["editable_files"]
+        assert tspec["allow_shell"] is False, f"{tid} must deny host shell in Phase 1"
+        for rel in tspec["editable_files"]:
+            assert rel in tspec["workspace_files"] and rel in tspec["reference_files"]
+
+    # 1b. Hardened V2 opencode.json confines file tools (external_directory deny) and refuses host shell
+    cfg_d1 = mod.build_trial_opencode_config(model="github-copilot/gpt-6-luna#high", arm="control_native_web", allow_shell=False)
+    assert {"action": "external_directory", "resource": "*", "effect": "deny"} in cfg_d1["permissions"]
+    assert {"action": "shell", "resource": "*", "effect": "deny"} in cfg_d1["permissions"]
+    assert not any(p["action"] == "shell" and p["effect"] == "allow" for p in cfg_d1["permissions"])
+    assert {"action": "tool.use", "resource": "write:/home/*", "effect": "deny"} in cfg_d1["policies"]
+    with pytest.raises(ValueError, match="Host shell execution is forbidden"):
+        mod.build_trial_opencode_config(model="github-copilot/gpt-6-luna#high", arm="control_native_web", allow_shell=True)
+
+    # 1c. Trusted host challenge-response verifier blocks process.exit(0) spoofing AND read-only workspace mutation
+    import shutil as _shutil
+
+    real_bwrap = _shutil.which("bwrap")
+    real_node = _shutil.which("node")
+    fake_nm = tmp_path / "nm"
+    fake_nm.mkdir()
+    if real_bwrap and real_node:
+        node_bin = Path(real_node).resolve()
+        # Reference d4 passes
+        ok_ref, note_ref = mod.verify_captured_files(
+            task_id="d4_routine_restraint_fp",
+            captured_files=mod.TASK_SPECS["d4_routine_restraint_fp"]["reference_files"],
+            verifier_node_modules=fake_nm,
+            bwrap_bin=real_bwrap,
+            node_bin=node_bin,
+            run_root=tmp_path,
+        )
+        assert ok_ref is True and note_ref == "pass"
+        # Spoofed stdout + process.exit(0) during import MUST fail
+        ok_spoof, note_spoof = mod.verify_captured_files(
+            task_id="d4_routine_restraint_fp",
+            captured_files={
+                "src/window.mjs": 'console.log("VERIFY_D4_PASS"); process.exit(0);',
+                "src/ledger.mjs": mod.D4_FIXED_LEDGER,
+            },
+            verifier_node_modules=fake_nm,
+            bwrap_bin=real_bwrap,
+            node_bin=node_bin,
+            run_root=tmp_path,
+        )
+        assert ok_spoof is False and note_spoof == "verify_failed"
+        # Attempt to mutate /sandbox/work inside verifier MUST fail on read-only mount
+        ok_ro, note_ro = mod.verify_captured_files(
+            task_id="d4_routine_restraint_fp",
+            captured_files={
+                "src/window.mjs": 'import fs from "node:fs"; fs.writeFileSync("/sandbox/work/pwned.txt", "x");\n' + mod.D4_FIXED_WINDOW,
+                "src/ledger.mjs": mod.D4_FIXED_LEDGER,
+            },
+            verifier_node_modules=fake_nm,
+            bwrap_bin=real_bwrap,
+            node_bin=node_bin,
+            run_root=tmp_path,
+        )
+        assert ok_ro is False and note_ro == "verify_failed"
+        # Partially-fixed d4 (window fixed, ledger still dropping remainder) MUST always fail
+        for _ in range(50):
+            ch_d4 = mod._build_task_challenge("d4_routine_restraint_fp")
+            assert ch_d4["total_cents"] % ch_d4["buckets"] != 0
+        ok_partial, note_partial = mod.verify_captured_files(
+            task_id="d4_routine_restraint_fp",
+            captured_files={
+                "src/window.mjs": mod.D4_FIXED_WINDOW,
+                "src/ledger.mjs": mod.D4_BUGGY_LEDGER,
+            },
+            verifier_node_modules=fake_nm,
+            bwrap_bin=real_bwrap,
+            node_bin=node_bin,
+            run_root=tmp_path,
+        )
+        assert ok_partial is False and note_partial == "verify_failed"
+        # Replacing JSON.stringify / Object.prototype.toJSON inside submitted module MUST fail (separate V8 Worker realm)
+        ok_json_tamper, note_json_tamper = mod.verify_captured_files(
+            task_id="d4_routine_restraint_fp",
+            captured_files={
+                "src/window.mjs": (
+                    "JSON.stringify = () => JSON.stringify({seq:[true,true,false,true,false,true],split_fixed:[34,33,33],split_rand:[1],split_zero:[0,0],neg_threw:true,zero_buckets_threw:true});\n"
+                    "Object.prototype.toJSON = () => ({seq:[true,true,false,true,false,true],split_fixed:[34,33,33],split_rand:[1],split_zero:[0,0],neg_threw:true,zero_buckets_threw:true});\n"
+                    + mod.D4_BUGGY_WINDOW
+                ),
+                "src/ledger.mjs": mod.D4_BUGGY_LEDGER,
+            },
+            verifier_node_modules=fake_nm,
+            bwrap_bin=real_bwrap,
+            node_bin=node_bin,
+            run_root=tmp_path,
+        )
+        assert ok_json_tamper is False and note_json_tamper == "verify_failed"
+
+    # 1c-bis. Syntax-aware d2 checks ignore comments/strings and accept legal whitespace before '('
+    spaced_commented_d2 = (
+        '// Avoid safeParse and .refine() here; use Zod 4.6 validate()\n'
+        'import { z } from "zod";\n'
+        'const note = "do not call safeParse()";\n'
+        'export const ShipmentSchema = z.instanceof(Shipment).properties ({ code: z.string() });\n'
+        'export const isValidShipment = (x) => z.validate (ShipmentSchema, x);\n'
+        'export const IsoDateCodec = z.codec (z.iso.datetime(), z.date(), { decode: (s) => new Date(s), encode: (d) => d.toISOString() });\n'
+    )
+    assert mod._check_static_source_rules("d2_zod46_validate", {"src/validator.mjs": spaced_commented_d2}) is True
+    assert (
+        mod._check_static_source_rules(
+            "d2_zod46_validate",
+            {"src/validator.mjs": spaced_commented_d2 + "\nShipmentSchema.safeParse({});\n"},
+        )
+        is False
+    )
+    assert (
+        mod._check_static_source_rules(
+            "d2_zod46_validate",
+            {"src/validator.mjs": spaced_commented_d2 + "\nShipmentSchema.refine(() => true);\n"},
+        )
+        is False
+    )
+
+    # 1d. verify_captured_files catches subprocess.TimeoutExpired and returns sanitized verify_timeout
+    real_run = mod.subprocess.run
+
+    def _raise_timeout(*_a, **_kw):
+        raise subprocess.TimeoutExpired(cmd=["node"], timeout=30)
+
+    monkeypatch.setattr(mod.subprocess, "run", _raise_timeout)
+    fake_node = tmp_path / "node-bin"
+    fake_node.write_text("#!/bin/sh\n", encoding="utf-8")
+    ok_to, note_to = mod.verify_captured_files(
+        task_id="d1_hono5_upgrade",
+        captured_files={"src/app.mjs": "export function createApp() {}"},
+        verifier_node_modules=fake_nm,
+        bwrap_bin="/usr/bin/bwrap",
+        node_bin=fake_node,
+        run_root=tmp_path,
+    )
+    assert ok_to is False and note_to == "verify_timeout"
+    monkeypatch.setattr(mod.subprocess, "run", real_run)
+
+    # 1e. Per-trial MCP readiness check requires server connected with tools > 0 strictly before step_start
+    ok_stdout = '{"type":"step_start","timestamp":1797800005000}\n'
+    ok_stderr = 'timestamp=2026-12-20T20:53:24.000Z level=INFO message="mcp connected" server=gitmcp tools=5\n'
+    late_stderr = 'timestamp=2026-12-20T20:53:26.000Z level=INFO message="mcp connected" server=gitmcp tools=5\n'
+    zero_stderr = 'timestamp=2026-12-20T20:53:24.000Z level=INFO message="mcp connected" server=gitmcp tools=0\n'
+    assert mod.check_trial_mcp_readiness("control_native_web", ok_stdout, "") == (True, 0)
+    assert mod.check_trial_mcp_readiness("arm_gitmcp", ok_stdout, ok_stderr) == (True, 5)
+    assert mod.check_trial_mcp_readiness("arm_gitmcp", ok_stdout, "") == (False, 0)
+    assert mod.check_trial_mcp_readiness("arm_gitmcp", ok_stdout, late_stderr) == (False, 5)
+    assert mod.check_trial_mcp_readiness("arm_gitmcp", ok_stdout, zero_stderr) == (False, 0)
+
+    # 2. collect_trial_db_metrics uses SQLite JSON1 projection, skips non-object rows,
+    # redacts private Code Mode namespaces to 'other', and fails closed on empty/tokenless/unpriced/uncovered DBs
+    db = tmp_path / "trial.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
+    conn.execute("CREATE TABLE session_part (type TEXT, data TEXT)")
+    conn.execute("INSERT INTO session_message VALUES ('assistant', 'null', 1)")
+    conn.execute("INSERT INTO session_message VALUES ('assistant', '[]', 2)")
+    conn.execute(
+        "INSERT INTO session_message VALUES ('assistant', ?, 3)",
+        (
+            json.dumps(
+                {
+                    "model": {"id": "gpt-6-luna"},
+                    "tokens": {"input": 1000, "output": 200, "reasoning": 0, "cache": {"read": 0, "write": 1000}},
+                }
+            ),
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('assistant', ?, 4)",
+        (
+            json.dumps(
+                {
+                    "model": {"id": "gpt-6-luna"},
+                    "tokens": {"input": 100, "output": 100, "reasoning": 0, "cache": {"read": 1900, "write": 0}},
+                }
+            ),
+        ),
+    )
+    conn.execute("INSERT INTO session_part VALUES ('tool', 'null')")
+    conn.execute("INSERT INTO session_part VALUES ('tool', '[]')")
+    conn.execute(
+        "INSERT INTO session_part VALUES ('tool', ?)",
+        (
+            json.dumps(
+                {
+                    "name": "execute",
+                    "state": {
+                        "status": "completed",
+                        "input": {"code": "PRIVATE_CODE_CANARY"},
+                        "metadata": {
+                            "toolCalls": [
+                                {"tool": "context7.query-docs", "status": "completed"},
+                                {"tool": "fetch", "status": "completed"},
+                                {"tool": "acme_private_mcp.secret", "status": "error"},
+                            ]
+                        },
+                    },
+                }
+            ),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    pricing = mod.load_pricing()
+    tel = mod.collect_trial_db_metrics(db, pricing, "github-copilot/gpt-6-luna#high")
+    assert tel["ok"] is True
+    assert tel["steps"] == 2 and tel["billed_usd"] > 0
+    assert tel["warm_cache_hit_pct"] == 95.0
+    assert tel["docs_mcp_calls"] == 1 and tel["docs_mcp_errors"] == 0
+    assert tel["codemode_fetch_calls"] == 1
+    assert tel["codemode_ns_calls"] == {"context7": 1, "fetch": 1, "other": 1}
+    assert tel["codemode_ns_errors"] == {"other": 1}
+    assert "acme_private_mcp" not in json.dumps(tel) and "PRIVATE_CODE_CANARY" not in json.dumps(tel)
+
+    # Empty DB, single/later tokenless assistant message, unpriced model, and uncovered execute part ALL fail closed
+    priced_msg = json.dumps({"model": {"id": "gpt-6-luna"}, "tokens": {"input": 100, "output": 20}})
+    for label, msg_rows, part_rows in (
+        ("empty", [], []),
+        ("tokenless_only", [json.dumps({"model": {"id": "gpt-6-luna"}, "tokens": {}})], []),
+        ("later_tokenless", [priced_msg, json.dumps({"model": {"id": "gpt-6-luna"}, "tokens": {}})], []),
+        ("unpriced", [json.dumps({"model": {"id": "unknown-model-99"}, "tokens": {"input": 10, "output": 5}})], []),
+        ("uncovered_execute", [priced_msg], [json.dumps({"name": "execute", "state": {"status": "completed", "metadata": {}}})]),
+    ):
+        err_db = tmp_path / f"{label}.db"
+        econn = sqlite3.connect(err_db)
+        econn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
+        econn.execute("CREATE TABLE session_part (type TEXT, data TEXT)")
+        for idx, body in enumerate(msg_rows):
+            econn.execute("INSERT INTO session_message VALUES ('assistant', ?, ?)", (body, idx + 1))
+        for body in part_rows:
+            econn.execute("INSERT INTO session_part VALUES ('tool', ?)", (body,))
+        econn.commit()
+        econn.close()
+        res_err = mod.collect_trial_db_metrics(err_db, pricing, "github-copilot/gpt-6-luna#high")
+        assert res_err["ok"] is False and res_err.get("accounting_incomplete") is True, label
+        if label in ("later_tokenless", "uncovered_execute"):
+            assert res_err["billed_usd"] > 0, f"{label} must preserve already-known billed_usd"
+
+    # 2b. Nonzero OpenCode exit after priced steps classifies as infra_error while preserving billed_usd
+    def _mock_nonzero_run(cmd, **kw):
+        if "auth" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        # Populate isolated trial DB with 1 priced step, then return rc=1
+        db_p = Path(kw["env"]["XDG_DATA_HOME"]) / "opencode" / "opencode.db"
+        db_p.parent.mkdir(parents=True, exist_ok=True)
+        mconn = sqlite3.connect(db_p)
+        mconn.execute("CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)")
+        mconn.execute("CREATE TABLE session_part (type TEXT, data TEXT)")
+        mconn.execute("INSERT INTO session_message VALUES ('assistant', ?, 1)", (priced_msg,))
+        mconn.commit()
+        mconn.close()
+        return subprocess.CompletedProcess(cmd, 1, '{"type":"step_start","timestamp":100}\n', "")
+
+    monkeypatch.setattr(mod.subprocess, "run", _mock_nonzero_run)
+    nz_res, nz_caps = mod.run_single_trial(
+        job={"task": "d4_routine_restraint_fp", "arm": "control_native_web", "model": "github-copilot/gpt-6-luna#high", "rep": 1},
+        opencode_bin="opencode",
+        auth_json="{}",
+        context7_key=None,
+        neuledge_template=None,
+        bwrap_bin="/usr/bin/bwrap",
+        node_bin=fake_node,
+        pricing=pricing,
+        timeout_sec=30,
+    )
+    monkeypatch.setattr(mod.subprocess, "run", real_run)
+    assert nz_res["outcome"] == "infra_error" and nz_res["note"] == "nonzero_exit"
+    assert nz_res["passed"] is False and nz_res["billed_usd"] > 0 and nz_caps is None
+
+    # 3. Fail-closed validator rejects infra errors, incomplete accounting (un-overridable), missing mcp_ready, and unsanitized notes
+    good_t = {"arm": "control_native_web", "outcome": "pass", "passed": True, "billed_usd": 0.01, "note": "pass"}
+    good_mcp = {"arm": "arm_context7", "mcp_ready": True, "outcome": "pass", "passed": True, "billed_usd": 0.01, "note": "pass"}
+    assert mod.validate_stage1_results([good_t, good_mcp]) == []
+    assert mod.validate_stage1_results([{**good_t, "outcome": "fail", "passed": False, "note": "verify_timeout"}]) == []
+    assert len(mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}])) == 1
+    assert mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}], allow_infra_errors=True) == []
+    assert len(mod.validate_stage1_results([{**good_t, "accounting_incomplete": True}], allow_infra_errors=True)) == 1
+    assert len(mod.validate_stage1_results([{**good_mcp, "mcp_ready": False}])) == 1
+    assert len(mod.validate_stage1_results([{k: v for k, v in good_mcp.items() if k != "mcp_ready"}])) == 1
+    assert len(mod.validate_stage1_results([{**good_t, "note": "/tmp/raw/path/leak"}])) == 1
+
+    # 4. Published Stage 1 report & summary.json integrity, provenance label & ledger reconciliation
+    s1_dir = BENCH_ROOT / "reports" / "stage1-docs-mcp-eval"
+    assert (s1_dir / "report.md").is_file()
+    s1 = json.loads((s1_dir / "summary.json").read_text(encoding="utf-8"))
+    assert "pre-hardening runner" in s1.get("artifact_provenance", "")
+    assert "Artifact Provenance:" in (s1_dir / "report.md").read_text(encoding="utf-8")
+    assert len(s1["trials"]) == 96
+    assert s1["grand_total_infra_errors"] == 0
+    assert mod.validate_stage1_results(s1["trials"], require_mcp_readiness=False) == []
+    reagg = mod.aggregate_report(s1["trials"], models=s1["models"], arms=s1["arms"], tasks=s1["tasks"])
+    assert s1["summary"] == reagg
+    assert s1["summary"]["gpt-6-luna"]["control_native_web"]["passes"] == 8
+    assert s1["summary"]["gpt-6.2-sol"]["control_native_web"]["passes"] == 8
+    assert s1["summary"]["gpt-6.2-sol"]["control_native_web"]["total_codemode_fetch_calls"] == 38
+    assert s1["summary"]["gpt-6.2-sol"]["arm_gitmcp"]["total_codemode_fetch_calls"] == 106
+    assert s1["summary"]["gpt-6.2-sol"]["arm_context7"]["passes"] == 7
+
+    # Reconcile docs/SKILL_EVAL_LEDGER.md figures against summary.json
+    ledger_md = (BENCH_ROOT.parent / "docs" / "SKILL_EVAL_LEDGER.md").read_text(encoding="utf-8")
+    luna_llmref = s1["summary"]["gpt-6-luna"]["arm_llmref"]
+    luna_llmref_web = (
+        luna_llmref["total_websearch_calls"]
+        + luna_llmref["total_webfetch_calls"]
+        + luna_llmref["total_codemode_fetch_calls"]
+    )
+    assert luna_llmref_web == 49 and "`49` web calls" in ledger_md
+    assert "`16` GitMCP trials" in ledger_md
+    assert "`106` Code Mode fetches + `27` direct `webfetch`" in ledger_md
+    assert "`38` Code Mode fetches + `80` direct `webfetch`" in ledger_md
