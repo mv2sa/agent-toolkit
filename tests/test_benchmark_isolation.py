@@ -1173,3 +1173,168 @@ def test_hosted_review_policy_eval_scoring_fixtures_and_isolation(tmp_path: Path
         subprocess.run(["git", "add", "."], cwd=pol_repo, env=clean_env, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "treat"], cwd=pol_repo, env=clean_env, check=True, capture_output=True)
         mod.load_arm_policies("HEAD", repo_root=pol_repo)
+
+
+def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import importlib.util
+    import time
+
+    script_path = BENCH_ROOT / "scripts" / "check_docs_mcp_token_overhead.py"
+    spec = importlib.util.spec_from_file_location("check_docs_mcp_token_overhead", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Explicit allowlist trial env strips secrets, agent sockets, npm tokens, and GIT_*
+    tdir = tmp_path / "trial"
+    env = mod.build_trial_env(
+        tdir,
+        tdir / "cfg",
+        tdir / "data",
+        tdir / "state",
+        tdir / "cache",
+        base_env={
+            "PATH": "/usr/bin:/bin",
+            "OPENAI_API_KEY": "sk-secret",
+            "SSH_AUTH_SOCK": "/tmp/agent.sock",
+            "NPM_TOKEN": "npm_secret",
+            "GIT_DIR": "/evil/.git",
+        },
+    )
+    for forbidden in ("OPENAI_API_KEY", "SSH_AUTH_SOCK", "NPM_TOKEN", "GIT_DIR"):
+        assert forbidden not in env
+    assert env["HOME"] == str(tdir / "home") and env["TMPDIR"] == str(tdir / "tmp")
+
+    # 2. Credential barrier refuses host export without explicit opt-in; accepts scoped auth file
+    with pytest.raises(RuntimeError, match="--allow-host-credentials"):
+        mod.resolve_auth_json(scoped_auth_file=None, allow_host_credentials=False)
+    scoped = tmp_path / "scoped-auth.json"
+    scoped.write_text('{"synthetic": true}\n', encoding="utf-8")
+    assert mod.resolve_auth_json(scoped_auth_file=scoped, allow_host_credentials=False) == '{"synthetic": true}'
+
+    # 3. SHA-512 pin verification rejects unpinned names and tampered tarballs
+    unpinned = tmp_path / "evil-opencode.tgz"
+    unpinned.write_bytes(b"not-pinned")
+    with pytest.raises(RuntimeError, match="unpinned"):
+        mod.extract_verified_opencode(unpinned, tmp_path / "out1")
+    tampered = tmp_path / "opencode-cli-linux-x64-2.5.1.tgz"
+    tampered.write_bytes(b"tampered-bytes")
+    with pytest.raises(RuntimeError, match="Checksum mismatch"):
+        mod.extract_verified_opencode(tampered, tmp_path / "out2")
+
+    # 4. bwrap wrapper clears env, isolates user/pid/mount namespaces, and never binds host home
+    bcmd = mod.build_bwrap_node_cmd(
+        bwrap_bin="/usr/bin/bwrap",
+        node_root=tmp_path / "node",
+        sandbox_dir=tmp_path / "sbx",
+        inner_args=["/opt/node/bin/npx", "-y", "@neuledge/context@2.0.4", "serve"],
+    )
+    assert "--clearenv" in bcmd and "--unshare-user" in bcmd and "--unshare-pid" in bcmd
+    assert "/sandbox" in bcmd and str(Path.home()) not in " ".join(bcmd)
+
+    # 5. Incremental SSE reader returns immediately upon matching JSON-RPC ID without reading to EOF
+    class _HangingSSEResp:
+        headers = {"Content-Type": "text/event-stream"}
+
+        def __init__(self) -> None:
+            self._lines = [
+                b": heartbeat\n",
+                b'data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}\n',
+                b"\n",
+            ]
+            self.eof_read_attempted = False
+
+        def readline(self, _limit: int = -1) -> bytes:
+            if self._lines:
+                return self._lines.pop(0)
+            self.eof_read_attempted = True
+            raise AssertionError("SSE parser must stop at matching response ID without waiting for EOF")
+
+    sse_resp = _HangingSSEResp()
+    parsed = mod.read_mcp_http_response(sse_resp, expected_id=1, deadline=time.monotonic() + 5.0)
+    assert parsed["id"] == 1 and sse_resp.eof_read_attempted is False
+
+    # 6. Strict stdio handshake waits for initialize before tools/list and fails when tools/list errors
+    strict_ok_py = tmp_path / "strict_ok.py"
+    strict_ok_py.write_text(
+        "import json, sys\n"
+        "stage = 0\n"
+        "for line in sys.stdin:\n"
+        "    m = json.loads(line)\n"
+        "    meth = m.get('method')\n"
+        "    if meth == 'initialize':\n"
+        "        stage = 1\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'instructions':'hello world','serverInfo':{'name':'LEAK_NAME'}}})+'\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif meth == 'notifications/initialized':\n"
+        "        assert stage == 1\n"
+        "        stage = 2\n"
+        "    elif meth == 'tools/list':\n"
+        "        assert stage == 2\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'tools':[{'name':'LEAK_TOOL'}]}}) + '\\n')\n"
+        "        sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    ok_meta = mod.inspect_local_stdio_mcp([sys.executable, str(strict_ok_py)], cwd=tmp_path, env=env)
+    assert ok_meta == {
+        "ok": True,
+        "instructions_chars": 11,
+        "instructions_words": 2,
+        "instructions_mandates_must": False,
+        "tool_count": 1,
+    }
+    assert "LEAK_NAME" not in json.dumps(ok_meta) and "LEAK_TOOL" not in json.dumps(ok_meta)
+
+    strict_err_py = tmp_path / "strict_err.py"
+    strict_err_py.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    m = json.loads(line)\n"
+        "    if m.get('method') == 'initialize':\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':{'instructions':''}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif m.get('method') == 'tools/list':\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':m['id'],'error':{'code':-32601,'message':'RAW_ERR_LEAK'}}) + '\\n')\n"
+        "        sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    err_meta = mod.inspect_local_stdio_mcp([sys.executable, str(strict_err_py)], cwd=tmp_path, env=env)
+    assert err_meta == {"ok": False, "error_code": "ERR_TOOLS_LIST"}
+    assert "RAW_ERR_LEAK" not in json.dumps(err_meta)
+
+    # 7. --include-local fails explicitly when bwrap is unavailable
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None if name == "bwrap" else "/usr/bin/" + name)
+    with pytest.raises(SystemExit, match="bwrap"):
+        mod.main(["--include-local"])
+
+    # 8. Fail-closed validator rejects disconnected arms, nonzero exits, missing refresh, or high variance
+    good_row = {
+        "rc": 0,
+        "mcp_connected": True,
+        "provider_updated_events": 5,
+        "build_step1_input_tokens": 6550,
+        "protocol_meta": {"ok": True, "tool_count": 2},
+    }
+    assert mod.validate_probe_results({"ok_arm": good_row}, baseline_variance_tokens=4) == []
+    assert len(mod.validate_probe_results({"ok_arm": good_row}, baseline_variance_tokens=50)) == 1
+    assert len(mod.validate_probe_results({"bad_conn": {**good_row, "mcp_connected": False}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"bad_rc": {**good_row, "rc": 1}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"bad_tok": {**good_row, "build_step1_input_tokens": None}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"bad_tool": {**good_row, "tool_calls_executed": 1}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"bad_ref": {**good_row, "provider_updated_events": 0}}, baseline_variance_tokens=0)) == 1
+    assert len(mod.validate_probe_results({"bad_proto": {**good_row, "protocol_meta": {"ok": False, "error_code": "ERR_TOOLS_LIST"}}}, baseline_variance_tokens=0)) == 1
+
+    # 9. Published Stage 0 summary.json omits raw server strings, tool names, URLs, and commands
+    summary_path = BENCH_ROOT / "reports" / "stage0-docs-mcp-overhead" / "summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    for mode_row in summary["modes"].values():
+        assert "connected_servers" not in mode_row
+        meta = mode_row.get("protocol_meta")
+        if meta is not None:
+            assert set(meta.keys()) == {
+                "ok",
+                "instructions_chars",
+                "instructions_words",
+                "instructions_mandates_must",
+                "tool_count",
+            }

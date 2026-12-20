@@ -15,13 +15,99 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-_SAFE_TOOL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")
 _NS_SPLIT_RE = re.compile(r"[.:]")
 
+# Explicit allowlists of approved public tool IDs so private MCP aliases or
+# internal tool names (even when syntactically valid identifiers) can never
+# leak into redacted public telemetry exports.
+APPROVED_PUBLIC_DIRECT_TOOLS: frozenset[str] = frozenset(
+    {
+        "shell",
+        "read",
+        "write",
+        "edit",
+        "patch",
+        "grep",
+        "glob",
+        "webfetch",
+        "websearch",
+        "subagent",
+        "skill",
+        "question",
+        "execute",
+        "task_report",
+        "task_status",
+        "openchamber_render",
+        "openchamber_report",
+        "openchamber_secret",
+        "openchamber_workflow",
+    }
+)
 
-def _sanitize_tool_id(raw: Any) -> str:
+APPROVED_PUBLIC_CODEMODE_TOOLS: frozenset[str] = frozenset(
+    {
+        # Built-in Code Mode & OpenCode V2 core
+        "search",
+        "fetch",
+        "classify",
+        "generate_image",
+        "generate_video",
+        "opencode.session.create",
+        "opencode.session.move",
+        "opencode.session.rename",
+        "opencode.worktree_create",
+        "opencode.worktree_list",
+        "opencode.worktree_remove",
+        # OpenChamber runtime helpers
+        "openchamber",
+        "openchamber_memory",
+        "openchamber_knowledge",
+        "openchamber_render",
+        "openchamber_usage",
+        "openchamber_web",
+        "openchamber_schedule",
+        "openchamber_secret",
+        "openchamber_workflow",
+        # Public documentation & code-search MCPs
+        "context7.resolve-library-id",
+        "context7.query-docs",
+        "llmref.list_projects",
+        "llmref.list_versions",
+        "llmref.resolve_docs",
+        "llmref.search_docs",
+        "llmref.report_missing_docs",
+        "gitmcp.fetch_generic_documentation",
+        "gitmcp.search_generic_documentation",
+        "gitmcp.search_generic_code",
+        "gitmcp.fetch_generic_url_content",
+        "gitmcp.match_common_libs_owner_repo_mapping",
+        "deepwiki.read_wiki_structure",
+        "deepwiki.read_wiki_contents",
+        "deepwiki.ask_wiki_question",
+        "deepwiki.ask_question",
+        "gh_grep.searchGitHub",
+        "neuledge.get_docs",
+        "neuledge.search_packages",
+        "neuledge.download_package",
+        "chub.chub_search",
+        "chub.chub_get",
+        "chub.chub_list",
+        "chub.chub_annotate",
+        "chub.chub_feedback",
+    }
+)
+
+_MAX_CODEMODE_DISPLAY = 30
+
+
+def _sanitize_direct_tool_id(raw: Any) -> str:
     s = str(raw or "").strip()
-    return s if _SAFE_TOOL_ID_RE.fullmatch(s) else "other"
+    return s if s in APPROVED_PUBLIC_DIRECT_TOOLS else "other"
+
+
+def _sanitize_codemode_tool_id(raw: Any) -> str:
+    s = str(raw or "").strip()
+    return s if s in APPROVED_PUBLIC_CODEMODE_TOOLS else "other"
 
 
 def _tool_namespace(tool_id: str) -> str:
@@ -165,50 +251,70 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
         subagent_continued = 0
         skill_calls: Counter[str] = Counter()
 
-        if sids:
-            for row in conn.execute(
-                "SELECT message_id, session_id, data FROM session_part WHERE type = 'tool' AND time_created >= ?",
-                (cutoff_ms,),
-            ):
-                if row["session_id"] not in sids:
-                    continue
-                caller = msg_agent.get(row["message_id"]) or str(by_id[row["session_id"]].get("agent") or "unknown")
-                try:
-                    d = json.loads(row["data"] or "{}")
-                except Exception:
-                    continue
-                tname = str(d.get("tool") or d.get("name") or "unknown")
-                tools_by_caller[caller][tname] += 1
-                state = d.get("state") if isinstance(d.get("state"), dict) else {}
-                inp = state.get("input") if isinstance(state.get("input"), dict) else {}
-                meta = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
-                if state.get("status") == "error" or (tname == "execute" and meta.get("error") is True):
-                    tool_errors[_sanitize_tool_id(tname)] += 1
-                if tname == "subagent":
-                    subagent_targets[str(inp.get("agent") or "unknown")] += 1
-                    if inp.get("sessionID"):
-                        subagent_continued += 1
-                    else:
-                        subagent_new += 1
-                elif tname == "skill":
-                    skill_calls[str(inp.get("id") or "unknown")] += 1
-                elif tname == "execute":
-                    execute_parts_total += 1
-                    tcalls = meta.get("toolCalls")
-                    if isinstance(tcalls, list):
-                        execute_parts_with_metadata += 1
-                        if tcalls:
-                            execute_parts_with_calls += 1
-                        for tc in tcalls:
-                            if not isinstance(tc, dict):
-                                continue
-                            clean_id = _sanitize_tool_id(tc.get("tool"))
-                            ns = _tool_namespace(clean_id)
-                            codemode_calls[clean_id] += 1
-                            codemode_by_ns[ns]["calls"] += 1
-                            if tc.get("status") == "error":
-                                codemode_errors[clean_id] += 1
-                                codemode_by_ns[ns]["errors"] += 1
+        for row in conn.execute(
+            "SELECT message_id, session_id, data FROM session_part WHERE type = 'tool' AND time_created >= ?",
+            (cutoff_ms,),
+        ):
+            try:
+                d = json.loads(row["data"] or "{}")
+            except Exception:
+                continue
+            tname = str(d.get("tool") or d.get("name") or "unknown")
+            state = d.get("state") if isinstance(d.get("state"), dict) else {}
+            inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+            meta = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
+
+            # Aggregate tool_errors and Code Mode counters strictly by part timestamp
+            # so recent activity in long-lived sessions is never dropped.
+            if state.get("status") == "error" or (tname == "execute" and meta.get("error") is True):
+                tool_errors[_sanitize_direct_tool_id(tname)] += 1
+            if tname == "execute":
+                execute_parts_total += 1
+                tcalls = meta.get("toolCalls")
+                if isinstance(tcalls, list):
+                    execute_parts_with_metadata += 1
+                    if tcalls:
+                        execute_parts_with_calls += 1
+                    for tc in tcalls:
+                        if not isinstance(tc, dict):
+                            continue
+                        clean_id = _sanitize_codemode_tool_id(tc.get("tool"))
+                        ns = _tool_namespace(clean_id)
+                        codemode_calls[clean_id] += 1
+                        codemode_by_ns[ns]["calls"] += 1
+                        if tc.get("status") == "error":
+                            codemode_errors[clean_id] += 1
+                            codemode_by_ns[ns]["errors"] += 1
+
+            if row["session_id"] not in sids:
+                continue
+            caller = msg_agent.get(row["message_id"]) or str(by_id[row["session_id"]].get("agent") or "unknown")
+            tools_by_caller[caller][_sanitize_direct_tool_id(tname)] += 1
+            if tname == "subagent":
+                subagent_targets[str(inp.get("agent") or "unknown")] += 1
+                if inp.get("sessionID"):
+                    subagent_continued += 1
+                else:
+                    subagent_new += 1
+            elif tname == "skill":
+                skill_calls[str(inp.get("id") or "unknown")] += 1
+
+        all_cm_ids = codemode_calls.keys() | codemode_errors.keys()
+        selected_cm_ids = sorted(
+            all_cm_ids,
+            key=lambda k: (-codemode_calls[k], -codemode_errors[k], k),
+        )[:_MAX_CODEMODE_DISPLAY]
+        omitted_cm_ids = all_cm_ids - set(selected_cm_ids)
+        omitted_cm = {
+            "calls": sum(codemode_calls[k] for k in omitted_cm_ids),
+            "errors": sum(codemode_errors[k] for k in omitted_cm_ids),
+        }
+
+        all_ns_ids = sorted(
+            codemode_by_ns.keys(),
+            key=lambda k: (-codemode_by_ns[k]["calls"], -codemode_by_ns[k]["errors"], k),
+        )
+        selected_ns_ids = all_ns_ids[:_MAX_CODEMODE_DISPLAY]
 
         denom = totals["tokens_input"] + totals["tokens_cache_read"] + totals["tokens_cache_write"]
         cache_hit = round(totals["tokens_cache_read"] / denom, 4) if denom > 0 else None
@@ -220,17 +326,15 @@ def export_readonly_telemetry(db_path: Path | None = None, *, days: int = 30) ->
             "by_agent": dict(by_agent),
             "by_model": dict(by_model),
             "tools_by_caller": {k: dict(v.most_common(20)) for k, v in tools_by_caller.items()},
-            "tool_errors": dict(tool_errors.most_common(30)),
+            "tool_errors": dict(tool_errors.most_common(_MAX_CODEMODE_DISPLAY)),
             "codemode": {
                 "execute_parts_total": execute_parts_total,
                 "execute_parts_with_metadata": execute_parts_with_metadata,
                 "execute_parts_with_calls": execute_parts_with_calls,
-                "calls": dict(codemode_calls.most_common(30)),
-                "errors": dict(codemode_errors.most_common(30)),
-                "by_namespace": {
-                    k: dict(v)
-                    for k, v in sorted(codemode_by_ns.items(), key=lambda kv: (-kv[1]["calls"], kv[0]))[:30]
-                },
+                "calls": {k: codemode_calls[k] for k in selected_cm_ids},
+                "errors": {k: codemode_errors[k] for k in selected_cm_ids},
+                "omitted": omitted_cm,
+                "by_namespace": {k: dict(codemode_by_ns[k]) for k in selected_ns_ids},
             },
             "subagents": {
                 "by_target": dict(subagent_targets.most_common()),

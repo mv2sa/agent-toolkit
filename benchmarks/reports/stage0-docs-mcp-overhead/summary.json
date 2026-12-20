@@ -1,18 +1,24 @@
 {
-  "timestamp_utc": "2026-12-20T18:16:47Z",
+  "timestamp_utc": "2026-12-20T19:03:34Z",
   "model": "github-copilot/gpt-6.2-sol#high",
   "opencode_version": "opencode v2.5.1",
+  "baseline_variance_tokens": 4,
+  "pinned_local_packages": {
+    "neuledge": "@neuledge/context@2.0.4",
+    "chub": "@aisuite/chub@0.1.4"
+  },
   "modes": {
     "baseline_codemode_settled": {
       "mode": "baseline_codemode_settled",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {},
-      "build_step1_input_tokens": 6504,
+      "connected_tool_count": 0,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 6552,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6501
+        "cache_write": 6549
       },
       "delta_vs_baseline_tokens": 0
     },
@@ -20,226 +26,162 @@
       "mode": "context7_codemode",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {
-        "context7": 2
-      },
-      "build_step1_input_tokens": 6934,
+      "connected_tool_count": 2,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 6985,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6931
+        "cache_write": 6982
       },
       "protocol_meta": {
         "ok": true,
-        "url": "https://mcp.context7.com/mcp",
-        "server_name": "Context7",
-        "server_version": "4.9.15",
         "instructions_chars": 1761,
         "instructions_words": 302,
         "instructions_mandates_must": true,
-        "tool_count": 2,
-        "tool_names": [
-          "resolve-library-id",
-          "query-docs"
-        ]
+        "tool_count": 2
       },
-      "delta_vs_baseline_tokens": 430
+      "delta_vs_baseline_tokens": 433
     },
     "context7_legacy": {
       "mode": "context7_legacy",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {
-        "context7": 2
-      },
-      "build_step1_input_tokens": 8005,
+      "connected_tool_count": 2,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 8052,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 8002
+        "cache_write": 8049
       },
       "protocol_meta": {
         "ok": true,
-        "url": "https://mcp.context7.com/mcp",
-        "server_name": "Context7",
-        "server_version": "4.9.15",
         "instructions_chars": 1761,
         "instructions_words": 302,
         "instructions_mandates_must": true,
-        "tool_count": 2,
-        "tool_names": [
-          "resolve-library-id",
-          "query-docs"
-        ]
+        "tool_count": 2
       },
-      "delta_vs_baseline_tokens": 1501
+      "delta_vs_baseline_tokens": 1500
     },
     "llmref_codemode": {
       "mode": "llmref_codemode",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {
-        "llmref": 5
-      },
-      "build_step1_input_tokens": 6928,
+      "connected_tool_count": 5,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 6974,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6925
+        "cache_write": 6971
       },
       "protocol_meta": {
         "ok": true,
-        "url": "https://api.llmref.org/v1/mcp",
-        "server_name": "llmref",
-        "server_version": "0.1.0",
         "instructions_chars": 1859,
         "instructions_words": 271,
         "instructions_mandates_must": false,
-        "tool_count": 5,
-        "tool_names": [
-          "list_projects",
-          "list_versions",
-          "report_missing_docs",
-          "resolve_docs",
-          "search_docs"
-        ]
+        "tool_count": 5
       },
-      "delta_vs_baseline_tokens": 424
+      "delta_vs_baseline_tokens": 422
     },
     "gitmcp_codemode": {
       "mode": "gitmcp_codemode",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {
-        "gitmcp": 5
-      },
-      "build_step1_input_tokens": 6509,
+      "connected_tool_count": 5,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 6551,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6506
+        "cache_write": 6548
       },
       "protocol_meta": {
         "ok": true,
-        "url": "https://gitmcp.io/docs",
-        "server_name": "GitMCP",
-        "server_version": "1.1.0",
         "instructions_chars": 0,
         "instructions_words": 0,
         "instructions_mandates_must": false,
-        "tool_count": 5,
-        "tool_names": [
-          "match_common_libs_owner_repo_mapping",
-          "fetch_generic_documentation",
-          "search_generic_documentation",
-          "search_generic_code",
-          "fetch_generic_url_content"
-        ]
+        "tool_count": 5
       },
-      "delta_vs_baseline_tokens": 5
+      "delta_vs_baseline_tokens": -1
     },
     "deepwiki_codemode": {
       "mode": "deepwiki_codemode",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {
-        "deepwiki": 3
-      },
-      "build_step1_input_tokens": 7400,
+      "connected_tool_count": 3,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 7447,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 7397
+        "cache_write": 7444
       },
       "protocol_meta": {
         "ok": true,
-        "url": "https://mcp.deepwiki.com/mcp",
-        "server_name": "DeepWiki",
-        "server_version": "4.0.2",
         "instructions_chars": 3752,
         "instructions_words": 533,
         "instructions_mandates_must": false,
-        "tool_count": 3,
-        "tool_names": [
-          "ask_wiki_question",
-          "read_wiki_contents",
-          "read_wiki_structure"
-        ]
+        "tool_count": 3
       },
-      "delta_vs_baseline_tokens": 896
+      "delta_vs_baseline_tokens": 895
     },
     "neuledge_context_codemode": {
       "mode": "neuledge_context_codemode",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {
-        "neuledge": 3
-      },
-      "build_step1_input_tokens": 6508,
+      "connected_tool_count": 3,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 6558,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6505
+        "cache_write": 6555
       },
       "protocol_meta": {
         "ok": true,
-        "command": [
-          "npx",
-          "-y",
-          "@neuledge/context",
-          "serve"
-        ],
-        "server_name": "context",
-        "server_version": "2.0.4",
         "instructions_chars": 0,
         "instructions_words": 0,
         "instructions_mandates_must": false,
-        "tool_count": 3,
-        "tool_names": [
-          "get_docs",
-          "search_packages",
-          "download_package"
-        ]
+        "tool_count": 3
       },
-      "delta_vs_baseline_tokens": 4
+      "delta_vs_baseline_tokens": 6
     },
     "context_hub_codemode": {
       "mode": "context_hub_codemode",
       "rc": 0,
       "mcp_connected": true,
-      "connected_servers": {
-        "chub": 5
-      },
-      "build_step1_input_tokens": 6502,
+      "connected_tool_count": 5,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 6558,
       "token_breakdown": {
         "input": 3,
         "cache_read": 0,
-        "cache_write": 6499
+        "cache_write": 6555
       },
       "protocol_meta": {
         "ok": true,
-        "command": [
-          "npx",
-          "-y",
-          "-p",
-          "@aisuite/chub",
-          "chub-mcp"
-        ],
-        "server_name": "chub",
-        "server_version": "0.1.4",
         "instructions_chars": 0,
         "instructions_words": 0,
         "instructions_mandates_must": false,
-        "tool_count": 5,
-        "tool_names": [
-          "chub_search",
-          "chub_get",
-          "chub_list",
-          "chub_annotate",
-          "chub_feedback"
-        ]
+        "tool_count": 5
       },
-      "delta_vs_baseline_tokens": -2
+      "delta_vs_baseline_tokens": 6
+    },
+    "baseline_codemode_settled_repeat": {
+      "mode": "baseline_codemode_settled_repeat",
+      "rc": 0,
+      "mcp_connected": true,
+      "connected_tool_count": 0,
+      "provider_updated_events": 5,
+      "build_step1_input_tokens": 6556,
+      "token_breakdown": {
+        "input": 3,
+        "cache_read": 0,
+        "cache_write": 6553
+      },
+      "delta_vs_baseline_tokens": 4
     }
   }
 }
