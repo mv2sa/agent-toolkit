@@ -7,6 +7,7 @@ body:
     attributes:
       value: |
         Every new specialist agent in `mv2sa/agent-toolkit` must be proposed via an issue with explicit trust boundaries, success criteria, and matched benchmark targets before merging.
+        First check [`docs/CAPABILITY_VS_ORCHESTRATION.md`](https://github.com/mv2sa/agent-toolkit/blob/main/docs/CAPABILITY_VS_ORCHESTRATION.md) (placement test, capability-never-grants-authority invariant, and sanitized public feedback rules) and `manifests/skill-decisions.json`.
         Remember: direct execution in `build` is the default — delegated implementation writers typically add +35–94% middle-manager cost without pass-rate lift.
 
   - type: input
@@ -32,6 +33,18 @@ body:
       description: Explain why native `plan`/`build` plus the existing 6 specialists (`@architect`, `@reviewer`, `@security-reviewer`, `@designer`, `@artist`, `@explorer`) cannot handle this cleanly, and state the exact bounded invocation rule for `global/AGENTS.md`.
     validations:
       required: true
+
+  - type: checkboxes
+    id: prechecks
+    attributes:
+      label: Pre-Proposal Checks
+      options:
+        - label: Checked `manifests/skill-decisions.json` — does NOT duplicate a permanently rejected agent (or provides new counter-evidence)
+          required: true
+        - label: Passes the Capability vs. Orchestration placement test (`docs/CAPABILITY_VS_ORCHESTRATION.md`) — reusable, independently benchmarkable specialist behavior (not persistent identity, social relationships, project/platform rules, per-run routing, budgets, approvals, history, or outcome evaluation) and sanitized of all private repos, teams, accounts, and projects
+          required: true
+        - label: Capability never grants authority — proposes explicit least-privilege permissions and fail-closed absence handling without coupling abstract contracts exclusively to `agent-toolkit`
+          required: true
 
   - type: textarea
     id: success_criteria

@@ -6,3 +6,6 @@ contact_links:
   - name: Contribution & Benchmark Governance
     url: https://github.com/mv2sa/agent-toolkit/blob/main/CONTRIBUTING.md
     about: Required end-of-run proposal flow, issue gates, and benchmark targets for new agents and skills.
+  - name: Capability vs. Orchestration Architecture
+    url: https://github.com/mv2sa/agent-toolkit/blob/main/docs/CAPABILITY_VS_ORCHESTRATION.md
+    about: Placement test, capability vs. orchestration ownership boundary, harness translation invariants, and sanitized feedback rules.

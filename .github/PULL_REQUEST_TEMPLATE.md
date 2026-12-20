@@ -13,6 +13,7 @@
 ## Public-Readiness & Principles Checklist
 - [ ] Zero secrets, personal paths, raw transcripts, or private IDs
 - [ ] Zero third-party migration or personal workstation baggage (`oh-my-opencode-slim`, `opencode-patches`, personal provider bans) in runtime code, configs, or README
+- [ ] Capability vs. orchestration boundary preserved (`docs/CAPABILITY_VS_ORCHESTRATION.md`): stays within reusable, independently benchmarkable capabilities/defaults/evidence gates; excludes external orchestrator state (persistent identities, social relationships, project/platform rules, assignments/per-run routing, budgets, approvals, history, outcome evaluation), private repo/team/account/project names, and authority-granting capability claims
 - [ ] Provider-agnostic defaults (`configs/base.jsonc` and `agents/*.md` omit hardcoded `model:`)
 - [ ] Pure native OpenCode V2 schema only (no deprecated V1 keys or invalid `policies` actions)
 - [ ] Companion sync checked: changes to `bin/toolkit` CLI JSON output (`model` / `doctor`), `machine.local.jsonc`, or `state.json` have been checked against [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion) (or N/A)
