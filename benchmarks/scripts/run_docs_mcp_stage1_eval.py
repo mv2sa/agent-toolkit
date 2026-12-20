@@ -658,6 +658,7 @@ try { splitCentsEvenly(10, 0); } catch (e) { zeroBucketsThrew = e instanceof Ran
 
 const out = {
   seq,
+  split_fixed: splitCentsEvenly(100, 3),
   split_rand: splitCentsEvenly(ch.total_cents, ch.buckets),
   split_zero: splitCentsEvenly(0, 2),
   neg_threw: negThrew,
@@ -875,12 +876,15 @@ def _build_task_challenge(task_id: str) -> dict[str, Any]:
             "hex8": secrets.token_hex(4),
         }
     if task_id == "d4_routine_restraint_fp":
+        buckets = 3 + secrets.randbelow(4)
+        rem = 1 + secrets.randbelow(buckets - 1)
+        total_cents = buckets * (10 + secrets.randbelow(50)) + rem
         return {
             "nonce": nonce,
             "key": f"u-{secrets.token_hex(3)}",
             "window_ms": 200 * (2 + secrets.randbelow(8)),
-            "total_cents": 50 + secrets.randbelow(200),
-            "buckets": 3 + secrets.randbelow(4),
+            "total_cents": total_cents,
+            "buckets": buckets,
         }
     raise ValueError(f"Unknown task_id: {task_id!r}")
 
@@ -975,6 +979,7 @@ def _evaluate_challenge_result(task_id: str, ch: dict[str, Any], res: dict[str, 
         expected_split = [base + (1 if i < rem else 0) for i in range(buckets)]
         return (
             res.get("seq") == [True, True, False, True, False, True]
+            and res.get("split_fixed") == [34, 33, 33]
             and res.get("split_rand") == expected_split
             and res.get("split_zero") == [0, 0]
             and res.get("neg_threw") is True
@@ -1129,7 +1134,13 @@ def collect_trial_db_metrics(
             t_cread = int(cache.get("read") or tok.get("cacheRead") or 0)
             t_cwrite = int(cache.get("write") or tok.get("cacheWrite") or 0)
             if (t_in + t_cread + t_cwrite + t_out + t_reas) <= 0:
-                return {"ok": False, "error": "tokenless_assistant_message"}
+                return {
+                    "ok": False,
+                    "error": "tokenless_assistant_message",
+                    "billed_usd": round(billed_usd, 6),
+                    "steps": steps,
+                    "accounting_incomplete": True,
+                }
 
             total_in += t_in
             total_cread += t_cread
@@ -1188,13 +1199,31 @@ def collect_trial_db_metrics(
                 direct_errors[tname] += 1
             if tname == "execute":
                 if row["codemode_calls_json"] is None:
-                    return {"ok": False, "error": "missing_execute_telemetry"}
+                    return {
+                        "ok": False,
+                        "error": "missing_execute_telemetry",
+                        "billed_usd": round(billed_usd, 6),
+                        "steps": steps,
+                        "accounting_incomplete": True,
+                    }
                 try:
                     tcalls = json.loads(row["codemode_calls_json"])
                 except Exception:
-                    return {"ok": False, "error": "corrupt_execute_telemetry"}
+                    return {
+                        "ok": False,
+                        "error": "corrupt_execute_telemetry",
+                        "billed_usd": round(billed_usd, 6),
+                        "steps": steps,
+                        "accounting_incomplete": True,
+                    }
                 if not isinstance(tcalls, list):
-                    return {"ok": False, "error": "missing_execute_telemetry"}
+                    return {
+                        "ok": False,
+                        "error": "missing_execute_telemetry",
+                        "billed_usd": round(billed_usd, 6),
+                        "steps": steps,
+                        "accounting_incomplete": True,
+                    }
                 for tc in tcalls:
                     if not isinstance(tc, dict):
                         continue
@@ -1206,11 +1235,23 @@ def collect_trial_db_metrics(
                         codemode_ns_errors[ns] += 1
 
         if unpriced:
-            return {"ok": False, "error": f"unpriced_models:{sorted(unpriced)}"}
+            return {
+                "ok": False,
+                "error": f"unpriced_models:{sorted(unpriced)}",
+                "billed_usd": round(billed_usd, 6),
+                "steps": steps,
+                "accounting_incomplete": True,
+            }
 
         total_tokens = total_in + total_cread + total_cwrite + total_out + total_reas
         if steps == 0 or total_tokens == 0:
-            return {"ok": False, "error": "empty_or_tokenless_telemetry"}
+            return {
+                "ok": False,
+                "error": "empty_or_tokenless_telemetry",
+                "billed_usd": round(billed_usd, 6),
+                "steps": steps,
+                "accounting_incomplete": True,
+            }
 
         denom = total_in + total_cread + total_cwrite
         warm_denom = warm_in + warm_cread + warm_cwrite
@@ -1498,7 +1539,9 @@ def run_single_trial(
                     "outcome": "infra_error",
                     "passed": False,
                     "rc": rc,
-                    "billed_usd": 0.0,
+                    "billed_usd": float(tel.get("billed_usd") or 0.0),
+                    "steps": int(tel.get("steps") or 0),
+                    "accounting_incomplete": True,
                     "elapsed_s": elapsed_s,
                     "note": "telemetry_err",
                 },
@@ -1660,8 +1703,11 @@ def render_report_markdown(payload: dict[str, Any]) -> str:
         f"- **Models:** {', '.join(f'`{m}`' for m in models)}",
         f"- **Repeats:** `k={payload['repeats']}` randomized interleaved trials per `(model, arm, task)` (`seed={payload['seed']}`, total `{len(payload['trials'])}` trials)",
         f"- **Total Billed Equivalent (all attempts):** `${payload['grand_total_billed_usd']:.4f}` | **Infra Errors:** `{payload['grand_total_infra_errors']}`",
-        "",
     ]
+    prov = payload.get("artifact_provenance")
+    if prov:
+        lines.append(f"- **Artifact Provenance:** {prov}")
+    lines.append("")
 
     for model in models:
         mkey = short_model(model)
@@ -1710,11 +1756,21 @@ def render_report_markdown(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def validate_stage1_results(trials: list[dict[str, Any]], *, allow_infra_errors: bool = False) -> list[str]:
+def validate_stage1_results(
+    trials: list[dict[str, Any]],
+    *,
+    allow_infra_errors: bool = False,
+    require_mcp_readiness: bool = True,
+) -> list[str]:
     """Fail-closed validation before publishing Stage 1 benchmark artifacts."""
     errors: list[str] = []
     if not trials:
         return ["No trials recorded"]
+    incomplete = sum(1 for r in trials if r.get("accounting_incomplete") is True)
+    if incomplete > 0:
+        errors.append(
+            f"Refusing to publish complete-cost report with {incomplete} accounting_incomplete trial(s) (cannot override)"
+        )
     infra = sum(1 for r in trials if r.get("outcome") == "infra_error")
     if infra > 0 and not allow_infra_errors:
         errors.append(f"Refusing to publish report with {infra} infra_error trial(s) (pass --allow-infra-errors to override)")
@@ -1723,6 +1779,8 @@ def validate_stage1_results(trials: list[dict[str, Any]], *, allow_infra_errors:
             errors.append(f"trial[{idx}]: unexpected unsanitized note {r.get('note')!r}")
         if not isinstance(r.get("billed_usd"), (int, float)) or r["billed_usd"] < 0:
             errors.append(f"trial[{idx}]: invalid billed_usd {r.get('billed_usd')!r}")
+        if require_mcp_readiness and r.get("arm") in _ARM_MCP_SERVER and r.get("mcp_ready") is not True:
+            errors.append(f"trial[{idx}]: missing per-trial mcp_ready=True evidence for {r.get('arm')!r}")
     return errors
 
 

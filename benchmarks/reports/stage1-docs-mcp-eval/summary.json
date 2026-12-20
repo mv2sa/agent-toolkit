@@ -2968,5 +2968,6 @@
       "codemode_ns_errors": {},
       "codemode_fetch_calls": 0
     }
-  ]
+  ],
+  "artifact_provenance": "Historical 96-trial Stage 1 run collected 2026-12-20T20:47:54Z under the pre-hardening runner (before uniform d4 shell deny, external_directory deny, trusted host challenge-response verification, and per-trial --print-logs mcp_ready capture; Stage 0 separately verified mcp_connected=true and tools>0 before step_start for all 4 MCP servers). All future runs enforce the revised gates."
 }

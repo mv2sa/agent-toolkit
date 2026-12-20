@@ -5,6 +5,7 @@
 - **Models:** `github-copilot/gpt-6-luna#high`, `github-copilot/gpt-6.2-sol#high`
 - **Repeats:** `k=2` randomized interleaved trials per `(model, arm, task)` (`seed=42`, total `96` trials)
 - **Total Billed Equivalent (all attempts):** `$6.7598` | **Infra Errors:** `0`
+- **Artifact Provenance:** Historical 96-trial Stage 1 run collected 2026-12-20T20:47:54Z under the pre-hardening runner (before uniform d4 shell deny, external_directory deny, trusted host challenge-response verification, and per-trial --print-logs mcp_ready capture; Stage 0 separately verified mcp_connected=true and tools>0 before step_start for all 4 MCP servers). All future runs enforce the revised gates.
 
 ## Summary — `github-copilot/gpt-6-luna#high`
 

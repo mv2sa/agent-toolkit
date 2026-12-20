@@ -1454,6 +1454,22 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path,
             run_root=tmp_path,
         )
         assert ok_ro is False and note_ro == "verify_failed"
+        # Partially-fixed d4 (window fixed, ledger still dropping remainder) MUST always fail
+        for _ in range(50):
+            ch_d4 = mod._build_task_challenge("d4_routine_restraint_fp")
+            assert ch_d4["total_cents"] % ch_d4["buckets"] != 0
+        ok_partial, note_partial = mod.verify_captured_files(
+            task_id="d4_routine_restraint_fp",
+            captured_files={
+                "src/window.mjs": mod.D4_FIXED_WINDOW,
+                "src/ledger.mjs": mod.D4_BUGGY_LEDGER,
+            },
+            verifier_node_modules=fake_nm,
+            bwrap_bin=real_bwrap,
+            node_bin=node_bin,
+            run_root=tmp_path,
+        )
+        assert ok_partial is False and note_partial == "verify_failed"
 
     # 1d. verify_captured_files catches subprocess.TimeoutExpired and returns sanitized verify_timeout
     real_run = mod.subprocess.run
@@ -1572,7 +1588,10 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path,
             econn.execute("INSERT INTO session_part VALUES ('tool', ?)", (body,))
         econn.commit()
         econn.close()
-        assert mod.collect_trial_db_metrics(err_db, pricing, "github-copilot/gpt-6-luna#high")["ok"] is False, label
+        res_err = mod.collect_trial_db_metrics(err_db, pricing, "github-copilot/gpt-6-luna#high")
+        assert res_err["ok"] is False and res_err.get("accounting_incomplete") is True, label
+        if label in ("later_tokenless", "uncovered_execute"):
+            assert res_err["billed_usd"] > 0, f"{label} must preserve already-known billed_usd"
 
     # 2b. Nonzero OpenCode exit after priced steps classifies as infra_error while preserving billed_usd
     def _mock_nonzero_run(cmd, **kw):
@@ -1605,21 +1624,27 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path,
     assert nz_res["outcome"] == "infra_error" and nz_res["note"] == "nonzero_exit"
     assert nz_res["passed"] is False and nz_res["billed_usd"] > 0 and nz_caps is None
 
-    # 3. Fail-closed validator rejects infra errors & unsanitized notes
-    good_t = {"outcome": "pass", "passed": True, "billed_usd": 0.01, "note": "pass"}
-    assert mod.validate_stage1_results([good_t]) == []
+    # 3. Fail-closed validator rejects infra errors, incomplete accounting (un-overridable), missing mcp_ready, and unsanitized notes
+    good_t = {"arm": "control_native_web", "outcome": "pass", "passed": True, "billed_usd": 0.01, "note": "pass"}
+    good_mcp = {"arm": "arm_context7", "mcp_ready": True, "outcome": "pass", "passed": True, "billed_usd": 0.01, "note": "pass"}
+    assert mod.validate_stage1_results([good_t, good_mcp]) == []
     assert mod.validate_stage1_results([{**good_t, "outcome": "fail", "passed": False, "note": "verify_timeout"}]) == []
     assert len(mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}])) == 1
     assert mod.validate_stage1_results([{**good_t, "outcome": "infra_error"}], allow_infra_errors=True) == []
+    assert len(mod.validate_stage1_results([{**good_t, "accounting_incomplete": True}], allow_infra_errors=True)) == 1
+    assert len(mod.validate_stage1_results([{**good_mcp, "mcp_ready": False}])) == 1
+    assert len(mod.validate_stage1_results([{k: v for k, v in good_mcp.items() if k != "mcp_ready"}])) == 1
     assert len(mod.validate_stage1_results([{**good_t, "note": "/tmp/raw/path/leak"}])) == 1
 
-    # 4. Published Stage 1 report & summary.json integrity + exact Code Mode fetch reconciliation
+    # 4. Published Stage 1 report & summary.json integrity, provenance label & ledger reconciliation
     s1_dir = BENCH_ROOT / "reports" / "stage1-docs-mcp-eval"
     assert (s1_dir / "report.md").is_file()
     s1 = json.loads((s1_dir / "summary.json").read_text(encoding="utf-8"))
+    assert "pre-hardening runner" in s1.get("artifact_provenance", "")
+    assert "Artifact Provenance:" in (s1_dir / "report.md").read_text(encoding="utf-8")
     assert len(s1["trials"]) == 96
     assert s1["grand_total_infra_errors"] == 0
-    assert mod.validate_stage1_results(s1["trials"]) == []
+    assert mod.validate_stage1_results(s1["trials"], require_mcp_readiness=False) == []
     reagg = mod.aggregate_report(s1["trials"], models=s1["models"], arms=s1["arms"], tasks=s1["tasks"])
     assert s1["summary"] == reagg
     assert s1["summary"]["gpt-6-luna"]["control_native_web"]["passes"] == 8
@@ -1627,3 +1652,16 @@ def test_stage1_docs_mcp_eval_accounting_sanitization_and_report(tmp_path: Path,
     assert s1["summary"]["gpt-6.2-sol"]["control_native_web"]["total_codemode_fetch_calls"] == 38
     assert s1["summary"]["gpt-6.2-sol"]["arm_gitmcp"]["total_codemode_fetch_calls"] == 106
     assert s1["summary"]["gpt-6.2-sol"]["arm_context7"]["passes"] == 7
+
+    # Reconcile docs/SKILL_EVAL_LEDGER.md figures against summary.json
+    ledger_md = (BENCH_ROOT.parent / "docs" / "SKILL_EVAL_LEDGER.md").read_text(encoding="utf-8")
+    luna_llmref = s1["summary"]["gpt-6-luna"]["arm_llmref"]
+    luna_llmref_web = (
+        luna_llmref["total_websearch_calls"]
+        + luna_llmref["total_webfetch_calls"]
+        + luna_llmref["total_codemode_fetch_calls"]
+    )
+    assert luna_llmref_web == 49 and "`49` web calls" in ledger_md
+    assert "`16` GitMCP trials" in ledger_md
+    assert "`106` Code Mode fetches + `27` direct `webfetch`" in ledger_md
+    assert "`38` Code Mode fetches + `80` direct `webfetch`" in ledger_md
