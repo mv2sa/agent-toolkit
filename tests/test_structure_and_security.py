@@ -937,18 +937,20 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
             clean=unfilled_ring, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
 
-    # 24. Overflow-safe tiny arc radius correction (1e-200) must not produce NaN/inf and must catch y=-20 clip!
-    tiny_rad_arc = tmp_path / "tiny_rad_arc.svg"
-    tiny_rad_arc.write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
-        '<path fill="#c62d1b" d="M 10 20 A 1e-200 1e-200 0 0 1 90 20 Z"/>'
-        "</svg>",
-        encoding="utf-8",
-    )
-    rep_tra = audit_svg(tiny_rad_arc, expected_viewbox="0 0 100 100")
-    assert not rep_tra["ok"] and "out_of_viewbox" in rep_tra["by_type"]
+    # 24. Subnormal-safe tiny arc radius correction (1e-200 and 1e-310) must not overflow and must catch y=-20 clip!
+    for tag, rad in (("tiny_rad_1e200", "1e-200"), ("tiny_rad_1e310", "1e-310")):
+        tiny_rad_arc = tmp_path / f"{tag}.svg"
+        tiny_rad_arc.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            f'<path fill="#c62d1b" d="M 10 20 A {rad} {rad} 0 0 1 90 20 Z"/>'
+            "</svg>",
+            encoding="utf-8",
+        )
+        rep_tra = audit_svg(tiny_rad_arc, expected_viewbox="0 0 100 100")
+        assert not rep_tra["ok"] and "out_of_viewbox" in rep_tra["by_type"], f"{tag}: {rep_tra}"
 
-    # 25. Equivalent quadratic Bezier subdivisions (1 Q vs 2 Qs) must report 0 artificial overlap!
+    # 25. Equivalent quadratic Bezier subdivisions (1 Q vs 2 Qs) must report 0 artificial overlap,
+    # and extreme --min-overlap-area-ratio 0 fails closed with curve_precision_limit instead of false overlap!
     quad_subdiv = tmp_path / "quad_subdiv.svg"
     quad_subdiv.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
@@ -960,12 +962,21 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     rep_qs = audit_svg(quad_subdiv, expected_viewbox="0 0 1000 1000", check_overlaps=True)
     assert rep_qs["ok"] and rep_qs["overlap_pair_count"] == 0, rep_qs["findings"]
 
-    # 26. Transparent / zero-alpha fills excluded from foreground checks, and <style> rejected fail-closed!
+    rep_qs_zero = audit_svg(
+        quad_subdiv, expected_viewbox="0 0 1000 1000", check_overlaps=True, min_overlap_area_ratio=0.0
+    )
+    assert not rep_qs_zero["ok"]
+    assert "curve_precision_limit" in rep_qs_zero["by_type"]
+    assert rep_qs_zero["overlap_pair_count"] == 0
+
+    # 26. Transparent / zero-alpha fills (including CSS Color 4 slash syntax) excluded, and <style> rejected!
     transp_fill = tmp_path / "transp_fill.svg"
     transp_fill.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
         '<path id="p_tr" fill="transparent" d="M 10 10 H 60 V 60 H 10 Z"/>'
         '<path id="p_rgba0" fill="rgba(198,45,27,0)" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_css4" fill="rgba(198 45 27 / 0)" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_rgb4" fill="rgb(198 45 27 / 0%)" d="M 10 10 H 60 V 60 H 10 Z"/>'
         '<path id="p_vis" fill="#c62d1b" d="M 40 40 H 90 V 90 H 40 Z"/>'
         "</svg>",
         encoding="utf-8",

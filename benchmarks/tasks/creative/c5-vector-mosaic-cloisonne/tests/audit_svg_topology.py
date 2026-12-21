@@ -29,13 +29,17 @@ from typing import Any
 NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 HEX_RE = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 RGBA_ZERO_RE = re.compile(r"^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.eE+-]+)%?\s*\)$", re.IGNORECASE)
+CSS_SLASH_ALPHA_RE = re.compile(
+    r"^(?:rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch)\([^/]+/\s*([0-9.eE+-]+)%?\s*\)$",
+    re.IGNORECASE,
+)
 TRANSFORM_FN_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 FORBIDDEN_TAGS = {"script", "foreignobject", "image"}
 NON_RENDERED_CONTAINERS = {
     "defs", "clippath", "mask", "symbol", "pattern", "marker", "metadata", "title", "desc",
 }
 MAX_ARC_STEPS = 4096
-MAX_BEZIER_STEPS = 512
+MAX_BEZIER_STEPS = 1024
 MAX_CROSSING_PAIR_CHECKS = 500_000
 
 
@@ -49,12 +53,13 @@ def _is_paint_transparent(paint: str) -> bool:
             return True
         if len(p) == 9 and p[7:9] == "00":
             return True
-    m = RGBA_ZERO_RE.match(p)
-    if m:
-        try:
-            return float(m.group(1)) <= 0.0
-        except ValueError:
-            return False
+    for pat in (RGBA_ZERO_RE, CSS_SLASH_ALPHA_RE):
+        m = pat.match(p)
+        if m:
+            try:
+                return float(m.group(1)) <= 0.0
+            except ValueError:
+                return False
     return False
 
 # 2D affine matrix (a, b, c, d, e, f): x' = a*x + c*y + e, y' = b*x + d*y + f
@@ -357,21 +362,32 @@ def _sample_arc(
     x1p = cp * dx2 + sp * dy2
     y1p = -sp * dx2 + cp * dy2
 
-    u = x1p / rx
-    v = y1p / ry
-    scale = math.hypot(u, v)
-    if scale == 0.0 or not math.isfinite(scale):
+    # Subnormal-safe SVG radius correction: normalize by r_ref = max(rx, ry) BEFORE dividing x1p/y1p
+    # so even subnormal radii like 1e-310 never overflow x1p / rx!
+    r_ref = max(rx, ry)
+    nrx = rx / r_ref
+    nry = ry / r_ref
+    if nrx == 0.0 or nry == 0.0:
+        return [p2], "degenerate arc aspect ratio underflows during radius correction"
+    chord_scale = math.hypot(x1p / nrx, y1p / nry)
+    if chord_scale == 0.0:
         return [p2], None
-    if scale > 1.0:
-        rx *= scale
-        ry *= scale
-        u /= scale
-        v /= scale
+    if not math.isfinite(chord_scale):
+        return [p2], "non-finite arc chord scale during SVG radius correction"
+
+    if chord_scale > r_ref:
+        rx = nrx * chord_scale
+        ry = nry * chord_scale
+        u = x1p / rx
+        v = y1p / ry
         lam = 1.0
     else:
-        lam = scale * scale
+        s_ratio = chord_scale / r_ref
+        u = x1p / rx
+        v = y1p / ry
+        lam = s_ratio * s_ratio
 
-    if not (math.isfinite(rx) and math.isfinite(ry)) or rx == 0.0 or ry == 0.0:
+    if not (math.isfinite(rx) and math.isfinite(ry) and math.isfinite(u) and math.isfinite(v)) or rx == 0.0 or ry == 0.0:
         return [p2], "non-finite arc radius after SVG radius correction"
 
     # Scale-invariant center factor: sqrt((1 - lam) / lam) (overflow-safe via math.hypot!)
@@ -1073,14 +1089,21 @@ def _cubic_steps(
     p3: tuple[float, float],
     mat_scale: float,
     max_err: float = 0.005,
-) -> int:
-    """Flatness-bounded uniform subdivision count for a cubic Bézier (Wang's theorem)."""
+) -> tuple[int, str | None]:
+    """Flatness-bounded uniform subdivision count for a cubic Bézier (Wang's theorem; fail-closed)."""
     d1 = math.hypot(p0[0] - 2.0 * p1[0] + p2[0], p0[1] - 2.0 * p1[1] + p2[1])
     d2 = math.hypot(p1[0] - 2.0 * p2[0] + p3[0], p1[1] - 2.0 * p2[1] + p3[1])
     m_c = max(d1, d2) * max(mat_scale, 1e-9)
     if m_c <= max_err:
-        return 16
-    return max(16, min(MAX_BEZIER_STEPS, int(math.ceil(math.sqrt(0.75 * m_c / max_err)))))
+        return 16, None
+    needed = max(16, int(math.ceil(math.sqrt(0.75 * m_c / max_err))))
+    if needed > MAX_BEZIER_STEPS:
+        return (
+            MAX_BEZIER_STEPS,
+            f"cubic curve requires {needed} segments to satisfy tolerance {max_err:.6g} "
+            f"(exceeds MAX_BEZIER_STEPS={MAX_BEZIER_STEPS})",
+        )
+    return needed, None
 
 
 def _quad_steps(
@@ -1089,18 +1112,26 @@ def _quad_steps(
     p2: tuple[float, float],
     mat_scale: float,
     max_err: float = 0.005,
-) -> int:
-    """Flatness-bounded uniform subdivision count for a quadratic Bézier (Taylor remainder)."""
+) -> tuple[int, str | None]:
+    """Flatness-bounded uniform subdivision count for a quadratic Bézier (Taylor remainder; fail-closed)."""
     m_q = math.hypot(p0[0] - 2.0 * p1[0] + p2[0], p0[1] - 2.0 * p1[1] + p2[1]) * max(mat_scale, 1e-9)
     if m_q <= max_err:
-        return 12
-    return max(12, min(MAX_BEZIER_STEPS, int(math.ceil(math.sqrt(m_q / (8.0 * max_err))))))
+        return 12, None
+    needed = max(12, int(math.ceil(math.sqrt(m_q / (8.0 * max_err)))))
+    if needed > MAX_BEZIER_STEPS:
+        return (
+            MAX_BEZIER_STEPS,
+            f"quadratic curve requires {needed} segments to satisfy tolerance {max_err:.6g} "
+            f"(exceeds MAX_BEZIER_STEPS={MAX_BEZIER_STEPS})",
+        )
+    return needed, None
 
 
 def _parse_and_analyze_path(
     d: str,
     filled: bool,
     transform: tuple[float, float, float, float, float, float] = IDENTITY_MATRIX,
+    max_curve_err: float = 0.005,
 ) -> dict[str, Any]:
     tokens, errs = _tokenize_d(d)
     findings: list[dict[str, Any]] = []
@@ -1247,7 +1278,9 @@ def _parse_and_analyze_path(
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
                 elif chord < local_zero_tol:
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
-                n_steps = _cubic_steps(cur, p1, p2, end, mat_scale)
+                n_steps, c_err = _cubic_steps(cur, p1, p2, end, mat_scale, max_err=max_curve_err)
+                if c_err:
+                    findings.append({"type": "curve_precision_limit", "detail": c_err})
                 for s in range(1, n_steps + 1):
                     cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / float(n_steps)))
                 cur_sp["anchors"].append(end)
@@ -1273,7 +1306,9 @@ def _parse_and_analyze_path(
                     end = (cur[0] + vals[2], cur[1] + vals[3])
                 if _dist(cur, end) < local_zero_tol and _dist(cur, p1) < local_zero_tol and _dist(end, p2) < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
-                n_steps = _cubic_steps(cur, p1, p2, end, mat_scale)
+                n_steps, c_err = _cubic_steps(cur, p1, p2, end, mat_scale, max_err=max_curve_err)
+                if c_err:
+                    findings.append({"type": "curve_precision_limit", "detail": c_err})
                 for s in range(1, n_steps + 1):
                     cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / float(n_steps)))
                 cur_sp["anchors"].append(end)
@@ -1302,7 +1337,9 @@ def _parse_and_analyze_path(
                     end = (vals[0], vals[1]) if cmd == "T" else (cur[0] + vals[0], cur[1] + vals[1])
                 if _dist(cur, end) < local_zero_tol and _dist(cur, p1) < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
-                n_steps = _quad_steps(cur, p1, end, mat_scale)
+                n_steps, q_err = _quad_steps(cur, p1, end, mat_scale, max_err=max_curve_err)
+                if q_err:
+                    findings.append({"type": "curve_precision_limit", "detail": q_err})
                 for s in range(1, n_steps + 1):
                     cur_sp["poly"].append(_quad_pt(cur, p1, end, s / float(n_steps)))
                 cur_sp["anchors"].append(end)
@@ -1326,7 +1363,7 @@ def _parse_and_analyze_path(
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
                     cur_sp["poly"].append(end)
                 else:
-                    local_sagitta = 0.005 / max(mat_scale, 1e-9)
+                    local_sagitta = max_curve_err / max(mat_scale, 1e-9)
                     arc_pts, arc_err = _sample_arc(
                         cur, end, rx, ry, rot_deg, large_arc, sweep, max_sagitta=local_sagitta
                     )
@@ -1422,6 +1459,12 @@ def audit_svg(
     fg_paths: list[dict[str, Any]] = []
     fg_regions: list[dict[str, Any]] = []
 
+    # Tie curve flattening error budget directly to the configured overlap threshold when checking overlaps
+    max_curve_err = 0.005
+    if check_overlaps and vb is not None:
+        min_ov_budget = max(1e-6, min_overlap_area_ratio * vb[2] * vb[3])
+        max_curve_err = min(0.005, min_ov_budget / max(4.0 * max(vb[2], vb[3]), 1.0))
+
     # Iterative pre-order traversal (handles arbitrary <g> nesting depth without RecursionError)
     # Stack tuple: (el, ancestor_ids, fill, stroke, fill_rule, mat, suppressed, opacity, visibility, fill_opacity)
     stack: list[
@@ -1504,7 +1547,7 @@ def audit_svg(
             p_idx = path_count - 1
             filled = eff_fill != "none"
             d = el.attrib.get("d", "")
-            res = _parse_and_analyze_path(d, filled=filled, transform=cur_mat)
+            res = _parse_and_analyze_path(d, filled=filled, transform=cur_mat, max_curve_err=max_curve_err)
             for f in res["findings"]:
                 f["path_index"] = p_idx
                 findings.append(f)
@@ -1530,6 +1573,10 @@ def audit_svg(
                         base_id = el_id or f"path_{p_idx}"
                         all_edges = _subpaths_edges(res["subpaths"])
                         if len(all_edges) >= 3:
+                            prec_lim = any(
+                                f["type"] in ("curve_precision_limit", "arc_precision_limit")
+                                for f in res["findings"]
+                            )
                             fg_paths.append({
                                 "path_index": p_idx,
                                 "id": base_id,
@@ -1537,6 +1584,7 @@ def audit_svg(
                                 "fill_rule": eff_fill_rule,
                                 "edges": all_edges,
                                 "bbox": (min_x, min_y, max_x, max_y),
+                                "precision_limited": prec_lim,
                             })
                             if check_orphans:
                                 regs, reg_err = _extract_filled_regions(all_edges, eff_fill_rule)
@@ -1583,6 +1631,8 @@ def audit_svg(
             bi = pi["bbox"]
             for j in range(i + 1, n_paths):
                 pj = fg_paths[j]
+                if pi["precision_limited"] or pj["precision_limited"]:
+                    continue
                 bj = pj["bbox"]
                 iw = min(bi[2], bj[2]) - max(bi[0], bj[0])
                 ih = min(bi[3], bj[3]) - max(bi[1], bj[1])
