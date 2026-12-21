@@ -8,15 +8,14 @@ from audit_svg_topology import (
     audit_svg,
     _extract_filled_regions,
     _extract_presentation,
-    _is_element_unrendered,
     _load_palette,
     _mat_mul,
     _parse_and_analyze_path,
-    _parse_inline_style,
     _parse_transform,
     _point_in_poly_evenodd,
     _poly_abs_area,
     _poly_bbox,
+    _resolve_render_state,
     _scanline_intervals,
     _subpaths_edges,
 )
@@ -33,21 +32,6 @@ def _sha256(path: Path) -> str:
 
 def _local_tag(tag: str) -> str:
     return tag.split("}")[-1].lower()
-
-
-def _is_hidden(el: ET.Element, parent_hidden: bool) -> bool:
-    if _is_element_unrendered(el, parent_hidden):
-        return True
-    props = _parse_inline_style(el.attrib.get("style") or "")
-    for prop in ("opacity", "fill-opacity"):
-        raw = props.get(prop, (el.attrib.get(prop) or "").strip().lower())
-        if raw:
-            try:
-                if float(raw) <= 0.05:
-                    return True
-            except ValueError:
-                return True
-    return False
 
 
 def _raster_rgba(svg_path: Path, size: int, out_png: Path):
@@ -150,20 +134,26 @@ def validate_clean_mosaic(
     has_annular_center_ring = False
     has_center_gem = False
 
-    # Iterative traversal for both reserved-frame geometry and visible enclosing center-jewel verification
-    stack = [(root, "", "", "nonzero", IDENTITY_MATRIX, False)]
+    # Iterative traversal for both reserved-frame visibility/geometry and visible enclosing center-jewel check
+    stack = [(root, "", "", "nonzero", IDENTITY_MATRIX, False, 1.0, "visible", 1.0)]
     while stack:
-        el, p_fill, p_stroke, p_rule, p_mat, p_hidden = stack.pop()
-        cur_hidden = _is_hidden(el, p_hidden)
+        el, p_fill, p_stroke, p_rule, p_mat, p_supp, p_op, p_vis, p_fop = stack.pop()
+        cur_supp, cur_op, cur_vis, cur_fop = _resolve_render_state(el, p_supp, p_op, p_vis, p_fop)
+        cur_visible = (
+            not cur_supp
+            and cur_op > 0.05
+            and cur_vis == "visible"
+            and cur_fop > 0.05
+        )
         eff_fill, eff_stroke, eff_rule = _extract_presentation(el, p_fill, p_stroke, p_rule)
         l_mat, _ = _parse_transform(el.attrib.get("transform") or "")
         cur_mat = _mat_mul(p_mat, l_mat)
         eid = (el.attrib.get("id") or "").strip()
 
-        if _local_tag(el.tag) == "path":
+        if _local_tag(el.tag) == "path" and cur_visible:
             if eid in {"badge-outer-ring", "badge-disc"}:
                 frame_meta[eid] = (el, eff_fill or "#000000", eff_rule, cur_mat)
-            elif not cur_hidden and el not in frame_set and eff_fill not in ("none", "#000000"):
+            elif el not in frame_set and eff_fill not in ("none", "#000000"):
                 res = _parse_and_analyze_path(el.attrib.get("d", ""), filled=True, transform=cur_mat)
                 subs = res["subpaths"]
                 if subs:
@@ -190,9 +180,12 @@ def validate_clean_mosaic(
                             has_center_gem = True
 
         for ch in reversed(list(el)):
-            stack.append((ch, eff_fill, eff_stroke, eff_rule, cur_mat, cur_hidden))
+            stack.append((ch, eff_fill, eff_stroke, eff_rule, cur_mat, cur_supp, cur_op, cur_vis, cur_fop))
 
-    assert set(frame_meta.keys()) == {"badge-outer-ring", "badge-disc"}
+    assert set(frame_meta.keys()) == {"badge-outer-ring", "badge-disc"}, (
+        f"Reserved frame paths #badge-outer-ring and #badge-disc must both be visibly rendered "
+        f"(found visible: {sorted(frame_meta.keys())})"
+    )
 
     disc_el, disc_fill, disc_rule, disc_mat = frame_meta["badge-disc"]
     disc_subs = _parse_and_analyze_path(disc_el.attrib.get("d", ""), filled=True, transform=disc_mat)["subpaths"]
@@ -238,10 +231,11 @@ def validate_clean_mosaic(
     yy, xx = np.ogrid[:256, :256]
     dist2 = (xx - 127.5) ** 2 + (yy - 127.5) ** 2
     gem_cov = float(fg_clean[dist2 <= 10.0 ** 2].mean())
-    gap_dark = float((~fg_clean)[(dist2 >= 15.5 ** 2) & (dist2 <= 18.5 ** 2)].mean())
+    opaque_black = (rgba_clean[:, :, 3] > 200) & (~fg_clean)
+    gap_black = float(opaque_black[(dist2 >= 15.5 ** 2) & (dist2 <= 18.5 ** 2)].mean())
     ring_cov = float(fg_clean[(dist2 >= 20.0 ** 2) & (dist2 <= 28.0 ** 2)].mean())
     assert gem_cov >= 0.85, f"Center jewel not visibly rendered (gem_cov={gem_cov:.3f} < 0.85)"
-    assert gap_dark >= 0.50, f"Center jewel missing visible black separation gap (gap_dark={gap_dark:.3f} < 0.50)"
+    assert gap_black >= 0.50, f"Center jewel missing visible opaque black backdrop gap (gap_black={gap_black:.3f} < 0.50)"
     assert ring_cov >= 0.75, f"Annular center ring not visibly rendered (ring_cov={ring_cov:.3f} < 0.75)"
 
     # 6. Multi-scale PNG exports match fresh reference renders of emblem-clean.svg (within renderer tolerance)

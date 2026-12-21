@@ -102,30 +102,56 @@ def _extract_presentation(
     return fill, stroke, fill_rule
 
 
-def _is_element_unrendered(el: ET.Element, parent_unrendered: bool) -> bool:
-    """Return True if an element is inside a non-rendered container or explicitly hidden."""
-    if parent_unrendered:
-        return True
-    if _local_tag(el.tag) in NON_RENDERED_CONTAINERS:
-        return True
+def _resolve_render_state(
+    el: ET.Element,
+    parent_suppressed: bool,
+    parent_opacity: float,
+    parent_visibility: str,
+    parent_fill_opacity: float,
+) -> tuple[bool, float, str, float]:
+    """Resolve SVG rendering state, separating irreversible subtree suppression from inheritable overrides.
+
+    - Irreversible subtree suppression: non-rendered containers (<defs>, <clipPath>, ...), `display:none`,
+      and multiplicative group `opacity` (once 0, children cannot un-zero it).
+    - Inheritable and overridable per element: `visibility` (`visible` overrides parent `hidden`) and
+      `fill-opacity` (`1` overrides parent `0`).
+    """
+    suppressed = parent_suppressed or (_local_tag(el.tag) in NON_RENDERED_CONTAINERS)
     style_props = _parse_inline_style(el.attrib.get("style") or "")
 
     def _prop(name: str) -> str:
         return style_props.get(name, (el.attrib.get(name) or "").strip().lower())
 
     if _prop("display") == "none":
-        return True
-    if _prop("visibility") in ("hidden", "collapse"):
-        return True
-    for op_name in ("opacity", "fill-opacity"):
-        raw = _prop(op_name)
-        if raw:
-            try:
-                if float(raw) <= 0.0:
-                    return True
-            except ValueError:
-                pass
-    return False
+        suppressed = True
+
+    eff_opacity = parent_opacity
+    raw_op = _prop("opacity")
+    if raw_op and raw_op != "inherit":
+        try:
+            op_val = max(0.0, min(1.0, float(raw_op)))
+            eff_opacity = parent_opacity * op_val
+        except ValueError:
+            pass
+    if eff_opacity <= 0.0:
+        suppressed = True
+
+    raw_vis = _prop("visibility")
+    if raw_vis and raw_vis != "inherit":
+        eff_visibility = raw_vis
+    else:
+        eff_visibility = parent_visibility
+
+    raw_fop = _prop("fill-opacity")
+    if raw_fop and raw_fop != "inherit":
+        try:
+            eff_fill_opacity = max(0.0, min(1.0, float(raw_fop)))
+        except ValueError:
+            eff_fill_opacity = parent_fill_opacity
+    else:
+        eff_fill_opacity = parent_fill_opacity
+
+    return suppressed, eff_opacity, eff_visibility, eff_fill_opacity
 
 
 def _mat_mul(
@@ -722,6 +748,15 @@ def _scanline_slab_trapezoids(
     crossings.sort(key=lambda item: item[0])
 
     traps: list[tuple[float, float, float, float, float]] = []
+
+    def _append_or_merge(xb_l: float, xb_r: float, xt_l: float, xt_r: float, area: float) -> None:
+        if traps:
+            p_bl, p_br, p_tl, p_tr, p_area = traps[-1]
+            if abs(xb_l - p_br) <= 1e-6 and abs(xt_l - p_tr) <= 1e-6:
+                traps[-1] = (p_bl, xb_r, p_tl, xt_r, p_area + area)
+                return
+        traps.append((xb_l, xb_r, xt_l, xt_r, area))
+
     if fill_rule == "evenodd":
         inside = False
         xm_l = xb_l = xt_l = 0.0
@@ -731,7 +766,7 @@ def _scanline_slab_trapezoids(
                 inside = True
             else:
                 if xm > xm_l + 1e-9:
-                    traps.append((xb_l, xb, xt_l, xt, dy * (xm - xm_l)))
+                    _append_or_merge(xb_l, xb, xt_l, xt, dy * (xm - xm_l))
                 inside = False
     else:
         wind = 0
@@ -745,7 +780,7 @@ def _scanline_slab_trapezoids(
                 inside = True
             elif inside and not now_in:
                 if xm > xm_l + 1e-9:
-                    traps.append((xb_l, xb, xt_l, xt, dy * (xm - xm_l)))
+                    _append_or_merge(xb_l, xb, xt_l, xt, dy * (xm - xm_l))
                 inside = False
     return traps
 
@@ -799,6 +834,11 @@ def _extract_filled_regions(
             tid = len(trap_nodes)
             trap_nodes.append((ya, yb, xb_l, xb_r, xt_l, xt_r, area))
             uf.append(tid)
+            if cur_indices:
+                prev_tid = cur_indices[-1]
+                _, _, _, p_br, _, p_tr, _ = trap_nodes[prev_tid]
+                if xb_l <= p_br + 1e-6 or xt_l <= p_tr + 1e-6:
+                    _union(prev_tid, tid)
             cur_indices.append(tid)
 
         if prev_slab_indices and prev_y_top is not None and abs(ya - prev_y_top) <= 1e-7:
@@ -1322,12 +1362,37 @@ def audit_svg(
     fg_regions: list[dict[str, Any]] = []
 
     # Iterative pre-order traversal (handles arbitrary <g> nesting depth without RecursionError)
-    stack: list[tuple[ET.Element, frozenset[str], str, str, str, tuple[float, float, float, float, float, float], bool]] = [
-        (root, frozenset(), "", "", "nonzero", IDENTITY_MATRIX, False)
+    # Stack tuple: (el, ancestor_ids, fill, stroke, fill_rule, mat, suppressed, opacity, visibility, fill_opacity)
+    stack: list[
+        tuple[
+            ET.Element,
+            frozenset[str],
+            str,
+            str,
+            str,
+            tuple[float, float, float, float, float, float],
+            bool,
+            float,
+            str,
+            float,
+        ]
+    ] = [
+        (root, frozenset(), "", "", "nonzero", IDENTITY_MATRIX, False, 1.0, "visible", 1.0)
     ]
 
     while stack:
-        el, ancestor_ids, parent_fill, parent_stroke, parent_fill_rule, parent_mat, parent_unrendered = stack.pop()
+        (
+            el,
+            ancestor_ids,
+            parent_fill,
+            parent_stroke,
+            parent_fill_rule,
+            parent_mat,
+            parent_suppressed,
+            parent_opacity,
+            parent_visibility,
+            parent_fill_opacity,
+        ) = stack.pop()
         idx_el += 1
         tag = _local_tag(el.tag)
         el_id = (el.attrib.get("id") or "").strip()
@@ -1337,7 +1402,15 @@ def audit_svg(
             findings.append({"type": "forbidden_element", "detail": f"<{tag}> is forbidden"})
             continue
 
-        cur_unrendered = _is_element_unrendered(el, parent_unrendered)
+        cur_suppressed, cur_opacity, cur_visibility, cur_fill_opacity = _resolve_render_state(
+            el, parent_suppressed, parent_opacity, parent_visibility, parent_fill_opacity
+        )
+        cur_rendered = (
+            not cur_suppressed
+            and cur_opacity > 0.0
+            and cur_visibility == "visible"
+            and cur_fill_opacity > 0.0
+        )
         eff_fill, eff_stroke, eff_fill_rule = _extract_presentation(
             el, parent_fill, parent_stroke, parent_fill_rule
         )
@@ -1381,7 +1454,7 @@ def audit_svg(
                 if min_x < vx - tol or min_y < vy - tol or max_x > vx + vw + tol or max_y > vy + vh + tol:
                     findings.append({"type": "out_of_viewbox", "path_index": p_idx, "bounds": [round(min_x, 2), round(min_y, 2), round(max_x, 2), round(max_y, 2)]})
 
-                if (check_overlaps or check_orphans) and filled and not cur_unrendered and res["subpaths"]:
+                if (check_overlaps or check_orphans) and filled and cur_rendered and res["subpaths"]:
                     resolved_color = eff_fill or "#000000"
                     ignored = bool(next_anc & norm_ignore_ids) or (resolved_color in norm_ignore_colors)
                     if not ignored:
@@ -1418,7 +1491,18 @@ def audit_svg(
 
         children = list(el)
         for child in reversed(children):
-            stack.append((child, next_anc, eff_fill, eff_stroke, eff_fill_rule, cur_mat, cur_unrendered))
+            stack.append((
+                child,
+                next_anc,
+                eff_fill,
+                eff_stroke,
+                eff_fill_rule,
+                cur_mat,
+                cur_suppressed,
+                cur_opacity,
+                cur_visibility,
+                cur_fill_opacity,
+            ))
 
     overlap_pair_count = 0
     if check_overlaps and vb is not None and len(fg_paths) > 1:

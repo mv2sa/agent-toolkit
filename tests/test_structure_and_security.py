@@ -878,6 +878,48 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     rep_deep = audit_svg(deep_svg, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
     assert rep_deep["ok"] and rep_deep["path_count"] == 1
 
+    # 20. Child overriding inherited visibility="hidden" or fill-opacity="0" IS rendered and audited!
+    vis_override = tmp_path / "vis_override.svg"
+    vis_override.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<g visibility="hidden" fill-opacity="0">'
+        '  <path id="p1" visibility="visible" fill-opacity="1" fill="#c62d1b" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '  <path id="p2" visibility="visible" fill-opacity="1" fill="#e75c2a" d="M 40 10 H 90 V 60 H 40 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    rep_vo = audit_svg(vis_override, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert not rep_vo["ok"] and rep_vo["by_type"].get("overlapping_shapes") == 1 and rep_vo["foreground_tile_count"] == 2
+
+    # 21. Adjacent touching contours inside one <path> form ONE connected filled region (no false orphan!)
+    adj_same_slab = tmp_path / "adj_same_slab.svg"
+    for rule in ("nonzero", "evenodd"):
+        adj_same_slab.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+            f'<path id="p" fill="#c62d1b" fill-rule="{rule}" '
+            f'd="M 100 100 H 500 V 500 H 100 Z M 500 100 H 500.15 V 500 H 500 Z"/></svg>',
+            encoding="utf-8",
+        )
+        rep_as = audit_svg(adj_same_slab, expected_viewbox="0 0 1000 1000", check_orphans=True)
+        assert rep_as["ok"] and rep_as["foreground_tile_count"] == 1, f"{rule}: {rep_as}"
+
+    # 22. Hidden #badge-disc (display="none") must fail c5 frame visibility contract!
+    hidden_disc = tmp_path / "hidden_disc.svg"
+    hidden_disc.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" display="none" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="visibly rendered"):
+        c5_mod.validate_clean_mosaic(
+            clean=hidden_disc, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
 
 def test_base_and_example_configs_use_valid_v2_schema_and_policies():
     v1_forbidden_top_keys = {"agent", "snapshot", "autoupdate", "provider", "plugin"}
