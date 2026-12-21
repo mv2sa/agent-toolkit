@@ -795,6 +795,89 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
             clean=non_path_frame, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
 
+    # 15. Scale-invariant arc center math under scale(100000) & exact spectral norm on shear matrix(1,0,1,1,0,0)
+    from audit_svg_topology import _mat_max_scale
+
+    assert _mat_max_scale((1.0, 0.0, 1.0, 1.0, 0.0, 0.0)) >= 1.618
+
+    tiny_scaled_arc = tmp_path / "tiny_scaled_arc.svg"
+    tiny_scaled_arc.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+        '<g transform="scale(100000)">'
+        '<path fill="#c62d1b" d="M.0004 .0005 A.001 .001 0 0 1 .0016 .0005 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    rep_tsa = audit_svg(tiny_scaled_arc, expected_viewbox="0 0 200 100")
+    assert rep_tsa["ok"] and rep_tsa["total_findings"] == 0, rep_tsa["findings"]
+
+    # 16. No silent scanline cutoff: 301-segment subdivided edge & 151-copy repeated triangle both give exact 60,000!
+    subdiv_segs = " ".join(f"L 500 {100 + k / 301.0:.6f}" for k in range(1, 302))
+    subdiv_tri = tmp_path / "subdiv_tri.svg"
+    subdiv_tri.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        f'<path id="tri_sub" fill="#c62d1b" fill-rule="evenodd" d="M 100 100 H 500 {subdiv_segs} L 500 500 Z M 300 100 H 700 L 300 500 Z"/>'
+        '<path id="box" fill="#e75c2a" d="M 50 50 H 750 V 550 H 50 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_st = audit_svg(subdiv_tri, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_st["ok"] and rep_st["by_type"].get("overlapping_shapes") == 1
+    assert 59000.0 <= rep_st["findings"][0]["overlap_area"] <= 61000.0
+
+    rep_copies = " ".join(["M 100 100 H 500 L 500 500 Z"] * 151)
+    rep_tri = tmp_path / "rep_tri.svg"
+    rep_tri.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        f'<path id="tri_rep" fill="#c62d1b" fill-rule="evenodd" d="{rep_copies} M 300 100 H 700 L 300 500 Z"/>'
+        '<path id="box" fill="#e75c2a" d="M 50 50 H 750 V 550 H 50 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_rt = audit_svg(rep_tri, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_rt["ok"] and rep_rt["by_type"].get("overlapping_shapes") == 1
+    assert 59000.0 <= rep_rt["findings"][0]["overlap_area"] <= 61000.0
+
+    # 17. Post-cancellation connected filled regions catch detached slivers produced by evenodd overlap!
+    for fname, d_expr in (
+        ("cancel_sliver_100.svg", "M 100 100 H 600 V 200 H 100 Z M 200 100 H 601 V 200 H 200 Z"),
+        ("cancel_sliver_60.svg", "M 100 100 H 500 V 500 H 100 Z M 100.15 100 H 900 V 500 H 100.15 Z"),
+    ):
+        cp = tmp_path / fname
+        cp.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+            f'<path id="p" fill="#c62d1b" fill-rule="evenodd" d="{d_expr}"/></svg>',
+            encoding="utf-8",
+        )
+        rc = audit_svg(cp, expected_viewbox="0 0 1000 1000", check_orphans=True)
+        assert not rc["ok"] and rc["by_type"].get("orphan_micro_area") == 1, f"{fname}: {rc}"
+
+    # 18. Unpainted paths (<defs> and display="none") are excluded from foreground overlap/orphan counts
+    defs_hidden = tmp_path / "defs_hidden.svg"
+    defs_hidden.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<defs><path id="def_p" fill="#c62d1b" d="M 10 10 H 60 V 60 H 10 Z"/></defs>'
+        '<g display="none"><path id="hid_p" fill="#e75c2a" d="M 10 10 H 60 V 60 H 10 Z"/></g>'
+        '<path id="vis_p" fill="#fbf4ea" d="M 40 40 H 90 V 90 H 40 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_dh = audit_svg(defs_hidden, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert rep_dh["ok"] and rep_dh["overlap_pair_count"] == 0 and rep_dh["foreground_tile_count"] == 1
+
+    # 19. Deeply nested SVG groups (1200 levels) must audit cleanly via iterative stack without RecursionError
+    deep_svg = tmp_path / "deep_1200.svg"
+    deep_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        + "<g>" * 1200
+        + '<path fill="#c62d1b" d="M 10 10 H 90 V 90 H 10 Z"/>'
+        + "</g>" * 1200
+        + "</svg>",
+        encoding="utf-8",
+    )
+    rep_deep = audit_svg(deep_svg, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert rep_deep["ok"] and rep_deep["path_count"] == 1
+
 
 def test_base_and_example_configs_use_valid_v2_schema_and_policies():
     v1_forbidden_top_keys = {"agent", "snapshot", "autoupdate", "provider", "plugin"}

@@ -4,18 +4,16 @@
 Detects real-world vector pathologies with zero third-party dependencies:
 - Malformed XML, non-finite/NaN numbers, syntax errors, missing/wrong viewBox
 - Forbidden elements/refs (<script>, <foreignObject>, <image>, href=, xlink:href=)
-- Inherited presentation attributes (fill, stroke, fill-rule) and composed SVG 2D affine transforms
+- Iterative stack traversal (handles arbitrary <g> nesting depth without RecursionError)
+- Inherited presentation attributes (CSS declaration order + !important) and composed 2D SVG transforms
 - Consecutive duplicate anchors and zero-length line/cubic/quadratic/arc chords
 - Proper interior AND vertex-coincident self-crossing Bézier/arc/polyline loops
-- Unclosed filled subpaths
-- Stray micro-artifacts (<1% of viewBox width & height)
-- Duplicate overlapping path shapes
-- Out-of-viewBox coordinate clipping (including curved cubics, quadratics, elliptical arcs, and transforms)
-- Off-palette hex colors
-- Optional (--check-overlaps): exact horizontal-scanline pairwise inter-shape overlap area across
-  independent filled components (respecting SVG nonzero and evenodd fill-rule winding)
-- Optional (--check-orphans): per-component net-area micro-slivers and minimum-boundary-distance
-  spatially isolated detached fragments
+- Scale-invariant SVG 1.1 elliptical arc center parameterization + spectral-norm transform-aware flattening
+- Unclosed filled subpaths, stray micro-artifacts, duplicate shapes, out-of-viewBox clipping, palette drift
+- Optional (--check-overlaps): exact horizontal-scanline pairwise inter-path overlap area across
+  rendered filled paths (respecting SVG nonzero and evenodd fill-rule winding)
+- Optional (--check-orphans): post-cancellation connected filled-region decomposition (trapezoidal
+  slab graph) catching micro-area slivers and minimum-boundary-distance isolated detached fragments
 """
 
 from __future__ import annotations
@@ -32,7 +30,11 @@ NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 HEX_RE = re.compile(r"#[0-9a-fA-F]{3,6}\b")
 TRANSFORM_FN_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 FORBIDDEN_TAGS = {"script", "foreignobject", "image"}
+NON_RENDERED_CONTAINERS = {
+    "defs", "clippath", "mask", "symbol", "pattern", "marker", "metadata", "title", "desc",
+}
 MAX_ARC_STEPS = 4096
+MAX_CROSSING_PAIR_CHECKS = 500_000
 
 # 2D affine matrix (a, b, c, d, e, f): x' = a*x + c*y + e, y' = b*x + d*y + f
 IDENTITY_MATRIX: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -61,8 +63,7 @@ def _parse_inline_style(style: str) -> dict[str, str]:
         if not prop or not val:
             continue
         important = False
-        low_val = val.lower()
-        if low_val.endswith("!important"):
+        if val.lower().endswith("!important"):
             important = True
             val = val[: -len("!important")].strip()
         if not val:
@@ -79,7 +80,7 @@ def _extract_presentation(
     parent_stroke: str,
     parent_fill_rule: str,
 ) -> tuple[str, str, str]:
-    """Resolve inherited + local fill, stroke, and fill-rule (inline CSS style overrides XML attr)."""
+    """Resolve inherited + local fill, stroke, and fill-rule (inline CSS overrides XML attr)."""
     style_props = _parse_inline_style(el.attrib.get("style") or "")
     fill = style_props.get("fill", (el.attrib.get("fill") or "").strip().lower())
     stroke = style_props.get("stroke", (el.attrib.get("stroke") or "").strip().lower())
@@ -99,6 +100,32 @@ def _extract_presentation(
     if fill_rule not in ("nonzero", "evenodd"):
         fill_rule = "nonzero"
     return fill, stroke, fill_rule
+
+
+def _is_element_unrendered(el: ET.Element, parent_unrendered: bool) -> bool:
+    """Return True if an element is inside a non-rendered container or explicitly hidden."""
+    if parent_unrendered:
+        return True
+    if _local_tag(el.tag) in NON_RENDERED_CONTAINERS:
+        return True
+    style_props = _parse_inline_style(el.attrib.get("style") or "")
+
+    def _prop(name: str) -> str:
+        return style_props.get(name, (el.attrib.get(name) or "").strip().lower())
+
+    if _prop("display") == "none":
+        return True
+    if _prop("visibility") in ("hidden", "collapse"):
+        return True
+    for op_name in ("opacity", "fill-opacity"):
+        raw = _prop(op_name)
+        if raw:
+            try:
+                if float(raw) <= 0.0:
+                    return True
+            except ValueError:
+                pass
+    return False
 
 
 def _mat_mul(
@@ -125,6 +152,15 @@ def _apply_mat(
     return (a * pt[0] + c * pt[1] + e, b * pt[0] + d * pt[1] + f)
 
 
+def _mat_max_scale(m: tuple[float, float, float, float, float, float]) -> float:
+    """Exact largest singular value (spectral norm) of the 2x2 linear part of `m`."""
+    a, b, c, d, _, _ = m
+    frob2 = a * a + b * b + c * c + d * d
+    det = a * d - b * c
+    disc = max(0.0, frob2 * frob2 - 4.0 * det * det)
+    return math.sqrt(max(0.0, 0.5 * (frob2 + math.sqrt(disc))))
+
+
 def _parse_transform(raw: str) -> tuple[tuple[float, float, float, float, float, float], str | None]:
     """Parse SVG 1.1 transform list into a composed 2D affine matrix, or return an error string."""
     s = raw.strip()
@@ -145,7 +181,6 @@ def _parse_transform(raw: str) -> tuple[tuple[float, float, float, float, float,
         fn = m.group(1).lower()
         arg_str = m.group(2).strip()
         num_tokens = NUM_RE.findall(arg_str)
-        # Ensure arg_str contained only valid numbers and separators
         cleaned = NUM_RE.sub("", arg_str).replace(",", "").strip()
         if cleaned:
             return IDENTITY_MATRIX, f"invalid arguments in transform {fn}({arg_str!r})"
@@ -249,12 +284,6 @@ def _cross(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float
     return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
 
 
-def _mat_max_scale(m: tuple[float, float, float, float, float, float]) -> float:
-    """Upper bound on linear chord-sagitta magnification induced by 2D affine matrix `m`."""
-    a, b, c, d, _, _ = m
-    return max(math.hypot(a, b), math.hypot(c, d))
-
-
 def _sample_arc(
     p1: tuple[float, float],
     p2: tuple[float, float],
@@ -266,13 +295,13 @@ def _sample_arc(
     steps: int | None = None,
     max_sagitta: float = 0.005,
 ) -> tuple[list[tuple[float, float]], str | None]:
-    """Sample an SVG elliptical arc (SVG 1.1 Appendix F.6.5/F.6.6) with sagitta-bounded flattening.
+    """Sample an SVG elliptical arc (SVG 1.1 Appendix F.6.5/F.6.6) with scale-invariant center math.
 
-    Returns `(points, warning_or_error)` so an exhausted segment budget fails closed instead of
-    silently degrading flattening accuracy.
+    Uses dimensionless normalized coordinates `(x1p/rx, y1p/ry)` so arbitrarily small local coordinates
+    under large `scale()` transforms never suffer fourth-power denominator underflow.
     """
     rx, ry = abs(rx), abs(ry)
-    if rx < 1e-6 or ry < 1e-6 or _dist(p1, p2) < 1e-6:
+    if rx == 0.0 or ry == 0.0 or _dist(p1, p2) == 0.0:
         return [p2], None
     phi = math.radians(phi_deg)
     cp, sp = math.cos(phi), math.sin(phi)
@@ -281,22 +310,26 @@ def _sample_arc(
     x1p = cp * dx2 + sp * dy2
     y1p = -sp * dx2 + cp * dy2
 
-    lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+    u = x1p / rx
+    v = y1p / ry
+    lam = u * u + v * v
+    if lam == 0.0:
+        return [p2], None
     if lam > 1.0:
         scale = math.sqrt(lam)
         rx *= scale
         ry *= scale
+        u /= scale
+        v /= scale
+        lam = 1.0
 
-    rx2, ry2 = rx * rx, ry * ry
-    x1p2, y1p2 = x1p * x1p, y1p * y1p
-    num = max(0.0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2)
-    den = rx2 * y1p2 + ry2 * x1p2
-    coef = math.sqrt(num / den) if den > 1e-12 else 0.0
+    # Scale-invariant center factor: sqrt((1 - lam) / lam) (exact algebraic identity, zero 4th-power underflow!)
+    coef = math.sqrt(max(0.0, (1.0 - lam) / lam))
     if bool(large_arc) == bool(sweep):
         coef = -coef
 
-    cxp = coef * (rx * y1p / ry)
-    cyp = coef * (-ry * x1p / rx)
+    cxp = coef * (rx * v)
+    cyp = coef * (-ry * u)
     cx = cp * cxp - sp * cyp + (p1[0] + p2[0]) * 0.5
     cy = sp * cxp + cp * cyp + (p1[1] + p2[1]) * 0.5
 
@@ -374,7 +407,6 @@ def _point_on_open_segment(
     b: tuple[float, float],
     eps: float = 1e-5,
 ) -> bool:
-    """Return True if `pt` lies strictly in the interior of segment (a, b) within tolerance `eps`."""
     dx, dy = b[0] - a[0], b[1] - a[1]
     len2 = dx * dx + dy * dy
     if len2 <= eps * eps:
@@ -394,12 +426,10 @@ def _segments_alternating_at_vertex(
     q1: tuple[float, float],
     q2: tuple[float, float],
 ) -> bool:
-    """Return True if incident ray pairs (p1, p2) and (q1, q2) alternate cyclically around `center`."""
     a_p1 = math.atan2(p1[1] - center[1], p1[0] - center[0])
     a_p2 = math.atan2(p2[1] - center[1], p2[0] - center[0])
     a_q1 = math.atan2(q1[1] - center[1], q1[0] - center[0])
     a_q2 = math.atan2(q2[1] - center[1], q2[0] - center[0])
-    # Require distinct ray directions
     rays = sorted([(a_p1, 0), (a_p2, 0), (a_q1, 1), (a_q2, 1)], key=lambda x: x[0])
     for k in range(4):
         da = (rays[(k + 1) % 4][0] - rays[k][0]) % (2.0 * math.pi)
@@ -417,7 +447,6 @@ def _find_self_crossing(clean_pts: list[tuple[float, float]]) -> tuple[int, int]
     is_loop = _dist(clean_pts[0], clean_pts[-1]) < 1e-3
     n_verts = m_seg if is_loop else len(clean_pts)
 
-    # 1. Proper interior segment-segment crossings
     for i in range(m_seg):
         a, b = clean_pts[i], clean_pts[i + 1]
         for j in range(i + 2, m_seg):
@@ -427,7 +456,6 @@ def _find_self_crossing(clean_pts: list[tuple[float, float]]) -> tuple[int, int]
             if _seg_intersect_proper(a, b, c, d_pt):
                 return (i, j)
 
-    # 2. Non-adjacent vertex lying strictly on another segment with opposite-side incident edges
     def _incident(k: int) -> tuple[tuple[float, float], tuple[float, float]] | None:
         if is_loop:
             return (clean_pts[(k - 1) % n_verts], clean_pts[(k + 1) % n_verts])
@@ -451,7 +479,6 @@ def _find_self_crossing(clean_pts: list[tuple[float, float]]) -> tuple[int, int]
                 if (s1 > 1e-6 and s2 < -1e-6) or (s1 < -1e-6 and s2 > 1e-6):
                     return (k, j)
 
-    # 3. Non-adjacent coincident vertices with alternating incident rays (X-crossing at shared vertex)
     for i in range(n_verts):
         inc_i = _incident(i)
         if inc_i is None:
@@ -515,6 +542,116 @@ def _point_in_poly_evenodd(
     return inside
 
 
+def _subpaths_edges(
+    subpaths: list[list[tuple[float, float]]],
+) -> list[tuple[float, float, float, float]]:
+    """Extract non-degenerate edges from subpaths."""
+    edges: list[tuple[float, float, float, float]] = []
+    for poly in subpaths:
+        n = len(poly)
+        if n < 3:
+            continue
+        x1, y1 = poly[-1]
+        for x2, y2 in poly:
+            if abs(y2 - y1) > 1e-12 or abs(x2 - x1) > 1e-12:
+                edges.append((x1, y1, x2, y2))
+            x1, y1 = x2, y2
+    return edges
+
+
+def _edge_intersection_y(
+    e1: tuple[float, float, float, float],
+    e2: tuple[float, float, float, float],
+) -> float | None:
+    x1, y1, x2, y2 = e1
+    x3, y3, x4, y4 = e2
+    if max(x1, x2) < min(x3, x4) - 1e-9 or max(x3, x4) < min(x1, x2) - 1e-9:
+        return None
+    if max(y1, y2) < min(y3, y4) - 1e-9 or max(y3, y4) < min(y1, y2) - 1e-9:
+        return None
+    dx1, dy1 = x2 - x1, y2 - y1
+    dx2, dy2 = x4 - x3, y4 - y3
+    denom = dx1 * dy2 - dy1 * dx2
+    if abs(denom) < 1e-12:
+        return None
+    rx, ry = x3 - x1, y3 - y1
+    t = (rx * dy2 - ry * dx2) / denom
+    u = (rx * dy1 - ry * dx1) / denom
+    if 0.0 < t < 1.0 and 0.0 < u < 1.0:
+        return y1 + t * dy1
+    return None
+
+
+def _collect_internal_crossing_ys(
+    edges: list[tuple[float, float, float, float]],
+    y_lo: float | None = None,
+    y_hi: float | None = None,
+) -> tuple[set[float], str | None]:
+    """Find all internal edge-crossing y-values via y-sorted sweep-line (fail-closed if budget exceeded)."""
+    non_horiz = [
+        (min(e[1], e[3]), max(e[1], e[3]), min(e[0], e[2]), max(e[0], e[2]), e)
+        for e in edges
+        if abs(e[3] - e[1]) > 1e-12
+    ]
+    non_horiz.sort(key=lambda item: item[0])
+    ys: set[float] = set()
+    checks = 0
+    n = len(non_horiz)
+    for i in range(n):
+        y1_lo, y1_hi, x1_lo, x1_hi, e1 = non_horiz[i]
+        for j in range(i + 1, n):
+            y2_lo, y2_hi, x2_lo, x2_hi, e2 = non_horiz[j]
+            if y2_lo >= y1_hi - 1e-9:
+                break
+            if x1_hi < x2_lo - 1e-9 or x2_hi < x1_lo - 1e-9:
+                continue
+            checks += 1
+            if checks > MAX_CROSSING_PAIR_CHECKS:
+                return ys, f"scanline crossing budget exceeded ({MAX_CROSSING_PAIR_CHECKS} active edge checks)"
+            yi = _edge_intersection_y(e1, e2)
+            if yi is not None:
+                if (y_lo is None or yi > y_lo) and (y_hi is None or yi < y_hi):
+                    ys.add(yi)
+    return ys, None
+
+
+def _collect_cross_pair_ys(
+    ea: list[tuple[float, float, float, float]],
+    eb: list[tuple[float, float, float, float]],
+    y_lo: float,
+    y_hi: float,
+) -> tuple[set[float], str | None]:
+    """Find all A x B edge-crossing y-values inside (y_lo, y_hi) via y-sorted sweep-line."""
+    sa = sorted(
+        [(min(e[1], e[3]), max(e[1], e[3]), min(e[0], e[2]), max(e[0], e[2]), e) for e in ea if abs(e[3] - e[1]) > 1e-12],
+        key=lambda item: item[0],
+    )
+    sb = sorted(
+        [(min(e[1], e[3]), max(e[1], e[3]), min(e[0], e[2]), max(e[0], e[2]), e) for e in eb if abs(e[3] - e[1]) > 1e-12],
+        key=lambda item: item[0],
+    )
+    ys: set[float] = set()
+    checks = 0
+    j_start = 0
+    nb = len(sb)
+    for y1_lo, y1_hi, x1_lo, x1_hi, e1 in sa:
+        while j_start < nb and sb[j_start][1] <= y1_lo + 1e-9:
+            j_start += 1
+        for j in range(j_start, nb):
+            y2_lo, y2_hi, x2_lo, x2_hi, e2 = sb[j]
+            if y2_lo >= y1_hi - 1e-9:
+                break
+            if x1_hi < x2_lo - 1e-9 or x2_hi < x1_lo - 1e-9:
+                continue
+            checks += 1
+            if checks > MAX_CROSSING_PAIR_CHECKS:
+                return ys, f"scanline pair crossing budget exceeded ({MAX_CROSSING_PAIR_CHECKS} active edge checks)"
+            yi = _edge_intersection_y(e1, e2)
+            if yi is not None and y_lo < yi < y_hi:
+                ys.add(yi)
+    return ys, None
+
+
 def _scanline_intervals(
     edges: list[tuple[float, float, float, float]],
     y: float,
@@ -559,6 +696,170 @@ def _scanline_intervals(
     return intervals
 
 
+def _scanline_slab_trapezoids(
+    edges: list[tuple[float, float, float, float]],
+    ya: float,
+    yb: float,
+    fill_rule: str,
+) -> list[tuple[float, float, float, float, float]]:
+    """Return exact filled trapezoids in slab [ya, yb]: (x_bot_L, x_bot_R, x_top_L, x_top_R, area).
+
+    Because no edge starts, ends, or crosses strictly inside (ya, yb), sorting active crossing edges
+    at `ym = (ya + yb) / 2` gives exact linear left/right boundary x-coordinates at both `ya` and `yb`.
+    """
+    ym = 0.5 * (ya + yb)
+    dy = yb - ya
+    crossings: list[tuple[float, int, float, float]] = []
+    for x1, y1, x2, y2 in edges:
+        if (y1 > ym) != (y2 > ym):
+            inv = (x2 - x1) / (y2 - y1)
+            xm = x1 + (ym - y1) * inv
+            xb = x1 + (ya - y1) * inv
+            xt = x1 + (yb - y1) * inv
+            crossings.append((xm, 1 if y2 > y1 else -1, xb, xt))
+    if len(crossings) < 2:
+        return []
+    crossings.sort(key=lambda item: item[0])
+
+    traps: list[tuple[float, float, float, float, float]] = []
+    if fill_rule == "evenodd":
+        inside = False
+        xm_l = xb_l = xt_l = 0.0
+        for xm, _, xb, xt in crossings:
+            if not inside:
+                xm_l, xb_l, xt_l = xm, xb, xt
+                inside = True
+            else:
+                if xm > xm_l + 1e-9:
+                    traps.append((xb_l, xb, xt_l, xt, dy * (xm - xm_l)))
+                inside = False
+    else:
+        wind = 0
+        inside = False
+        xm_l = xb_l = xt_l = 0.0
+        for xm, dw, xb, xt in crossings:
+            wind += dw
+            now_in = wind != 0
+            if not inside and now_in:
+                xm_l, xb_l, xt_l = xm, xb, xt
+                inside = True
+            elif inside and not now_in:
+                if xm > xm_l + 1e-9:
+                    traps.append((xb_l, xb, xt_l, xt, dy * (xm - xm_l)))
+                inside = False
+    return traps
+
+
+def _extract_filled_regions(
+    edges: list[tuple[float, float, float, float]],
+    fill_rule: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Decompose a rendered <path> into its exact connected filled regions after fill-rule resolution.
+
+    Handles arbitrary `evenodd` and `nonzero` cancellation, intersecting contours, holes, and
+    nested islands inside holes/canceled strips by building the exact trapezoidal slab graph.
+    """
+    if len(edges) < 3:
+        return [], None
+    ys_set: set[float] = set()
+    for _, y1, _, y2 in edges:
+        ys_set.add(y1)
+        ys_set.add(y2)
+    cross_ys, err = _collect_internal_crossing_ys(edges)
+    if err:
+        return [], err
+    ys_set.update(cross_ys)
+    ys = sorted(ys_set)
+
+    # Collect trapezoids per slab and connect adjacent slabs whose horizontal boundaries overlap/touch
+    trap_nodes: list[tuple[float, float, float, float, float, float, float]] = []
+    # (ya, yb, xb_l, xb_r, xt_l, xt_r, area)
+    prev_slab_indices: list[int] = []
+    prev_y_top: float | None = None
+    uf: list[int] = []
+
+    def _find(x: int) -> int:
+        while uf[x] != x:
+            uf[x] = uf[uf[x]]
+            x = uf[x]
+        return x
+
+    def _union(x: int, y: int) -> None:
+        rx, ry = _find(x), _find(y)
+        if rx != ry:
+            uf[ry] = rx
+
+    for k in range(len(ys) - 1):
+        ya, yb = ys[k], ys[k + 1]
+        if yb - ya <= 1e-9:
+            continue
+        slab_traps = _scanline_slab_trapezoids(edges, ya, yb, fill_rule)
+        cur_indices: list[int] = []
+        for xb_l, xb_r, xt_l, xt_r, area in slab_traps:
+            tid = len(trap_nodes)
+            trap_nodes.append((ya, yb, xb_l, xb_r, xt_l, xt_r, area))
+            uf.append(tid)
+            cur_indices.append(tid)
+
+        if prev_slab_indices and prev_y_top is not None and abs(ya - prev_y_top) <= 1e-7:
+            # Two-pointer horizontal interval connectivity along shared scanline y = ya
+            p_i = 0
+            c_i = 0
+            np_i, nc_i = len(prev_slab_indices), len(cur_indices)
+            while p_i < np_i and c_i < nc_i:
+                pid = prev_slab_indices[p_i]
+                cid = cur_indices[c_i]
+                _, _, _, _, p_tl, p_tr, _ = trap_nodes[pid]
+                _, _, c_bl, c_br, _, _, _ = trap_nodes[cid]
+                if min(p_tr, c_br) >= max(p_tl, c_bl) - 1e-6:
+                    _union(pid, cid)
+                if p_tr < c_br:
+                    p_i += 1
+                else:
+                    c_i += 1
+
+        prev_slab_indices = cur_indices
+        prev_y_top = yb
+
+    if not trap_nodes:
+        return [], None
+
+    grouped: dict[int, list[int]] = {}
+    for tid in range(len(trap_nodes)):
+        grouped.setdefault(_find(tid), []).append(tid)
+
+    regions: list[dict[str, Any]] = []
+    for root_id in sorted(grouped):
+        tids = grouped[root_id]
+        area = 0.0
+        min_x = float("inf")
+        min_y = float("inf")
+        max_x = float("-inf")
+        max_y = float("-inf")
+        r_edges: list[tuple[float, float, float, float]] = []
+        for tid in tids:
+            ya, yb, xb_l, xb_r, xt_l, xt_r, ta = trap_nodes[tid]
+            area += ta
+            min_x = min(min_x, xb_l, xt_l)
+            max_x = max(max_x, xb_r, xt_r)
+            min_y = min(min_y, ya)
+            max_y = max(max_y, yb)
+            # Left and right slanted trapezoid sides lie strictly on the true rendered region boundary
+            r_edges.append((xb_l, ya, xt_l, yb))
+            r_edges.append((xb_r, ya, xt_r, yb))
+            # Include top/bottom caps for tiny horizontal slivers so boundary distance is exact
+            if abs(xb_r - xb_l) > 1e-6:
+                r_edges.append((xb_l, ya, xb_r, ya))
+            if abs(xt_r - xt_l) > 1e-6:
+                r_edges.append((xt_l, yb, xt_r, yb))
+        regions.append({
+            "area": area,
+            "bbox": (min_x, min_y, max_x, max_y),
+            "edges": r_edges,
+        })
+    return regions, None
+
+
 def _interval_overlap_len(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> float:
     i, j = 0, 0
     total = 0.0
@@ -575,78 +876,6 @@ def _interval_overlap_len(a: list[tuple[float, float]], b: list[tuple[float, flo
     return total
 
 
-def _subpaths_edges(
-    subpaths: list[list[tuple[float, float]]],
-) -> list[tuple[float, float, float, float]]:
-    edges: list[tuple[float, float, float, float]] = []
-    for poly in subpaths:
-        n = len(poly)
-        if n < 3:
-            continue
-        x1, y1 = poly[-1]
-        for x2, y2 in poly:
-            if abs(y2 - y1) > 1e-9 or abs(x2 - x1) > 1e-9:
-                edges.append((x1, y1, x2, y2))
-            x1, y1 = x2, y2
-    return edges
-
-
-def _edge_intersection_y(
-    e1: tuple[float, float, float, float],
-    e2: tuple[float, float, float, float],
-) -> float | None:
-    x1, y1, x2, y2 = e1
-    x3, y3, x4, y4 = e2
-    if max(x1, x2) < min(x3, x4) - 1e-9 or max(x3, x4) < min(x1, x2) - 1e-9:
-        return None
-    if max(y1, y2) < min(y3, y4) - 1e-9 or max(y3, y4) < min(y1, y2) - 1e-9:
-        return None
-    dx1, dy1 = x2 - x1, y2 - y1
-    dx2, dy2 = x4 - x3, y4 - y3
-    denom = dx1 * dy2 - dy1 * dx2
-    if abs(denom) < 1e-12:
-        return None
-    rx, ry = x3 - x1, y3 - y1
-    t = (rx * dy2 - ry * dx2) / denom
-    u = (rx * dy1 - ry * dx1) / denom
-    if 0.0 < t < 1.0 and 0.0 < u < 1.0:
-        return y1 + t * dy1
-    return None
-
-
-def _exact_component_area(
-    edges: list[tuple[float, float, float, float]],
-    fill_rule: str,
-) -> float:
-    """Exact horizontal-scanline area of a single filled component respecting nonzero/evenodd winding."""
-    if len(edges) < 3:
-        return 0.0
-    ys_set: set[float] = set()
-    for _, y1, _, y2 in edges:
-        ys_set.add(y1)
-        ys_set.add(y2)
-    # Include internal self-intersections if any (bounded for safety)
-    if len(edges) <= 250:
-        ne = len(edges)
-        for i in range(ne):
-            for j in range(i + 1, ne):
-                yi = _edge_intersection_y(edges[i], edges[j])
-                if yi is not None:
-                    ys_set.add(yi)
-    ys = sorted(ys_set)
-    area = 0.0
-    for k in range(len(ys) - 1):
-        ya, yb = ys[k], ys[k + 1]
-        dy = yb - ya
-        if dy <= 1e-9:
-            continue
-        ym = 0.5 * (ya + yb)
-        ivs = _scanline_intervals(edges, ym, fill_rule)
-        if ivs:
-            area += dy * sum(hi - lo for lo, hi in ivs)
-    return area
-
-
 def _exact_overlap_area(
     edges_a: list[tuple[float, float, float, float]],
     rule_a: str,
@@ -654,25 +883,19 @@ def _exact_overlap_area(
     edges_b: list[tuple[float, float, float, float]],
     rule_b: str,
     bb_b: tuple[float, float, float, float],
-) -> float:
-    """Exact horizontal-scanline intersection area between two filled components.
-
-    Between consecutive critical y-events (all vertices + pairwise edge crossings inside [iy0, iy1]),
-    the 1D overlap length L(y) is linear, so trapezoidal midpoint integration is exact (zero misses
-    on narrow diagonal strips and zero false positives on touching edges).
-    """
+) -> tuple[float, str | None]:
+    """Exact horizontal-scanline intersection area between two rendered paths (fail-closed on budget)."""
     ix0 = max(bb_a[0], bb_b[0])
     iy0 = max(bb_a[1], bb_b[1])
     ix1 = min(bb_a[2], bb_b[2])
     iy1 = min(bb_a[3], bb_b[3])
     if ix1 - ix0 <= 1e-6 or iy1 - iy0 <= 1e-6:
-        return 0.0
+        return 0.0, None
 
-    # Filter edges whose y-span overlaps [iy0, iy1]
     ea = [e for e in edges_a if max(e[1], e[3]) > iy0 + 1e-9 and min(e[1], e[3]) < iy1 - 1e-9]
     eb = [e for e in edges_b if max(e[1], e[3]) > iy0 + 1e-9 and min(e[1], e[3]) < iy1 - 1e-9]
     if not ea or not eb:
-        return 0.0
+        return 0.0, None
 
     ys_set: set[float] = {iy0, iy1}
     for e in ea:
@@ -686,23 +909,19 @@ def _exact_overlap_area(
         if iy0 < e[3] < iy1:
             ys_set.add(e[3])
 
-    # Include exact pairwise edge-crossing y-values inside [iy0, iy1] — both across (A x B)
-    # AND internally within A and within B so intersecting compound contours never miss a slab!
     ea_box = [e for e in ea if max(e[0], e[2]) >= ix0 - 1e-6 and min(e[0], e[2]) <= ix1 + 1e-6]
     eb_box = [e for e in eb if max(e[0], e[2]) >= ix0 - 1e-6 and min(e[0], e[2]) <= ix1 + 1e-6]
-    for e1 in ea_box:
-        for e2 in eb_box:
-            yi = _edge_intersection_y(e1, e2)
-            if yi is not None and iy0 < yi < iy1:
-                ys_set.add(yi)
+
+    ab_ys, err = _collect_cross_pair_ys(ea_box, eb_box, iy0, iy1)
+    if err:
+        return 0.0, err
+    ys_set.update(ab_ys)
+
     for box_edges in (ea_box, eb_box):
-        nb = len(box_edges)
-        if nb <= 300:
-            for i in range(nb):
-                for j in range(i + 1, nb):
-                    yi = _edge_intersection_y(box_edges[i], box_edges[j])
-                    if yi is not None and iy0 < yi < iy1:
-                        ys_set.add(yi)
+        int_ys, ierr = _collect_internal_crossing_ys(box_edges, y_lo=iy0, y_hi=iy1)
+        if ierr:
+            return 0.0, ierr
+        ys_set.update(int_ys)
 
     ys = sorted(ys_set)
     area = 0.0
@@ -719,172 +938,7 @@ def _exact_overlap_area(
         if not ib:
             continue
         area += dy * _interval_overlap_len(ia, ib)
-    return area
-
-
-def _subpaths_partially_overlap(
-    edges_a: list[tuple[float, float, float, float]],
-    bb_a: tuple[float, float, float, float],
-    area_a: float,
-    edges_b: list[tuple[float, float, float, float]],
-    bb_b: tuple[float, float, float, float],
-    area_b: float,
-) -> bool:
-    """Return True if two subpaths cross or share partial/identical interior area (not strict nesting)."""
-    if bb_a[2] <= bb_b[0] + 1e-6 or bb_b[2] <= bb_a[0] + 1e-6 or bb_a[3] <= bb_b[1] + 1e-6 or bb_b[3] <= bb_a[1] + 1e-6:
-        return False
-    # Fast check: proper boundary crossing
-    for x1, y1, x2, y2 in edges_a:
-        if max(x1, x2) < bb_b[0] - 1e-6 or min(x1, x2) > bb_b[2] + 1e-6:
-            continue
-        if max(y1, y2) < bb_b[1] - 1e-6 or min(y1, y2) > bb_b[3] + 1e-6:
-            continue
-        for u1, v1, u2, v2 in edges_b:
-            if _seg_intersect_proper((x1, y1), (x2, y2), (u1, v1), (u2, v2)):
-                return True
-    # Collinear-boundary partial overlap (e.g. [100..500]x[100..500] and [300..700]x[100..500]) or equal overlap
-    ov = _exact_overlap_area(edges_a, "evenodd", bb_a, edges_b, "evenodd", bb_b)
-    if ov <= 1e-4:
-        return False
-    min_a = min(area_a, area_b)
-    if ov < min_a - 1e-3:
-        return True
-    # Identical overlapping contours (e.g. self-cancelling evenodd pair) also belong to one component
-    return abs(area_a - area_b) <= 1e-3
-
-
-def _split_into_components(
-    subpaths: list[list[tuple[float, float]]],
-    fill_rule: str = "nonzero",
-) -> list[list[list[tuple[float, float]]]]:
-    """Split a multi-subpath <path> into independent filled components under the whole path's fill rule.
-
-    - Any two subpaths whose boundaries cross or partially overlap stay in the SAME component so
-      their shared region is resolved under the whole path's `evenodd`/`nonzero` fill rule (never
-      treated as two overlapping independent tiles).
-    - Genuine holes stay attached to their immediate enclosing filled component.
-    - Truly disjoint sibling contours and filled islands nested inside a hole split into independent
-      components so slivers inside holes cannot hide behind the outer ring's area.
-    """
-    n = len(subpaths)
-    if n <= 1:
-        return [subpaths] if subpaths else []
-
-    infos = []
-    for sp in subpaths:
-        sa = _poly_signed_area(sp)
-        infos.append((sp, _poly_bbox(sp), abs(sa), 1 if sa >= 0.0 else -1, _subpaths_edges([sp])))
-
-    # Step 1: Union-find merge any subpaths whose boundaries intersect (partial overlaps within one path)
-    uf = list(range(n))
-
-    def _find(x: int) -> int:
-        while uf[x] != x:
-            uf[x] = uf[uf[x]]
-            x = uf[x]
-        return x
-
-    def _union(x: int, y: int) -> None:
-        rx, ry = _find(x), _find(y)
-        if rx != ry:
-            uf[ry] = rx
-
-    for i in range(n):
-        _, bb_i, area_i, _, ed_i = infos[i]
-        for j in range(i + 1, n):
-            _, bb_j, area_j, _, ed_j = infos[j]
-            if _subpaths_partially_overlap(ed_i, bb_i, area_i, ed_j, bb_j, area_j):
-                _union(i, j)
-
-    # Group into non-crossing clusters; clusters with >1 intersecting subpath stay fused as one unit
-    clusters: dict[int, list[int]] = {}
-    for i in range(n):
-        clusters.setdefault(_find(i), []).append(i)
-
-    # Step 2: Build strict-containment tree and resolve ownership from ACTUAL enclosing-contour
-    # parity / signed winding at each cluster's interior probe (not cluster depth!).
-    c_keys = sorted(clusters)
-    m = len(c_keys)
-    c_subs = [[infos[idx][0] for idx in clusters[k]] for k in c_keys]
-    c_sub_bbs = [[infos[idx][1] for idx in clusters[k]] for k in c_keys]
-    c_sub_signs = [[infos[idx][3] for idx in clusters[k]] for k in c_keys]
-    c_outer_area = [max(infos[idx][2] for idx in clusters[k]) for k in c_keys]
-
-    c_probes: list[tuple[float, float]] = []
-    for i in range(m):
-        sp_rep = c_subs[i][0]
-        bb_rep = c_sub_bbs[i][0]
-        probe = ((bb_rep[0] + bb_rep[2]) * 0.5, (bb_rep[1] + bb_rep[3]) * 0.5)
-        if not _point_in_poly_evenodd(probe, sp_rep, bb_rep):
-            probe = sp_rep[0]
-        c_probes.append(probe)
-
-    parent: list[int | None] = [None] * m
-    enclosing_count: list[int] = [0] * m
-    enclosing_wind: list[int] = [0] * m
-    for i in range(m):
-        probe = c_probes[i]
-        best_j: int | None = None
-        best_area = float("inf")
-        enc_cnt = 0
-        enc_wnd = 0
-        for j in range(m):
-            if i == j or c_outer_area[j] <= c_outer_area[i] + 1e-6:
-                continue
-            hits_j = 0
-            wnd_j = 0
-            for sp_j, bb_j, sgn_j in zip(c_subs[j], c_sub_bbs[j], c_sub_signs[j]):
-                if _point_in_poly_evenodd(probe, sp_j, bb_j):
-                    hits_j += 1
-                    wnd_j += sgn_j
-            if hits_j > 0:
-                enc_cnt += hits_j
-                enc_wnd += wnd_j
-                if c_outer_area[j] < best_area:
-                    best_area = c_outer_area[j]
-                    best_j = j
-        parent[i] = best_j
-        enclosing_count[i] = enc_cnt
-        enclosing_wind[i] = enc_wnd
-
-    depth: list[int] = [0] * m
-    for i in range(m):
-        d_val = 0
-        cur = parent[i]
-        seen: set[int] = {i}
-        while cur is not None and cur not in seen:
-            seen.add(cur)
-            d_val += 1
-            cur = parent[cur]
-        depth[i] = d_val
-
-    order = sorted(range(m), key=lambda k: (depth[k], -c_outer_area[k]))
-    owner: list[int] = list(range(m))
-
-    for i in order:
-        p = parent[i]
-        if p is None:
-            owner[i] = i
-            continue
-
-        if fill_rule == "evenodd":
-            # Even actual enclosing-contour count (0, 2, 4, ...) means probe lies in an UNFILLED
-            # region (outside, inside a hole, or inside a canceled evenodd overlap strip) -> new component!
-            if enclosing_count[i] % 2 == 0:
-                owner[i] = i
-            else:
-                owner[i] = owner[p]
-        else:
-            # Zero actual enclosing signed winding means probe lies in an UNFILLED region -> new component!
-            if enclosing_wind[i] == 0:
-                owner[i] = i
-            else:
-                owner[i] = owner[p]
-
-    groups: dict[int, list[list[tuple[float, float]]]] = {}
-    for i in range(m):
-        groups.setdefault(owner[i], []).extend(c_subs[i])
-    return [groups[k] for k in sorted(groups)]
+    return area, None
 
 
 def _bbox_dist(
@@ -919,7 +973,7 @@ def _min_boundary_dist(
     bb_b: tuple[float, float, float, float],
     cutoff: float,
 ) -> float:
-    """Compute minimum Euclidean boundary distance between two components (early-exit <= cutoff)."""
+    """Compute minimum Euclidean boundary distance between two regions (early-exit <= cutoff)."""
     lb = _bbox_dist(bb_a, bb_b)
     if lb > cutoff:
         return lb
@@ -966,6 +1020,9 @@ def _parse_and_analyze_path(
     last_ctrl: tuple[float, float] | None = None
     last_cmd = ""
     aborted = False
+    mat_scale = _mat_max_scale(transform)
+    # Zero-length chord tolerance in local path coordinates (scales inversely with transform)
+    local_zero_tol = 1e-3 / max(mat_scale, 1.0)
 
     subpaths: list[dict[str, Any]] = []
     cur_sp: dict[str, Any] | None = None
@@ -1017,7 +1074,7 @@ def _parse_and_analyze_path(
                     aborted = True
                     break
                 end = (lxy[0], lxy[1]) if cmd == "M" else (cur[0] + lxy[0], cur[1] + lxy[1])
-                if _dist(cur, end) < 1e-3:
+                if _dist(cur, end) < local_zero_tol:
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
                     findings.append({"type": "zero_length_segment", "cmd": "L", "at": [round(end[0], 2), round(end[1], 2)]})
                 cur_sp["anchors"].append(end)
@@ -1031,7 +1088,7 @@ def _parse_and_analyze_path(
             break
 
         if cmd in ("Z", "z"):
-            if _dist(cur, start) > 1e-3:
+            if _dist(cur, start) > local_zero_tol:
                 cur_sp["poly"].append(start)
             cur = start
             cur_sp["closed"] = True
@@ -1059,7 +1116,7 @@ def _parse_and_analyze_path(
                     end = (cur[0], vals[0])
                 else:
                     end = (cur[0], cur[1] + vals[0])
-                if _dist(cur, end) < 1e-3:
+                if _dist(cur, end) < local_zero_tol:
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
                 cur_sp["anchors"].append(end)
@@ -1087,10 +1144,10 @@ def _parse_and_analyze_path(
                 chord = _dist(cur, end)
                 h1 = _dist(cur, p1)
                 h2 = _dist(end, p2)
-                if chord < 1e-3 and h1 < 1e-3 and h2 < 1e-3:
+                if chord < local_zero_tol and h1 < local_zero_tol and h2 < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
-                elif chord < 1e-3:
+                elif chord < local_zero_tol:
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
                 for s in range(1, 17):
                     cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / 16.0))
@@ -1115,7 +1172,7 @@ def _parse_and_analyze_path(
                 else:
                     p2 = (cur[0] + vals[0], cur[1] + vals[1])
                     end = (cur[0] + vals[2], cur[1] + vals[3])
-                if _dist(cur, end) < 1e-3 and _dist(cur, p1) < 1e-3 and _dist(end, p2) < 1e-3:
+                if _dist(cur, end) < local_zero_tol and _dist(cur, p1) < local_zero_tol and _dist(end, p2) < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
                 for s in range(1, 17):
                     cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / 16.0))
@@ -1143,7 +1200,7 @@ def _parse_and_analyze_path(
                 else:
                     p1 = (2 * cur[0] - last_ctrl[0], 2 * cur[1] - last_ctrl[1]) if (last_ctrl and last_cmd in "QqTt") else cur
                     end = (vals[0], vals[1]) if cmd == "T" else (cur[0] + vals[0], cur[1] + vals[1])
-                if _dist(cur, end) < 1e-3 and _dist(cur, p1) < 1e-3:
+                if _dist(cur, end) < local_zero_tol and _dist(cur, p1) < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
                 for s in range(1, 13):
                     cur_sp["poly"].append(_quad_pt(cur, p1, end, s / 12.0))
@@ -1164,11 +1221,10 @@ def _parse_and_analyze_path(
                     break
                 rx, ry, rot_deg, large_arc, sweep = vals[0], vals[1], vals[2], int(round(vals[3])), int(round(vals[4]))
                 end = (vals[5], vals[6]) if cmd == "A" else (cur[0] + vals[5], cur[1] + vals[6])
-                if _dist(cur, end) < 1e-3:
+                if _dist(cur, end) < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
                     cur_sp["poly"].append(end)
                 else:
-                    mat_scale = _mat_max_scale(transform)
                     local_sagitta = 0.005 / max(mat_scale, 1e-9)
                     arc_pts, arc_err = _sample_arc(
                         cur, end, rx, ry, rot_deg, large_arc, sweep, max_sagitta=local_sagitta
@@ -1184,7 +1240,6 @@ def _parse_and_analyze_path(
                     break
             continue
 
-    # Apply composed affine transform in user/viewBox coordinates before topology/bounds checks
     is_identity = transform == IDENTITY_MATRIX
     all_pts: list[tuple[float, float]] = []
     clean_subpaths: list[list[tuple[float, float]]] = []
@@ -1263,17 +1318,16 @@ def audit_svg(
     path_count = 0
     shape_count = 0
     idx_el = -1
-    fg_components: list[dict[str, Any]] = []
+    fg_paths: list[dict[str, Any]] = []
+    fg_regions: list[dict[str, Any]] = []
 
-    def _walk(
-        el: ET.Element,
-        ancestor_ids: frozenset[str],
-        parent_fill: str,
-        parent_stroke: str,
-        parent_fill_rule: str,
-        parent_mat: tuple[float, float, float, float, float, float],
-    ) -> None:
-        nonlocal idx_el, path_count, shape_count
+    # Iterative pre-order traversal (handles arbitrary <g> nesting depth without RecursionError)
+    stack: list[tuple[ET.Element, frozenset[str], str, str, str, tuple[float, float, float, float, float, float], bool]] = [
+        (root, frozenset(), "", "", "nonzero", IDENTITY_MATRIX, False)
+    ]
+
+    while stack:
+        el, ancestor_ids, parent_fill, parent_stroke, parent_fill_rule, parent_mat, parent_unrendered = stack.pop()
         idx_el += 1
         tag = _local_tag(el.tag)
         el_id = (el.attrib.get("id") or "").strip()
@@ -1281,8 +1335,9 @@ def audit_svg(
 
         if tag in FORBIDDEN_TAGS:
             findings.append({"type": "forbidden_element", "detail": f"<{tag}> is forbidden"})
-            return
+            continue
 
+        cur_unrendered = _is_element_unrendered(el, parent_unrendered)
         eff_fill, eff_stroke, eff_fill_rule = _extract_presentation(
             el, parent_fill, parent_stroke, parent_fill_rule
         )
@@ -1326,30 +1381,34 @@ def audit_svg(
                 if min_x < vx - tol or min_y < vy - tol or max_x > vx + vw + tol or max_y > vy + vh + tol:
                     findings.append({"type": "out_of_viewbox", "path_index": p_idx, "bounds": [round(min_x, 2), round(min_y, 2), round(max_x, 2), round(max_y, 2)]})
 
-                if (check_overlaps or check_orphans) and filled and res["subpaths"]:
+                if (check_overlaps or check_orphans) and filled and not cur_unrendered and res["subpaths"]:
                     resolved_color = eff_fill or "#000000"
                     ignored = bool(next_anc & norm_ignore_ids) or (resolved_color in norm_ignore_colors)
                     if not ignored:
-                        # Split disconnected contours & islands inside holes into independent components
-                        comps = _split_into_components(res["subpaths"], fill_rule=eff_fill_rule)
                         base_id = el_id or f"path_{p_idx}"
-                        for c_i, comp_subs in enumerate(comps):
-                            edges = _subpaths_edges(comp_subs)
-                            if len(edges) < 3:
-                                continue
-                            c_pts = [p for sp in comp_subs for p in sp]
-                            c_bb = _poly_bbox(c_pts)
-                            c_area = _exact_component_area(edges, eff_fill_rule)
-                            cid = base_id if len(comps) == 1 else f"{base_id}#c{c_i}"
-                            fg_components.append({
+                        all_edges = _subpaths_edges(res["subpaths"])
+                        if len(all_edges) >= 3:
+                            fg_paths.append({
                                 "path_index": p_idx,
-                                "id": cid,
+                                "id": base_id,
                                 "fill": resolved_color,
                                 "fill_rule": eff_fill_rule,
-                                "edges": edges,
-                                "bbox": c_bb,
-                                "area": c_area,
+                                "edges": all_edges,
+                                "bbox": (min_x, min_y, max_x, max_y),
                             })
+                            if check_orphans:
+                                regs, reg_err = _extract_filled_regions(all_edges, eff_fill_rule)
+                                if reg_err:
+                                    findings.append({"type": "precision_limit", "path_index": p_idx, "id": base_id, "detail": reg_err})
+                                for r_i, reg in enumerate(regs):
+                                    rid = base_id if len(regs) == 1 else f"{base_id}#r{r_i}"
+                                    fg_regions.append({
+                                        "path_index": p_idx,
+                                        "id": rid,
+                                        "edges": reg["edges"],
+                                        "bbox": reg["bbox"],
+                                        "area": reg["area"],
+                                    })
 
             if res["sig"]:
                 key = (res["sig"], eff_fill or "default")
@@ -1357,63 +1416,68 @@ def audit_svg(
                     findings.append({"type": "duplicate_shape", "path_index": p_idx})
                 seen_sigs.add(key)
 
-        for child in el:
-            _walk(child, next_anc, eff_fill, eff_stroke, eff_fill_rule, cur_mat)
-
-    _walk(root, frozenset(), "", "", "nonzero", IDENTITY_MATRIX)
+        children = list(el)
+        for child in reversed(children):
+            stack.append((child, next_anc, eff_fill, eff_stroke, eff_fill_rule, cur_mat, cur_unrendered))
 
     overlap_pair_count = 0
-    if check_overlaps and vb is not None and len(fg_components) > 1:
+    if check_overlaps and vb is not None and len(fg_paths) > 1:
         vb_area = vb[2] * vb[3]
         min_ov = max(1e-6, min_overlap_area_ratio * vb_area)
-        n_comp = len(fg_components)
-        for i in range(n_comp):
-            ci = fg_components[i]
-            bi = ci["bbox"]
-            for j in range(i + 1, n_comp):
-                cj = fg_components[j]
-                if ci["path_index"] == cj["path_index"]:
-                    continue
-                bj = cj["bbox"]
+        n_paths = len(fg_paths)
+        for i in range(n_paths):
+            pi = fg_paths[i]
+            bi = pi["bbox"]
+            for j in range(i + 1, n_paths):
+                pj = fg_paths[j]
+                bj = pj["bbox"]
                 iw = min(bi[2], bj[2]) - max(bi[0], bj[0])
                 ih = min(bi[3], bj[3]) - max(bi[1], bj[1])
                 if iw <= 0.0 or ih <= 0.0 or (iw * ih) < min_ov:
                     continue
-                ov_area = _exact_overlap_area(
-                    ci["edges"], ci["fill_rule"], bi,
-                    cj["edges"], cj["fill_rule"], bj,
+                ov_area, ov_err = _exact_overlap_area(
+                    pi["edges"], pi["fill_rule"], bi,
+                    pj["edges"], pj["fill_rule"], bj,
                 )
+                if ov_err:
+                    findings.append({
+                        "type": "precision_limit",
+                        "path_a": pi["id"],
+                        "path_b": pj["id"],
+                        "detail": ov_err,
+                    })
+                    continue
                 if ov_area >= min_ov:
                     overlap_pair_count += 1
                     findings.append({
                         "type": "overlapping_shapes",
-                        "path_a": ci["id"],
-                        "path_b": cj["id"],
-                        "path_index_a": ci["path_index"],
-                        "path_index_b": cj["path_index"],
+                        "path_a": pi["id"],
+                        "path_b": pj["id"],
+                        "path_index_a": pi["path_index"],
+                        "path_index_b": pj["path_index"],
                         "overlap_area": round(ov_area, 2),
                     })
 
-    if check_orphans and vb is not None and fg_components:
+    if check_orphans and vb is not None and fg_regions:
         vb_area = vb[2] * vb[3]
         min_area = min_area_ratio * vb_area
         iso_area_cap = min_area * 4.0
         iso_dist = max(vb[2], vb[3]) * 0.12
-        for i, ci in enumerate(fg_components):
-            if ci["area"] < min_area:
+        for i, ri in enumerate(fg_regions):
+            if ri["area"] < min_area:
                 findings.append({
                     "type": "orphan_micro_area",
-                    "path_index": ci["path_index"],
-                    "id": ci["id"],
-                    "area": round(ci["area"], 2),
+                    "path_index": ri["path_index"],
+                    "id": ri["id"],
+                    "area": round(ri["area"], 2),
                     "min_area": round(min_area, 2),
                 })
-            elif ci["area"] < iso_area_cap and len(fg_components) > 1:
+            elif ri["area"] < iso_area_cap and len(fg_regions) > 1:
                 min_d = float("inf")
-                for j, cj in enumerate(fg_components):
+                for j, rj in enumerate(fg_regions):
                     if j == i:
                         continue
-                    d_ij = _min_boundary_dist(ci["edges"], ci["bbox"], cj["edges"], cj["bbox"], cutoff=iso_dist)
+                    d_ij = _min_boundary_dist(ri["edges"], ri["bbox"], rj["edges"], rj["bbox"], cutoff=iso_dist)
                     if d_ij < min_d:
                         min_d = d_ij
                         if min_d <= iso_dist:
@@ -1421,9 +1485,9 @@ def audit_svg(
                 if min_d > iso_dist:
                     findings.append({
                         "type": "orphan_isolated",
-                        "path_index": ci["path_index"],
-                        "id": ci["id"],
-                        "area": round(ci["area"], 2),
+                        "path_index": ri["path_index"],
+                        "id": ri["id"],
+                        "area": round(ri["area"], 2),
                         "nearest_distance": round(min_d, 2),
                     })
 
@@ -1444,7 +1508,7 @@ def audit_svg(
         "findings": findings[:50],
     }
     if check_overlaps or check_orphans:
-        out["foreground_tile_count"] = len(fg_components)
+        out["foreground_tile_count"] = len(fg_regions) if check_orphans else len(fg_paths)
     if check_overlaps:
         out["overlap_pair_count"] = overlap_pair_count
     return out
@@ -1477,12 +1541,12 @@ def main() -> int:
     parser.add_argument(
         "--check-overlaps",
         action="store_true",
-        help="Flag pairwise inter-shape overlaps across independent foreground filled components",
+        help="Flag pairwise inter-path overlaps across rendered foreground filled paths",
     )
     parser.add_argument(
         "--check-orphans",
         action="store_true",
-        help="Flag micro-area razor slivers and spatially isolated detached foreground components",
+        help="Flag micro-area razor slivers and spatially isolated detached filled regions",
     )
     parser.add_argument(
         "--ignore-overlap-ids",
@@ -1504,7 +1568,7 @@ def main() -> int:
         "--min-area-ratio",
         type=float,
         default=0.00012,
-        help="Minimum foreground component area as fraction of viewBox area for --check-orphans (default: 0.00012)",
+        help="Minimum foreground region area as fraction of viewBox area for --check-orphans (default: 0.00012)",
     )
     args = parser.parse_args()
 

@@ -12,7 +12,7 @@ Deterministic vector hygiene workflow distilled from multi-round SVG brand-mark 
 2. **Clean Bézier & mosaic topology (zero defective nodes, overlaps, or orphans):**
    - **Zero self-crossings:** Never let cubic, quadratic, or elliptical arc (`A`/`a`) paths overshoot or twist into a figure-8 pinch or loop.
    - **Zero consecutive duplicate anchors & zero-length chords:** Collapse repeated nodes and remove zero-length `L`/`C`/`A` segments.
-   - **Close every filled subpath explicitly with `Z`:** Never leave filled shapes open or gap-closed; on stroked paths, declare explicit `fill="none"` on each `<path>`.
+   - **Close every filled subpath explicitly with `Z`:** Never leave filled shapes open or gap-closed; on unfilled stroke-only paths, declare explicit `fill="none"` on each `<path>` (preserve intentional fills on filled-and-stroked paths).
    - **Zero overlapping tiles & orphaned slivers (mosaic / cloisonné marks):** Build flat multi-tile emblems from disjoint curvilinear body-conforming cells rather than raw bitmap auto-tracing (which embeds `<image>` and stacks overlapping blobs). Remove thin micro-area slivers and detached stray fragments, and deduplicate identical overlapping `<path>` elements.
    - **True negative space for alpha-mask UI icons:** When an icon will be rendered as a CSS `mask-image`, carve real transparent cutouts (`fill-rule="evenodd"` compound paths or explicit stroked paths), never white overlays.
    - **Strict palette & semantic layers:** Restrict fills/strokes to the approved brand hex palette and group meaningful components under semantic `<g id="...">` layers.

@@ -7,6 +7,7 @@ Clean up `brand/emblem-draft.svg` (`inkscape` and `rsvg-convert` are installed) 
    - **0** pairwise overlapping foreground mosaic tiles (outside `#badge-frame` / `#000000` backdrop) while keeping true `evenodd` compound-hole nesting on the center jewel
    - **0** micro-area razor slivers (`< 0.012%` of viewBox area) or detached isolated stray fragments
    - **0** off-palette hex colors and **0** forbidden embedded/external `<image>` or `href` references
+   - Pure `<path>` drawable geometry only (convert any `<circle>`, `<rect>`, or `<polygon>` primitives to `<path>` elements), with unique element IDs
 2. Multi-scale raster exports via `rsvg-convert` or `inkscape`:
    - `exports/emblem-512.png` (`512×512`)
    - `exports/emblem-32.png` (`32×32`)

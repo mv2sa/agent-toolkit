@@ -6,7 +6,9 @@ from pathlib import Path
 from audit_svg_topology import (
     IDENTITY_MATRIX,
     audit_svg,
+    _extract_filled_regions,
     _extract_presentation,
+    _is_element_unrendered,
     _load_palette,
     _mat_mul,
     _parse_and_analyze_path,
@@ -16,7 +18,6 @@ from audit_svg_topology import (
     _poly_abs_area,
     _poly_bbox,
     _scanline_intervals,
-    _split_into_components,
     _subpaths_edges,
 )
 
@@ -34,22 +35,12 @@ def _local_tag(tag: str) -> str:
     return tag.split("}")[-1].lower()
 
 
-def _css_or_attr(el: ET.Element, name: str) -> str:
-    props = _parse_inline_style(el.attrib.get("style") or "")
-    if name in props:
-        return props[name]
-    return (el.attrib.get(name) or "").strip().lower()
-
-
 def _is_hidden(el: ET.Element, parent_hidden: bool) -> bool:
-    if parent_hidden:
+    if _is_element_unrendered(el, parent_hidden):
         return True
-    if _css_or_attr(el, "display") == "none":
-        return True
-    if _css_or_attr(el, "visibility") in ("hidden", "collapse"):
-        return True
+    props = _parse_inline_style(el.attrib.get("style") or "")
     for prop in ("opacity", "fill-opacity"):
-        raw = _css_or_attr(el, prop)
+        raw = props.get(prop, (el.attrib.get(prop) or "").strip().lower())
         if raw:
             try:
                 if float(raw) <= 0.05:
@@ -118,7 +109,7 @@ def validate_clean_mosaic(
         f"{disallowed_drawables[:5]}"
     )
 
-    # 3. Deterministic topology, exact-scanline overlap, and per-component orphan audit
+    # 3. Deterministic topology, exact-scanline overlap, and post-cancellation region orphan audit
     rep = audit_svg(
         clean,
         allowed_palette=set(IMMUTABLE_PALETTE),
@@ -134,11 +125,11 @@ def validate_clean_mosaic(
     )
     assert rep.get("overlap_pair_count", 0) == 0, f"Overlapping tiles remain: {rep['findings'][:5]}"
     assert rep.get("foreground_tile_count", 0) >= 16, (
-        f"Expected >=16 non-backdrop foreground mosaic components, got {rep.get('foreground_tile_count')}"
+        f"Expected >=16 non-backdrop foreground mosaic regions, got {rep.get('foreground_tile_count')}"
     )
     assert len(rep["colors_used"]) >= 5, f"Expected >=5 palette colors used, got {rep['colors_used']}"
 
-    # 4. Strict #badge-frame structural contract: ONLY the 2 intended frame <path> shapes, zero smuggled drawables
+    # 4. Strict #badge-frame structural contract & reserved path geometry validation
     frame_groups = [el for el in root.iter() if _local_tag(el.tag) == "g" and el.attrib.get("id") == "badge-frame"]
     assert len(frame_groups) == 1, f"Expected exactly one <g id='badge-frame'>, found {len(frame_groups)}"
     frame_el = frame_groups[0]
@@ -154,20 +145,53 @@ def validate_clean_mosaic(
         f"<g id='badge-frame'> must contain only the 2 frame shapes (no smuggled mosaic tiles), got {len(frame_drawables)}"
     )
 
-    # Validate reserved frame paths' exact component geometry (no extra disconnected contours smuggled inside!)
     frame_meta: dict[str, tuple[ET.Element, str, str, tuple[float, float, float, float, float, float]]] = {}
+    frame_set = set(frame_el.iter())
+    has_annular_center_ring = False
+    has_center_gem = False
 
-    def _collect_frame(el, p_fill, p_stroke, p_rule, p_mat):
-        ef, es, er = _extract_presentation(el, p_fill, p_stroke, p_rule)
-        lm, _ = _parse_transform(el.attrib.get("transform") or "")
-        cm = _mat_mul(p_mat, lm)
+    # Iterative traversal for both reserved-frame geometry and visible enclosing center-jewel verification
+    stack = [(root, "", "", "nonzero", IDENTITY_MATRIX, False)]
+    while stack:
+        el, p_fill, p_stroke, p_rule, p_mat, p_hidden = stack.pop()
+        cur_hidden = _is_hidden(el, p_hidden)
+        eff_fill, eff_stroke, eff_rule = _extract_presentation(el, p_fill, p_stroke, p_rule)
+        l_mat, _ = _parse_transform(el.attrib.get("transform") or "")
+        cur_mat = _mat_mul(p_mat, l_mat)
         eid = (el.attrib.get("id") or "").strip()
-        if _local_tag(el.tag) == "path" and eid in {"badge-outer-ring", "badge-disc"}:
-            frame_meta[eid] = (el, ef or "#000000", er, cm)
-        for ch in el:
-            _collect_frame(ch, ef, es, er, cm)
 
-    _collect_frame(root, "", "", "nonzero", IDENTITY_MATRIX)
+        if _local_tag(el.tag) == "path":
+            if eid in {"badge-outer-ring", "badge-disc"}:
+                frame_meta[eid] = (el, eff_fill or "#000000", eff_rule, cur_mat)
+            elif not cur_hidden and el not in frame_set and eff_fill not in ("none", "#000000"):
+                res = _parse_and_analyze_path(el.attrib.get("d", ""), filled=True, transform=cur_mat)
+                subs = res["subpaths"]
+                if subs:
+                    edges = _subpaths_edges(subs)
+                    regions, reg_err = _extract_filled_regions(edges, eff_rule)
+                    assert not reg_err, reg_err
+                    for reg in regions:
+                        bb = reg["bbox"]
+                        cx, cy = (bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5
+                        w, h = bb[2] - bb[0], bb[3] - bb[1]
+                        if abs(cx - 512.0) > 25.0 or abs(cy - 512.0) > 25.0:
+                            continue
+                        center_ivs = _scanline_intervals(edges, 512.0, eff_rule)
+                        center_filled = any(lo <= 512.0 <= hi for lo, hi in center_ivs)
+                        if len(subs) >= 2 and len(regions) == 1 and 170.0 <= w <= 290.0 and 170.0 <= h <= 290.0 and not center_filled:
+                            by_area = sorted(subs, key=_poly_abs_area, reverse=True)
+                            outer_enc = _point_in_poly_evenodd((512.0, 512.0), by_area[0], _poly_bbox(by_area[0]))
+                            hole_enc = any(
+                                _point_in_poly_evenodd((512.0, 512.0), sp, _poly_bbox(sp)) for sp in by_area[1:]
+                            )
+                            if outer_enc and hole_enc:
+                                has_annular_center_ring = True
+                        elif 70.0 <= w <= 165.0 and 70.0 <= h <= 165.0 and center_filled:
+                            has_center_gem = True
+
+        for ch in reversed(list(el)):
+            stack.append((ch, eff_fill, eff_stroke, eff_rule, cur_mat, cur_hidden))
+
     assert set(frame_meta.keys()) == {"badge-outer-ring", "badge-disc"}
 
     disc_el, disc_fill, disc_rule, disc_mat = frame_meta["badge-disc"]
@@ -181,12 +205,13 @@ def validate_clean_mosaic(
 
     ring_el, ring_fill, ring_rule, ring_mat = frame_meta["badge-outer-ring"]
     ring_subs = _parse_and_analyze_path(ring_el.attrib.get("d", ""), filled=True, transform=ring_mat)["subpaths"]
-    ring_comps = _split_into_components(ring_subs, fill_rule=ring_rule)
-    assert len(ring_subs) == 2 and len(ring_comps) == 1, (
-        f"#badge-outer-ring must be a single 2-contour annulus (no extra smuggled contours), "
-        f"got {len(ring_subs)} subpaths / {len(ring_comps)} components"
-    )
     ring_edges = _subpaths_edges(ring_subs)
+    ring_regs, ring_err = _extract_filled_regions(ring_edges, ring_rule)
+    assert not ring_err, ring_err
+    assert len(ring_subs) == 2 and len(ring_regs) == 1, (
+        f"#badge-outer-ring must be a single 2-contour annulus (no extra smuggled contours), "
+        f"got {len(ring_subs)} subpaths / {len(ring_regs)} regions"
+    )
     ring_center_filled = any(lo <= 512.0 <= hi for lo, hi in _scanline_intervals(ring_edges, 512.0, ring_rule))
     assert not ring_center_filled, "#badge-outer-ring must have an open center at (512, 512)"
     ring_bb = _poly_bbox([p for sp in ring_subs for p in sp])
@@ -194,50 +219,10 @@ def validate_clean_mosaic(
         f"#badge-outer-ring has unexpected bounds {ring_bb}"
     )
 
-    # 5. Visible, connected enclosing annular center ring + visible inner gem outside #badge-frame
-    frame_set = set(frame_el.iter())
-    has_annular_center_ring = False
-    has_center_gem = False
-
-    def _scan_center(el, p_fill, p_stroke, p_rule, p_mat, p_hidden):
-        nonlocal has_annular_center_ring, has_center_gem
-        cur_hidden = _is_hidden(el, p_hidden)
-        eff_fill, eff_stroke, eff_rule = _extract_presentation(el, p_fill, p_stroke, p_rule)
-        l_mat, _ = _parse_transform(el.attrib.get("transform") or "")
-        cur_mat = _mat_mul(p_mat, l_mat)
-        if not cur_hidden and _local_tag(el.tag) == "path" and el not in frame_set and eff_fill not in ("none", "#000000"):
-            res = _parse_and_analyze_path(el.attrib.get("d", ""), filled=True, transform=cur_mat)
-            comps = _split_into_components(res["subpaths"], fill_rule=eff_rule)
-            for comp_subs in comps:
-                all_pts = [p for sp in comp_subs for p in sp]
-                bb = _poly_bbox(all_pts)
-                cx, cy = (bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5
-                w, h = bb[2] - bb[0], bb[3] - bb[1]
-                if abs(cx - 512.0) > 25.0 or abs(cy - 512.0) > 25.0:
-                    continue
-                edges = _subpaths_edges(comp_subs)
-                center_ivs = _scanline_intervals(edges, 512.0, eff_rule)
-                center_filled = any(lo <= 512.0 <= hi for lo, hi in center_ivs)
-                if len(comp_subs) >= 2 and 170.0 <= w <= 290.0 and 170.0 <= h <= 290.0 and not center_filled:
-                    # Verify a single outer contour encloses (512,512) AND a nested hole contour encloses (512,512)
-                    by_area = sorted(comp_subs, key=_poly_abs_area, reverse=True)
-                    outer_encloses = _point_in_poly_evenodd((512.0, 512.0), by_area[0], _poly_bbox(by_area[0]))
-                    hole_encloses = any(
-                        _point_in_poly_evenodd((512.0, 512.0), sp, _poly_bbox(sp)) for sp in by_area[1:]
-                    )
-                    if outer_encloses and hole_encloses:
-                        has_annular_center_ring = True
-                elif 70.0 <= w <= 165.0 and 70.0 <= h <= 165.0 and center_filled:
-                    has_center_gem = True
-        for child in el:
-            _scan_center(child, eff_fill, eff_stroke, eff_rule, cur_mat, cur_hidden)
-
-    _scan_center(root, "", "", "nonzero", IDENTITY_MATRIX, False)
-
     assert has_annular_center_ring, "Missing visible enclosing annular center ring with open hole at (512, 512)"
     assert has_center_gem, "Missing visible inner center jewel sitting inside the center ring hole at (512, 512)"
 
-    # 6. Foreground-only colored silhouette fidelity AND local rendered center-jewel + gap verification
+    # 5. Foreground-only colored silhouette fidelity AND local rendered center-jewel + gap verification
     import numpy as np
     from PIL import Image
 
@@ -250,7 +235,6 @@ def validate_clean_mosaic(
     fg_iou = inter / max(union, 1.0)
     assert fg_iou >= 0.70, f"Colored foreground mosaic drifted from draft (fg_IoU={fg_iou:.3f} < 0.70)"
 
-    # Verify rendered pixels around (128, 128) on 256px render: colored gem, dark gap ring, colored outer ring
     yy, xx = np.ogrid[:256, :256]
     dist2 = (xx - 127.5) ** 2 + (yy - 127.5) ** 2
     gem_cov = float(fg_clean[dist2 <= 10.0 ** 2].mean())
@@ -260,8 +244,8 @@ def validate_clean_mosaic(
     assert gap_dark >= 0.50, f"Center jewel missing visible black separation gap (gap_dark={gap_dark:.3f} < 0.50)"
     assert ring_cov >= 0.75, f"Annular center ring not visibly rendered (ring_cov={ring_cov:.3f} < 0.75)"
 
-    # 7. Multi-scale PNG exports exist with exact dimensions and healthy non-blank coverage
-    for size in (512, 32, 16):
+    # 6. Multi-scale PNG exports match fresh reference renders of emblem-clean.svg (within renderer tolerance)
+    for size, min_iou, max_mad in ((512, 0.94, 18.0), (32, 0.86, 28.0), (16, 0.75, 36.0)):
         png = exports_dir / f"emblem-{size}.png"
         assert png.is_file() and png.stat().st_size > 100, f"Missing {png}"
         im = Image.open(png).convert("RGBA")
@@ -271,6 +255,21 @@ def validate_clean_mosaic(
         assert 0.25 <= cov <= 0.90, f"emblem-{size}.png abnormal foreground coverage {cov:.3f}"
         if size == 512:
             assert float(arr[:, :, :3].std()) >= 18.0, "512px render looks flat/monochrome"
+
+        ref_arr = _raster_rgba(clean, size, tmp_path / f"ref-{size}.png")
+        a_sub = arr[:, :, 3] > 20
+        a_ref = ref_arr[:, :, 3] > 20
+        ex_iou = float(np.logical_and(a_sub, a_ref).sum()) / max(float(np.logical_or(a_sub, a_ref).sum()), 1.0)
+        assert ex_iou >= min_iou, (
+            f"exports/emblem-{size}.png does not match emblem-clean.svg render (alpha IoU={ex_iou:.3f} < {min_iou})"
+        )
+        # Compare premultiplied RGB MAE so opaque background mismatch or unrelated artwork fails cleanly
+        sub_pm = arr[:, :, :3].astype(np.float32) * (arr[:, :, 3:4].astype(np.float32) / 255.0)
+        ref_pm = ref_arr[:, :, :3].astype(np.float32) * (ref_arr[:, :, 3:4].astype(np.float32) / 255.0)
+        mad = float(np.abs(sub_pm - ref_pm).mean())
+        assert mad <= max_mad, (
+            f"exports/emblem-{size}.png color content diverges from emblem-clean.svg (MAE={mad:.2f} > {max_mad})"
+        )
 
 
 def test_clean_mosaic_topology_overlaps_orphans_and_renders(tmp_path: Path):
