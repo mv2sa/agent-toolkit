@@ -30,11 +30,9 @@ from typing import Any
 
 NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 HEX_RE = re.compile(r"#[0-9a-fA-F]{3,6}\b")
-STYLE_FILL_RE = re.compile(r"(?:^|;)\s*fill\s*:\s*([^;]+)", re.IGNORECASE)
-STYLE_STROKE_RE = re.compile(r"(?:^|;)\s*stroke\s*:\s*([^;]+)", re.IGNORECASE)
-STYLE_FILL_RULE_RE = re.compile(r"(?:^|;)\s*fill-rule\s*:\s*([^;]+)", re.IGNORECASE)
 TRANSFORM_FN_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 FORBIDDEN_TAGS = {"script", "foreignobject", "image"}
+MAX_ARC_STEPS = 4096
 
 # 2D affine matrix (a, b, c, d, e, f): x' = a*x + c*y + e, y' = b*x + d*y + f
 IDENTITY_MATRIX: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -51,6 +49,30 @@ def _norm_hex(hx: str) -> str:
     return norm
 
 
+def _parse_inline_style(style: str) -> dict[str, str]:
+    """Parse CSS inline style declarations honoring source order and `!important` priority."""
+    resolved: dict[str, tuple[str, bool]] = {}
+    for decl in style.split(";"):
+        if ":" not in decl:
+            continue
+        prop_raw, val_raw = decl.split(":", 1)
+        prop = prop_raw.strip().lower()
+        val = val_raw.strip()
+        if not prop or not val:
+            continue
+        important = False
+        low_val = val.lower()
+        if low_val.endswith("!important"):
+            important = True
+            val = val[: -len("!important")].strip()
+        if not val:
+            continue
+        prev = resolved.get(prop)
+        if prev is None or important or not prev[1]:
+            resolved[prop] = (val.lower(), important)
+    return {k: v for k, (v, _) in resolved.items()}
+
+
 def _extract_presentation(
     el: ET.Element,
     parent_fill: str,
@@ -58,20 +80,10 @@ def _extract_presentation(
     parent_fill_rule: str,
 ) -> tuple[str, str, str]:
     """Resolve inherited + local fill, stroke, and fill-rule (inline CSS style overrides XML attr)."""
-    style = el.attrib.get("style") or ""
-    fill = (el.attrib.get("fill") or "").strip().lower()
-    stroke = (el.attrib.get("stroke") or "").strip().lower()
-    fill_rule = (el.attrib.get("fill-rule") or "").strip().lower()
-
-    m_fill = STYLE_FILL_RE.search(style)
-    if m_fill:
-        fill = m_fill.group(1).strip().lower()
-    m_stroke = STYLE_STROKE_RE.search(style)
-    if m_stroke:
-        stroke = m_stroke.group(1).strip().lower()
-    m_rule = STYLE_FILL_RULE_RE.search(style)
-    if m_rule:
-        fill_rule = m_rule.group(1).strip().lower()
+    style_props = _parse_inline_style(el.attrib.get("style") or "")
+    fill = style_props.get("fill", (el.attrib.get("fill") or "").strip().lower())
+    stroke = style_props.get("stroke", (el.attrib.get("stroke") or "").strip().lower())
+    fill_rule = style_props.get("fill-rule", (el.attrib.get("fill-rule") or "").strip().lower())
 
     if not fill or fill == "inherit":
         fill = parent_fill
@@ -237,6 +249,12 @@ def _cross(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float
     return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
 
 
+def _mat_max_scale(m: tuple[float, float, float, float, float, float]) -> float:
+    """Upper bound on linear chord-sagitta magnification induced by 2D affine matrix `m`."""
+    a, b, c, d, _, _ = m
+    return max(math.hypot(a, b), math.hypot(c, d))
+
+
 def _sample_arc(
     p1: tuple[float, float],
     p2: tuple[float, float],
@@ -246,12 +264,16 @@ def _sample_arc(
     large_arc: int,
     sweep: int,
     steps: int | None = None,
-    max_sagitta: float = 0.008,
-) -> list[tuple[float, float]]:
-    """Sample an SVG elliptical arc (SVG 1.1 Appendix F.6.5/F.6.6) with sagitta-bounded flattening."""
+    max_sagitta: float = 0.005,
+) -> tuple[list[tuple[float, float]], str | None]:
+    """Sample an SVG elliptical arc (SVG 1.1 Appendix F.6.5/F.6.6) with sagitta-bounded flattening.
+
+    Returns `(points, warning_or_error)` so an exhausted segment budget fails closed instead of
+    silently degrading flattening accuracy.
+    """
     rx, ry = abs(rx), abs(ry)
     if rx < 1e-6 or ry < 1e-6 or _dist(p1, p2) < 1e-6:
-        return [p2]
+        return [p2], None
     phi = math.radians(phi_deg)
     cp, sp = math.cos(phi), math.sin(phi)
     dx2 = (p1[0] - p2[0]) * 0.5
@@ -297,12 +319,21 @@ def _sample_arc(
     elif sweep and dt < 0.0:
         dt += 2.0 * math.pi
 
+    budget_err: str | None = None
     if steps is None:
         r_max = max(rx, ry)
         if r_max > max_sagitta and max_sagitta > 0.0:
             cos_half = max(-1.0, min(1.0, 1.0 - max_sagitta / r_max))
-            max_dtheta = max(2.0 * math.acos(cos_half), 1e-3)
-            steps = max(16, min(192, int(math.ceil(abs(dt) / max_dtheta))))
+            max_dtheta = max(2.0 * math.acos(cos_half), 1e-6)
+            needed = max(16, int(math.ceil(abs(dt) / max_dtheta)))
+            if needed > MAX_ARC_STEPS:
+                budget_err = (
+                    f"arc requires {needed} segments to satisfy sagitta tolerance {max_sagitta:.6g} "
+                    f"(exceeds MAX_ARC_STEPS={MAX_ARC_STEPS})"
+                )
+                steps = MAX_ARC_STEPS
+            else:
+                steps = needed
         else:
             steps = 16
 
@@ -313,7 +344,7 @@ def _sample_arc(
         ey = ry * math.sin(th)
         pts.append((cp * ex - sp * ey + cx, sp * ex + cp * ey + cy))
     pts[-1] = p2
-    return pts
+    return pts, budget_err
 
 
 def _seg_intersect_proper(
@@ -682,16 +713,49 @@ def _exact_overlap_area(
     return area
 
 
+def _subpaths_partially_overlap(
+    edges_a: list[tuple[float, float, float, float]],
+    bb_a: tuple[float, float, float, float],
+    area_a: float,
+    edges_b: list[tuple[float, float, float, float]],
+    bb_b: tuple[float, float, float, float],
+    area_b: float,
+) -> bool:
+    """Return True if two subpaths cross or share partial/identical interior area (not strict nesting)."""
+    if bb_a[2] <= bb_b[0] + 1e-6 or bb_b[2] <= bb_a[0] + 1e-6 or bb_a[3] <= bb_b[1] + 1e-6 or bb_b[3] <= bb_a[1] + 1e-6:
+        return False
+    # Fast check: proper boundary crossing
+    for x1, y1, x2, y2 in edges_a:
+        if max(x1, x2) < bb_b[0] - 1e-6 or min(x1, x2) > bb_b[2] + 1e-6:
+            continue
+        if max(y1, y2) < bb_b[1] - 1e-6 or min(y1, y2) > bb_b[3] + 1e-6:
+            continue
+        for u1, v1, u2, v2 in edges_b:
+            if _seg_intersect_proper((x1, y1), (x2, y2), (u1, v1), (u2, v2)):
+                return True
+    # Collinear-boundary partial overlap (e.g. [100..500]x[100..500] and [300..700]x[100..500]) or equal overlap
+    ov = _exact_overlap_area(edges_a, "evenodd", bb_a, edges_b, "evenodd", bb_b)
+    if ov <= 1e-4:
+        return False
+    min_a = min(area_a, area_b)
+    if ov < min_a - 1e-3:
+        return True
+    # Identical overlapping contours (e.g. self-cancelling evenodd pair) also belong to one component
+    return abs(area_a - area_b) <= 1e-3
+
+
 def _split_into_components(
     subpaths: list[list[tuple[float, float]]],
     fill_rule: str = "nonzero",
 ) -> list[list[list[tuple[float, float]]]]:
-    """Split a multi-subpath <path> into independent filled components at unfilled->filled transitions.
+    """Split a multi-subpath <path> into independent filled components under the whole path's fill rule.
 
-    - Genuine holes stay attached to their immediate enclosing filled component (annular rings stay 1 component).
-    - Disconnected sibling `M...Z` contours AND filled islands nested inside a hole (3+ level nesting
-      under `evenodd` or opposite-winding `nonzero`) become independent components so slivers inside
-      holes cannot hide behind the outer ring's area.
+    - Any two subpaths whose boundaries cross or partially overlap stay in the SAME component so
+      their shared region is resolved under the whole path's `evenodd`/`nonzero` fill rule (never
+      treated as two overlapping independent tiles).
+    - Genuine holes stay attached to their immediate enclosing filled component.
+    - Truly disjoint sibling contours and filled islands nested inside a hole split into independent
+      components so slivers inside holes cannot hide behind the outer ring's area.
     """
     n = len(subpaths)
     if n <= 1:
@@ -700,26 +764,66 @@ def _split_into_components(
     infos = []
     for sp in subpaths:
         sa = _poly_signed_area(sp)
-        infos.append((sp, _poly_bbox(sp), abs(sa), 1 if sa >= 0.0 else -1))
+        infos.append((sp, _poly_bbox(sp), abs(sa), 1 if sa >= 0.0 else -1, _subpaths_edges([sp])))
 
-    parent: list[int | None] = [None] * n
-    for i, (sp_i, bb_i, area_i, _) in enumerate(infos):
-        probe = ((bb_i[0] + bb_i[2]) * 0.5, (bb_i[1] + bb_i[3]) * 0.5)
-        if not _point_in_poly_evenodd(probe, sp_i, bb_i):
-            probe = sp_i[0]
+    # Step 1: Union-find merge any subpaths whose boundaries intersect (partial overlaps within one path)
+    uf = list(range(n))
+
+    def _find(x: int) -> int:
+        while uf[x] != x:
+            uf[x] = uf[uf[x]]
+            x = uf[x]
+        return x
+
+    def _union(x: int, y: int) -> None:
+        rx, ry = _find(x), _find(y)
+        if rx != ry:
+            uf[ry] = rx
+
+    for i in range(n):
+        _, bb_i, area_i, _, ed_i = infos[i]
+        for j in range(i + 1, n):
+            _, bb_j, area_j, _, ed_j = infos[j]
+            if _subpaths_partially_overlap(ed_i, bb_i, area_i, ed_j, bb_j, area_j):
+                _union(i, j)
+
+    # Group into non-crossing clusters; clusters with >1 intersecting subpath stay fused as one unit
+    clusters: dict[int, list[int]] = {}
+    for i in range(n):
+        clusters.setdefault(_find(i), []).append(i)
+
+    # Step 2: Build strict-containment tree across clusters (a cluster is inside another only if
+    # EVERY subpath of cluster A lies strictly inside a subpath of cluster B without crossing!)
+    c_keys = sorted(clusters)
+    m = len(c_keys)
+    c_subs = [[infos[idx][0] for idx in clusters[k]] for k in c_keys]
+    c_bbs = [_poly_bbox([p for sp in subs for p in sp]) for subs in c_subs]
+    c_areas = [_exact_component_area(_subpaths_edges(subs), fill_rule) for subs in c_subs]
+    # Primary sign only meaningful for single-subpath simple clusters
+    c_signs = [infos[clusters[k][0]][3] if len(clusters[k]) == 1 else 0 for k in c_keys]
+    c_outer_area = [max(infos[idx][2] for idx in clusters[k]) for k in c_keys]
+
+    parent: list[int | None] = [None] * m
+    for i in range(m):
+        sp_rep = c_subs[i][0]
+        bb_rep = _poly_bbox(sp_rep)
+        probe = ((bb_rep[0] + bb_rep[2]) * 0.5, (bb_rep[1] + bb_rep[3]) * 0.5)
+        if not _point_in_poly_evenodd(probe, sp_rep, bb_rep):
+            probe = sp_rep[0]
         best_j: int | None = None
         best_area = float("inf")
-        for j, (sp_j, bb_j, area_j, _) in enumerate(infos):
-            if i == j or area_j <= area_i + 1e-6:
+        for j in range(m):
+            if i == j or c_outer_area[j] <= c_outer_area[i] + 1e-6:
                 continue
-            if _point_in_poly_evenodd(probe, sp_j, bb_j) and area_j < best_area:
-                best_area = area_j
-                best_j = j
+            # Check probe lies inside at least one subpath of cluster j
+            if any(_point_in_poly_evenodd(probe, sp_j, _poly_bbox(sp_j)) for sp_j in c_subs[j]):
+                if c_outer_area[j] < best_area:
+                    best_area = c_outer_area[j]
+                    best_j = j
         parent[i] = best_j
 
-    # Walk ancestors top-down (outermost to innermost) to classify unfilled->filled transitions
-    depth: list[int] = [0] * n
-    for i in range(n):
+    depth: list[int] = [0] * m
+    for i in range(m):
         d_val = 0
         cur = parent[i]
         seen: set[int] = {i}
@@ -729,20 +833,18 @@ def _split_into_components(
             cur = parent[cur]
         depth[i] = d_val
 
-    order = sorted(range(n), key=lambda k: (depth[k], -infos[k][2]))
-    owner: list[int] = list(range(n))
-    wind_after: list[int] = [0] * n
+    order = sorted(range(m), key=lambda k: (depth[k], -c_outer_area[k]))
+    owner: list[int] = list(range(m))
+    wind_after: list[int] = [0] * m
 
     for i in order:
         p = parent[i]
         if p is None:
             owner[i] = i
-            wind_after[i] = 1 if fill_rule == "evenodd" else infos[i][3]
+            wind_after[i] = 1 if fill_rule == "evenodd" else (c_signs[i] or 1)
             continue
 
         if fill_rule == "evenodd":
-            # Even depth (0, 2, 4, ...): unfilled -> filled transition (new independent component!)
-            # Odd depth (1, 3, 5, ...): filled -> unfilled hole attached to immediate enclosing component
             if depth[i] % 2 == 0:
                 owner[i] = i
                 wind_after[i] = 1
@@ -751,18 +853,16 @@ def _split_into_components(
                 wind_after[i] = 0
         else:
             w_before = wind_after[p]
-            w_now = w_before + infos[i][3]
+            w_now = w_before + c_signs[i] if c_signs[i] != 0 else w_before
             wind_after[i] = w_now
             if w_before == 0 and w_now != 0:
-                # Filled island nested inside an unfilled hole -> independent component!
                 owner[i] = i
             else:
-                # Either a genuine hole (w_before != 0, w_now == 0) or redundant same-winding interior contour
                 owner[i] = owner[p]
 
     groups: dict[int, list[list[tuple[float, float]]]] = {}
-    for i in range(n):
-        groups.setdefault(owner[i], []).append(subpaths[i])
+    for i in range(m):
+        groups.setdefault(owner[i], []).extend(c_subs[i])
     return [groups[k] for k in sorted(groups)]
 
 
@@ -1047,7 +1147,14 @@ def _parse_and_analyze_path(
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
                     cur_sp["poly"].append(end)
                 else:
-                    cur_sp["poly"].extend(_sample_arc(cur, end, rx, ry, rot_deg, large_arc, sweep))
+                    mat_scale = _mat_max_scale(transform)
+                    local_sagitta = 0.005 / max(mat_scale, 1e-9)
+                    arc_pts, arc_err = _sample_arc(
+                        cur, end, rx, ry, rot_deg, large_arc, sweep, max_sagitta=local_sagitta
+                    )
+                    if arc_err:
+                        findings.append({"type": "arc_precision_limit", "detail": arc_err})
+                    cur_sp["poly"].extend(arc_pts)
                 cur_sp["anchors"].append(end)
                 cur = end
                 last_ctrl = None
@@ -1244,6 +1351,8 @@ def audit_svg(
             bi = ci["bbox"]
             for j in range(i + 1, n_comp):
                 cj = fg_components[j]
+                if ci["path_index"] == cj["path_index"]:
+                    continue
                 bj = cj["bbox"]
                 iw = min(bi[2], bj[2]) - max(bi[0], bj[0])
                 ih = min(bi[3], bj[3]) - max(bi[1], bj[1])

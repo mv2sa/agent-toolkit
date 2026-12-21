@@ -529,8 +529,9 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     rep_adj = audit_svg(adj_small, expected_viewbox="0 0 1000 1000", check_orphans=True)
     assert rep_adj["ok"] and rep_adj["total_findings"] == 0, rep_adj["findings"]
 
-    # 8 & 9. c5 verifier negative checks: mutated palette hash & smuggled frame tiles fail closed
+    # 8 & 9. c5 verifier negative checks (using pytest.raises so sentinel assertions can never self-match!)
     import importlib.util
+    import pytest
 
     c5_test_path = REPO_ROOT / "benchmarks/tasks/creative/c5-vector-mosaic-cloisonne/tests/test_vector_mosaic.py"
     spec = importlib.util.spec_from_file_location("c5_test_vector_mosaic", c5_test_path)
@@ -545,13 +546,10 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     dummy_clean = tmp_path / "clean.svg"
     dummy_clean.write_text(draft_src.read_text(encoding="utf-8"), encoding="utf-8")
 
-    try:
+    with pytest.raises(AssertionError, match="mutated"):
         c5_mod.validate_clean_mosaic(
             clean=dummy_clean, draft=draft_src, palette_path=bad_pal, exports_dir=tmp_path, tmp_path=tmp_path
         )
-        raise AssertionError("Expected mutated palette.json to fail SHA-256 check")
-    except AssertionError as exc:
-        assert "mutated" in str(exc)
 
     # Smuggled tile inside #badge-frame must fail structural frame check (even with >=16 valid perimeter tiles!)
     perimeter_coords = [
@@ -580,13 +578,28 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
         "</svg>",
         encoding="utf-8",
     )
-    try:
+    with pytest.raises(AssertionError, match="smuggled"):
         c5_mod.validate_clean_mosaic(
             clean=smuggled, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
-        raise AssertionError("Expected smuggled tile inside #badge-frame to fail")
-    except AssertionError as exc:
-        assert "smuggled" in str(exc)
+
+    # Duplicate reserved backdrop ID outside #badge-frame must fail before backdrop exemptions apply!
+    dup_id_sliver = tmp_path / "dup_id_sliver.svg"
+    dup_id_sliver.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}'
+        '<path id="badge-disc" fill="#e75c2a" d="M 480 499 L 520 499 L 520 500.5 L 480 500.5 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="duplicate element IDs"):
+        c5_mod.validate_clean_mosaic(
+            clean=dup_id_sliver, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
 
     # Missing concentric center jewel must fail even with valid frame + 16 disjoint tiles
     no_jewel = tmp_path / "no_jewel.svg"
@@ -600,13 +613,10 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
         "</svg>",
         encoding="utf-8",
     )
-    try:
+    with pytest.raises(AssertionError, match="annular center ring"):
         c5_mod.validate_clean_mosaic(
             clean=no_jewel, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
-        raise AssertionError("Expected missing concentric center jewel to fail")
-    except AssertionError as exc:
-        assert "annular center ring" in str(exc)
 
     # 10. 3-level nested even-odd island sliver inside a ring's hole must split independently & get caught!
     nested_sliver = tmp_path / "nested_sliver.svg"
@@ -622,7 +632,7 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     rep_ns = audit_svg(nested_sliver, expected_viewbox="0 0 1000 1000", check_orphans=True)
     assert not rep_ns["ok"] and rep_ns["by_type"].get("orphan_micro_area") == 1
 
-    # 11. Equivalent arc subdivisions (one R=400 semicircle vs two R=400 quarter-arcs) must report 0 overlap!
+    # 11. Equivalent arc subdivisions (R=400, R=1000 in 2048x2048, and scale(1000)) must all report 0 overlap!
     arc_subdiv = tmp_path / "arc_subdiv.svg"
     arc_subdiv.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
@@ -634,7 +644,56 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     rep_asub = audit_svg(arc_subdiv, expected_viewbox="0 0 1024 1024", check_overlaps=True)
     assert rep_asub["ok"] and rep_asub["overlap_pair_count"] == 0, rep_asub["findings"]
 
-    # 12. c5 verifier rejects invisible center jewel (opacity="0" / display="none") and non-<path> frame drawables!
+    arc_r1000 = tmp_path / "arc_r1000.svg"
+    arc_r1000.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2048 2048">'
+        '<path id="ext_semi" fill="#c62d1b" d="M 24 1024 A 1000 1000 0 0 1 2024 1024 L 2040 1024 L 2040 10 L 8 10 L 8 1024 Z"/>'
+        '<path id="int_quarters" fill="#e75c2a" d="M 24 1024 A 1000 1000 0 0 1 1024 24 A 1000 1000 0 0 1 2024 1024 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_r1000 = audit_svg(arc_r1000, expected_viewbox="0 0 2048 2048", check_overlaps=True)
+    assert rep_r1000["ok"] and rep_r1000["overlap_pair_count"] == 0, rep_r1000["findings"]
+
+    arc_scaled = tmp_path / "arc_scaled.svg"
+    arc_scaled.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g transform="scale(1000)">'
+        '<path id="ext_semi" fill="#c62d1b" d="M 0.112 0.512 A 0.4 0.4 0 0 1 0.912 0.512 L 0.96 0.512 L 0.96 0.06 L 0.064 0.06 L 0.064 0.512 Z"/>'
+        '<path id="int_quarters" fill="#e75c2a" d="M 0.112 0.512 A 0.4 0.4 0 0 1 0.512 0.112 A 0.4 0.4 0 0 1 0.912 0.512 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    rep_scaled = audit_svg(arc_scaled, expected_viewbox="0 0 1024 1024", check_overlaps=True)
+    assert rep_scaled["ok"] and rep_scaled["overlap_pair_count"] == 0, rep_scaled["findings"]
+
+    # 12. CSS inline declaration order & !important precedence must resolve fill accurately
+    css_order = tmp_path / "css_order.svg"
+    css_order.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="last_wins" style="fill:none;fill:#c62d1b" d="M 100 100 L 400 100 L 400 400 L 100 400 Z"/>'
+        '<path id="imp_wins" style="fill:#e75c2a !important;fill:none" d="M 300 150 L 600 150 L 600 450 L 300 450 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_css = audit_svg(css_order, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_css["ok"] and rep_css["by_type"].get("overlapping_shapes") == 1
+
+    # 13. Intersecting contours inside one evenodd <path> resolve under the whole path's fill-rule (0 self-overlap,
+    # and a separate <path> placed strictly inside the transparent shared strip also reports 0 overlap!)
+    eo_intersect = tmp_path / "eo_intersect.svg"
+    eo_intersect.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="eo_pair" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 100 100 H 500 V 500 H 100 Z M 300 100 H 700 V 500 H 300 Z"/>'
+        '<path id="in_transparent_strip" fill="#fbf4ea" d="M 330 150 H 470 V 450 H 330 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_eoi = audit_svg(eo_intersect, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert rep_eoi["ok"] and rep_eoi["overlap_pair_count"] == 0, rep_eoi["findings"]
+
+    # 14. c5 verifier rejects invisible center jewel, disconnected fake center ring, and non-<path> frame drawables!
     hidden_jewel = tmp_path / "hidden_jewel.svg"
     hidden_jewel.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
@@ -648,15 +707,11 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
         "</g></svg>",
         encoding="utf-8",
     )
-    try:
+    with pytest.raises(AssertionError, match="annular center ring"):
         c5_mod.validate_clean_mosaic(
             clean=hidden_jewel, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
-        raise AssertionError("Expected invisible center jewel to fail")
-    except AssertionError as exc:
-        assert "annular center ring" in str(exc)
 
-    # Disconnected two-bar center path that leaves (512,512) empty without enclosing it must also fail!
     disconn_center = tmp_path / "disconn_center.svg"
     disconn_center.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
@@ -671,13 +726,10 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
         "</g></svg>",
         encoding="utf-8",
     )
-    try:
+    with pytest.raises(AssertionError, match="annular center ring"):
         c5_mod.validate_clean_mosaic(
             clean=disconn_center, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
-        raise AssertionError("Expected disconnected non-enclosing fake center ring to fail")
-    except AssertionError as exc:
-        assert "annular center ring" in str(exc)
 
     non_path_frame = tmp_path / "non_path_frame.svg"
     non_path_frame.write_text(
@@ -691,13 +743,10 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
         "</svg>",
         encoding="utf-8",
     )
-    try:
+    with pytest.raises(AssertionError, match="non-<path> drawables"):
         c5_mod.validate_clean_mosaic(
             clean=non_path_frame, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
-        raise AssertionError("Expected non-<path> drawable inside frame to fail")
-    except AssertionError as exc:
-        assert "non-<path> drawables" in str(exc)
 
 
 def test_base_and_example_configs_use_valid_v2_schema_and_policies():

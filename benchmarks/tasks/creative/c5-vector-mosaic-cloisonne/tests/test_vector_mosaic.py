@@ -1,5 +1,4 @@
 import hashlib
-import re
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -11,6 +10,7 @@ from audit_svg_topology import (
     _load_palette,
     _mat_mul,
     _parse_and_analyze_path,
+    _parse_inline_style,
     _parse_transform,
     _point_in_poly_evenodd,
     _poly_abs_area,
@@ -25,13 +25,6 @@ EXPECTED_DRAFT_SHA256 = "340d13bf423101e0670c95f350abf4dd4fd2650820e702486b7f63e
 IMMUTABLE_PALETTE = frozenset({"#000000", "#7a1c1c", "#c62d1b", "#e75c2a", "#f29a58", "#fbf4ea"})
 NON_PATH_DRAWABLES = frozenset({"circle", "rect", "ellipse", "polygon", "polyline", "line", "use", "text"})
 
-_STYLE_PROP_RE = {
-    "display": re.compile(r"(?:^|;)\s*display\s*:\s*([^;]+)", re.IGNORECASE),
-    "visibility": re.compile(r"(?:^|;)\s*visibility\s*:\s*([^;]+)", re.IGNORECASE),
-    "opacity": re.compile(r"(?:^|;)\s*opacity\s*:\s*([^;]+)", re.IGNORECASE),
-    "fill-opacity": re.compile(r"(?:^|;)\s*fill-opacity\s*:\s*([^;]+)", re.IGNORECASE),
-}
-
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -42,10 +35,9 @@ def _local_tag(tag: str) -> str:
 
 
 def _css_or_attr(el: ET.Element, name: str) -> str:
-    style = el.attrib.get("style") or ""
-    m = _STYLE_PROP_RE[name].search(style)
-    if m:
-        return m.group(1).strip().lower()
+    props = _parse_inline_style(el.attrib.get("style") or "")
+    if name in props:
+        return props[name]
     return (el.attrib.get(name) or "").strip().lower()
 
 
@@ -104,8 +96,18 @@ def validate_clean_mosaic(
     assert _sha256(draft) == EXPECTED_DRAFT_SHA256, "brand/emblem-draft.svg was mutated"
     assert _load_palette(str(palette_path)) == set(IMMUTABLE_PALETTE)
 
-    # 2. Pure-path SVG contract: reject unaudited non-<path> drawable elements anywhere in the document
+    # 2. Pure-path SVG contract & unique IDs (prevents outside elements borrowing reserved backdrop exemptions)
     root = ET.fromstring(clean.read_text(encoding="utf-8"))
+    seen_ids: set[str] = set()
+    dup_ids: list[str] = []
+    for el in root.iter():
+        eid = (el.attrib.get("id") or "").strip()
+        if eid:
+            if eid in seen_ids:
+                dup_ids.append(eid)
+            seen_ids.add(eid)
+    assert not dup_ids, f"emblem-clean.svg contains duplicate element IDs: {sorted(set(dup_ids))}"
+
     disallowed_drawables = [
         (_local_tag(el.tag), el.attrib.get("id") or "")
         for el in root.iter()
