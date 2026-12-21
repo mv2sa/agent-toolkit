@@ -18,3 +18,14 @@
 - [ ] Pure native OpenCode V2 schema only (no deprecated V1 keys or invalid `policies` actions)
 - [ ] Companion sync checked: changes to `bin/toolkit` CLI JSON output (`model` / `doctor`), `machine.local.jsonc`, or `state.json` have been checked against [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion) (or N/A)
 - [ ] Bounded independent review completed (`@security-reviewer` on trust boundaries / `@reviewer` on multi-file changes)
+
+## Provenance
+
+<!-- Maintainers: record actual development and local internal-review provenance for this HEAD (external contributors: optional).
+     Generate with `bin/toolkit provenance collect --format markdown` (or `--manual-only` / `--missing-telemetry <reason>`).
+     Never include secrets, local paths, session IDs, prompts, or raw transcripts. -->
+
+- **Authorship / telemetry:**
+- **Development:**
+- **Internal review:**
+- **Coarse tokens:**
