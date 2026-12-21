@@ -8,12 +8,11 @@ from audit_svg_topology import (
     audit_svg,
     _extract_filled_regions,
     _extract_presentation,
+    _is_paint_transparent,
     _load_palette,
     _mat_mul,
     _parse_and_analyze_path,
     _parse_transform,
-    _point_in_poly_evenodd,
-    _poly_abs_area,
     _poly_bbox,
     _resolve_render_state,
     _scanline_intervals,
@@ -150,10 +149,10 @@ def validate_clean_mosaic(
         cur_mat = _mat_mul(p_mat, l_mat)
         eid = (el.attrib.get("id") or "").strip()
 
-        if _local_tag(el.tag) == "path" and cur_visible:
+        if _local_tag(el.tag) == "path" and cur_visible and not _is_paint_transparent(eff_fill):
             if eid in {"badge-outer-ring", "badge-disc"}:
                 frame_meta[eid] = (el, eff_fill or "#000000", eff_rule, cur_mat)
-            elif el not in frame_set and eff_fill not in ("none", "#000000"):
+            elif el not in frame_set and eff_fill != "#000000":
                 res = _parse_and_analyze_path(el.attrib.get("d", ""), filled=True, transform=cur_mat)
                 subs = res["subpaths"]
                 if subs:
@@ -166,15 +165,17 @@ def validate_clean_mosaic(
                         w, h = bb[2] - bb[0], bb[3] - bb[1]
                         if abs(cx - 512.0) > 25.0 or abs(cy - 512.0) > 25.0:
                             continue
-                        center_ivs = _scanline_intervals(edges, 512.0, eff_rule)
-                        center_filled = any(lo <= 512.0 <= hi for lo, hi in center_ivs)
-                        if len(subs) >= 2 and len(regions) == 1 and 170.0 <= w <= 290.0 and 170.0 <= h <= 290.0 and not center_filled:
-                            by_area = sorted(subs, key=_poly_abs_area, reverse=True)
-                            outer_enc = _point_in_poly_evenodd((512.0, 512.0), by_area[0], _poly_bbox(by_area[0]))
-                            hole_enc = any(
-                                _point_in_poly_evenodd((512.0, 512.0), sp, _poly_bbox(sp)) for sp in by_area[1:]
-                            )
-                            if outer_enc and hole_enc:
+                        reg_edges = reg["edges"]
+                        ivs_mid = _scanline_intervals(reg_edges, 512.0, "evenodd")
+                        center_filled = any(lo <= 512.0 <= hi for lo, hi in ivs_mid)
+                        if 170.0 <= w <= 290.0 and 170.0 <= h <= 290.0 and not center_filled:
+                            has_left = any(hi < 512.0 for _, hi in ivs_mid)
+                            has_right = any(lo > 512.0 for lo, _ in ivs_mid)
+                            ivs_top = _scanline_intervals(reg_edges, bb[1] + 15.0, "evenodd")
+                            ivs_bot = _scanline_intervals(reg_edges, bb[3] - 15.0, "evenodd")
+                            has_top = any(lo <= 512.0 <= hi for lo, hi in ivs_top)
+                            has_bot = any(lo <= 512.0 <= hi for lo, hi in ivs_bot)
+                            if has_left and has_right and has_top and has_bot:
                                 has_annular_center_ring = True
                         elif 70.0 <= w <= 165.0 and 70.0 <= h <= 165.0 and center_filled:
                             has_center_gem = True
@@ -257,12 +258,16 @@ def validate_clean_mosaic(
         assert ex_iou >= min_iou, (
             f"exports/emblem-{size}.png does not match emblem-clean.svg render (alpha IoU={ex_iou:.3f} < {min_iou})"
         )
-        # Compare premultiplied RGB MAE so opaque background mismatch or unrelated artwork fails cleanly
+        # Compare both premultiplied RGB MAE and raw alpha-channel MAE so semi-transparent black cannot bypass
         sub_pm = arr[:, :, :3].astype(np.float32) * (arr[:, :, 3:4].astype(np.float32) / 255.0)
         ref_pm = ref_arr[:, :, :3].astype(np.float32) * (ref_arr[:, :, 3:4].astype(np.float32) / 255.0)
         mad = float(np.abs(sub_pm - ref_pm).mean())
         assert mad <= max_mad, (
             f"exports/emblem-{size}.png color content diverges from emblem-clean.svg (MAE={mad:.2f} > {max_mad})"
+        )
+        alpha_mad = float(np.abs(arr[:, :, 3].astype(np.float32) - ref_arr[:, :, 3].astype(np.float32)).mean())
+        assert alpha_mad <= max_mad, (
+            f"exports/emblem-{size}.png alpha channel diverges from emblem-clean.svg (alpha MAE={alpha_mad:.2f} > {max_mad})"
         )
 
 

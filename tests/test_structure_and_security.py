@@ -920,6 +920,70 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
             clean=hidden_disc, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
         )
 
+    # 23. Unfilled badge-outer-ring (fill="none") must also fail c5 frame visibility check!
+    unfilled_ring = tmp_path / "unfilled_ring.svg"
+    unfilled_ring.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="none" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="visibly rendered"):
+        c5_mod.validate_clean_mosaic(
+            clean=unfilled_ring, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # 24. Overflow-safe tiny arc radius correction (1e-200) must not produce NaN/inf and must catch y=-20 clip!
+    tiny_rad_arc = tmp_path / "tiny_rad_arc.svg"
+    tiny_rad_arc.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path fill="#c62d1b" d="M 10 20 A 1e-200 1e-200 0 0 1 90 20 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_tra = audit_svg(tiny_rad_arc, expected_viewbox="0 0 100 100")
+    assert not rep_tra["ok"] and "out_of_viewbox" in rep_tra["by_type"]
+
+    # 25. Equivalent quadratic Bezier subdivisions (1 Q vs 2 Qs) must report 0 artificial overlap!
+    quad_subdiv = tmp_path / "quad_subdiv.svg"
+    quad_subdiv.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="q_one" fill="#c62d1b" d="M 100 500 Q 500 100 900 500 V 100 H 100 Z"/>'
+        '<path id="q_two" fill="#e75c2a" d="M 100 500 Q 300 300 500 300 Q 700 300 900 500 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_qs = audit_svg(quad_subdiv, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert rep_qs["ok"] and rep_qs["overlap_pair_count"] == 0, rep_qs["findings"]
+
+    # 26. Transparent / zero-alpha fills excluded from foreground checks, and <style> rejected fail-closed!
+    transp_fill = tmp_path / "transp_fill.svg"
+    transp_fill.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path id="p_tr" fill="transparent" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_rgba0" fill="rgba(198,45,27,0)" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_vis" fill="#c62d1b" d="M 40 40 H 90 V 90 H 40 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_tf = audit_svg(transp_fill, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert rep_tf["ok"] and rep_tf["overlap_pair_count"] == 0 and rep_tf["foreground_tile_count"] == 1
+
+    style_blk = tmp_path / "style_blk.svg"
+    style_blk.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        "<style>.h{display:none}</style>"
+        '<path class="h" fill="#c62d1b" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_sb = audit_svg(style_blk, expected_viewbox="0 0 100 100", check_overlaps=True)
+    assert not rep_sb["ok"] and "unsupported_stylesheet" in rep_sb["by_type"]
+
 
 def test_base_and_example_configs_use_valid_v2_schema_and_policies():
     v1_forbidden_top_keys = {"agent", "snapshot", "autoupdate", "provider", "plugin"}

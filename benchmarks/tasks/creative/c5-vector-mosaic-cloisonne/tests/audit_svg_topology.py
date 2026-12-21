@@ -27,14 +27,35 @@ from pathlib import Path
 from typing import Any
 
 NUM_RE = re.compile(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
-HEX_RE = re.compile(r"#[0-9a-fA-F]{3,6}\b")
+HEX_RE = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+RGBA_ZERO_RE = re.compile(r"^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.eE+-]+)%?\s*\)$", re.IGNORECASE)
 TRANSFORM_FN_RE = re.compile(r"([a-zA-Z]+)\s*\(([^)]*)\)")
 FORBIDDEN_TAGS = {"script", "foreignobject", "image"}
 NON_RENDERED_CONTAINERS = {
     "defs", "clippath", "mask", "symbol", "pattern", "marker", "metadata", "title", "desc",
 }
 MAX_ARC_STEPS = 4096
+MAX_BEZIER_STEPS = 512
 MAX_CROSSING_PAIR_CHECKS = 500_000
+
+
+def _is_paint_transparent(paint: str) -> bool:
+    """Return True if an SVG fill/stroke value paints no visible alpha (none/transparent/zero-alpha)."""
+    p = paint.strip().lower()
+    if p in ("none", "transparent"):
+        return True
+    if p.startswith("#"):
+        if len(p) == 5 and p[4] == "0":
+            return True
+        if len(p) == 9 and p[7:9] == "00":
+            return True
+    m = RGBA_ZERO_RE.match(p)
+    if m:
+        try:
+            return float(m.group(1)) <= 0.0
+        except ValueError:
+            return False
+    return False
 
 # 2D affine matrix (a, b, c, d, e, f): x' = a*x + c*y + e, y' = b*x + d*y + f
 IDENTITY_MATRIX: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -338,18 +359,22 @@ def _sample_arc(
 
     u = x1p / rx
     v = y1p / ry
-    lam = u * u + v * v
-    if lam == 0.0:
+    scale = math.hypot(u, v)
+    if scale == 0.0 or not math.isfinite(scale):
         return [p2], None
-    if lam > 1.0:
-        scale = math.sqrt(lam)
+    if scale > 1.0:
         rx *= scale
         ry *= scale
         u /= scale
         v /= scale
         lam = 1.0
+    else:
+        lam = scale * scale
 
-    # Scale-invariant center factor: sqrt((1 - lam) / lam) (exact algebraic identity, zero 4th-power underflow!)
+    if not (math.isfinite(rx) and math.isfinite(ry)) or rx == 0.0 or ry == 0.0:
+        return [p2], "non-finite arc radius after SVG radius correction"
+
+    # Scale-invariant center factor: sqrt((1 - lam) / lam) (overflow-safe via math.hypot!)
     coef = math.sqrt(max(0.0, (1.0 - lam) / lam))
     if bool(large_arc) == bool(sweep):
         coef = -coef
@@ -358,6 +383,8 @@ def _sample_arc(
     cyp = coef * (-ry * u)
     cx = cp * cxp - sp * cyp + (p1[0] + p2[0]) * 0.5
     cy = sp * cxp + cp * cyp + (p1[1] + p2[1]) * 0.5
+    if not (math.isfinite(cx) and math.isfinite(cy)):
+        return [p2], "non-finite arc center after SVG parameterization"
 
     def _vec_angle(ux: float, uy: float, vx: float, vy: float) -> float:
         dot = ux * vx + uy * vy
@@ -1039,6 +1066,37 @@ def _min_boundary_dist(
     return best
 
 
+def _cubic_steps(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    mat_scale: float,
+    max_err: float = 0.005,
+) -> int:
+    """Flatness-bounded uniform subdivision count for a cubic Bézier (Wang's theorem)."""
+    d1 = math.hypot(p0[0] - 2.0 * p1[0] + p2[0], p0[1] - 2.0 * p1[1] + p2[1])
+    d2 = math.hypot(p1[0] - 2.0 * p2[0] + p3[0], p1[1] - 2.0 * p2[1] + p3[1])
+    m_c = max(d1, d2) * max(mat_scale, 1e-9)
+    if m_c <= max_err:
+        return 16
+    return max(16, min(MAX_BEZIER_STEPS, int(math.ceil(math.sqrt(0.75 * m_c / max_err)))))
+
+
+def _quad_steps(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    mat_scale: float,
+    max_err: float = 0.005,
+) -> int:
+    """Flatness-bounded uniform subdivision count for a quadratic Bézier (Taylor remainder)."""
+    m_q = math.hypot(p0[0] - 2.0 * p1[0] + p2[0], p0[1] - 2.0 * p1[1] + p2[1]) * max(mat_scale, 1e-9)
+    if m_q <= max_err:
+        return 12
+    return max(12, min(MAX_BEZIER_STEPS, int(math.ceil(math.sqrt(m_q / (8.0 * max_err))))))
+
+
 def _parse_and_analyze_path(
     d: str,
     filled: bool,
@@ -1189,8 +1247,9 @@ def _parse_and_analyze_path(
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
                 elif chord < local_zero_tol:
                     findings.append({"type": "duplicate_anchor", "at": [round(end[0], 2), round(end[1], 2)]})
-                for s in range(1, 17):
-                    cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / 16.0))
+                n_steps = _cubic_steps(cur, p1, p2, end, mat_scale)
+                for s in range(1, n_steps + 1):
+                    cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / float(n_steps)))
                 cur_sp["anchors"].append(end)
                 cur = end
                 last_ctrl = p2
@@ -1214,8 +1273,9 @@ def _parse_and_analyze_path(
                     end = (cur[0] + vals[2], cur[1] + vals[3])
                 if _dist(cur, end) < local_zero_tol and _dist(cur, p1) < local_zero_tol and _dist(end, p2) < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
-                for s in range(1, 17):
-                    cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / 16.0))
+                n_steps = _cubic_steps(cur, p1, p2, end, mat_scale)
+                for s in range(1, n_steps + 1):
+                    cur_sp["poly"].append(_cubic_pt(cur, p1, p2, end, s / float(n_steps)))
                 cur_sp["anchors"].append(end)
                 cur = end
                 last_ctrl = p2
@@ -1242,8 +1302,9 @@ def _parse_and_analyze_path(
                     end = (vals[0], vals[1]) if cmd == "T" else (cur[0] + vals[0], cur[1] + vals[1])
                 if _dist(cur, end) < local_zero_tol and _dist(cur, p1) < local_zero_tol:
                     findings.append({"type": "zero_length_segment", "cmd": cmd, "at": [round(end[0], 2), round(end[1], 2)]})
-                for s in range(1, 13):
-                    cur_sp["poly"].append(_quad_pt(cur, p1, end, s / 12.0))
+                n_steps = _quad_steps(cur, p1, end, mat_scale)
+                for s in range(1, n_steps + 1):
+                    cur_sp["poly"].append(_quad_pt(cur, p1, end, s / float(n_steps)))
                 cur_sp["anchors"].append(end)
                 cur = end
                 last_ctrl = p1
@@ -1402,6 +1463,14 @@ def audit_svg(
             findings.append({"type": "forbidden_element", "detail": f"<{tag}> is forbidden"})
             continue
 
+        if tag == "style" and (check_overlaps or check_orphans):
+            findings.append({
+                "type": "unsupported_stylesheet",
+                "detail": "<style> blocks cannot be resolved statically for overlap/orphan checks; use presentation attributes or inline style",
+                "element_index": idx_el,
+            })
+            continue
+
         cur_suppressed, cur_opacity, cur_visibility, cur_fill_opacity = _resolve_render_state(
             el, parent_suppressed, parent_opacity, parent_visibility, parent_fill_opacity
         )
@@ -1454,7 +1523,7 @@ def audit_svg(
                 if min_x < vx - tol or min_y < vy - tol or max_x > vx + vw + tol or max_y > vy + vh + tol:
                     findings.append({"type": "out_of_viewbox", "path_index": p_idx, "bounds": [round(min_x, 2), round(min_y, 2), round(max_x, 2), round(max_y, 2)]})
 
-                if (check_overlaps or check_orphans) and filled and cur_rendered and res["subpaths"]:
+                if (check_overlaps or check_orphans) and filled and not _is_paint_transparent(eff_fill) and cur_rendered and res["subpaths"]:
                     resolved_color = eff_fill or "#000000"
                     ignored = bool(next_anc & norm_ignore_ids) or (resolved_color in norm_ignore_colors)
                     if not ignored:
