@@ -704,7 +704,6 @@ def test_pass2_edge_cases_unterminated_escaped_privacy_aba_order_and_pass_overfl
     bad_ts["current"]["recorded_at"] = "2026-02-30T00:00:00Z"
     assert not validate_pr_provenance_body(render_pr_provenance_markdown(bad_ts))["ok"]
     sec = int(time.time()) - 10
-    same_sec_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sec))
     db_path = tmp_path / "edge.db"
     conn = sqlite3.connect(str(db_path))
     conn.executescript(
@@ -725,10 +724,42 @@ def test_pass2_edge_cases_unterminated_escaped_privacy_aba_order_and_pass_overfl
                     "model": {"providerID": "azure", "id": "old-model", "variant": "low"},
                     "finish": "stop",
                     "tokens": {"input": 9000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
-                    "time": {"created": sec * 1000 + 450, "completed": sec * 1000 + 500},
+                    "time": {"created": sec * 1000 + 100, "completed": sec * 1000 + 450},
                 }
             ),
-            sec * 1000 + 450,
+            sec * 1000 + 100,
+        ),
+    )
+    conn.commit()
+
+    # Collect Rev 1 and save its private local ledger watermark (exact ms = sec*1000 + 450).
+    edge_paths = ToolkitPaths.from_env(tmp_path / "edge-home")
+    rev1_edge = collect_pr_provenance(
+        repo=repo, base_ref="main", session_ids=["ses_EDGE00000001"], db_path=db_path, paths=edge_paths
+    )
+    rev1_edge["payload"]["current"]["head_sha"] = "f" * 40
+    append_local_provenance_ledger(
+        edge_paths,
+        payload=rev1_edge["payload"],
+        pr_ref="example/repo#1",
+        scope="owned",
+        local_metrics=rev1_edge["local_metrics"],
+    )
+
+    # Add: (a) turn created BEFORE Rev 1 that completed AFTER Rev 1, and (b) same-second turn at T.800!
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_inflight_done', 'ses_EDGE00000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "inflight-model", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 2000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": (sec - 2) * 1000, "completed": (sec + 1) * 1000 + 200},
+                }
+            ),
+            (sec - 2) * 1000,
         ),
     )
     conn.execute(
@@ -740,10 +771,10 @@ def test_pass2_edge_cases_unterminated_escaped_privacy_aba_order_and_pass_overfl
                     "model": {"providerID": "openai", "id": "new-model", "variant": "high"},
                     "finish": "stop",
                     "tokens": {"input": 3000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
-                    "time": {"created": (sec + 1) * 1000 + 100, "completed": (sec + 1) * 1000 + 200},
+                    "time": {"created": sec * 1000 + 700, "completed": sec * 1000 + 800},
                 }
             ),
-            (sec + 1) * 1000 + 100,
+            sec * 1000 + 700,
         ),
     )
     # 4. A -> B -> A chronological reviewer attempts + >20 attempt overflow must preserve final A as succeeded!
@@ -788,21 +819,19 @@ def test_pass2_edge_cases_unterminated_escaped_privacy_aba_order_and_pass_overfl
     conn.commit()
     conn.close()
 
-    prior_other = copy.deepcopy(base_manual)
-    prior_other["current"]["head_sha"] = "f" * 40
-    prior_other["current"]["recorded_at"] = same_sec_iso
-    prior_other_md = render_pr_provenance_markdown(prior_other)
+    prior_other_md = render_pr_provenance_markdown(rev1_edge["payload"])
 
     res = collect_pr_provenance(
         repo=repo,
         base_ref="main",
         session_ids=["ses_EDGE00000001"],
         db_path=db_path,
+        paths=edge_paths,
         prior_body=prior_other_md,
         self_reviewed=True,
     )
     dev_models = [s["model"] for d in res["payload"]["current"]["development"] for s in d["succeeded"]]
-    assert dev_models == ["new-model"]
+    assert dev_models == ["inflight-model", "new-model"]
     assert res["payload"]["telemetry_status"] == "partial"
     passes = res["payload"]["current"]["internal_review"]["passes"]
     assert len(passes) == 12
@@ -821,6 +850,176 @@ def test_pass2_edge_cases_unterminated_escaped_privacy_aba_order_and_pass_overfl
     assert len(aba_pass["attempts"]) == 20
     assert res_aba["payload"]["telemetry_status"] == "partial"
     assert validate_pr_provenance_body(render_pr_provenance_markdown(res_aba["payload"]), expected_head_sha=head)["ok"]
+
+
+def test_copilot_round1_fixes_float_schema_remote_base_agent_switch_and_straddling_pass(tmp_path: Path):
+    repo = tmp_path / "repo"
+    base_tip, merge_base, head1 = _init_git_repo(repo)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    # 1. Float schema_version (1.0) MUST be rejected so canonical digest never diverges from JS JSON.stringify!
+    manual = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)["payload"]
+    float_raw = render_pr_provenance_markdown(manual).replace('"schema_version": 1', '"schema_version": 1.0', 1)
+    assert not validate_pr_provenance_body(float_raw)["ok"]
+
+    # 2. Remote-qualified --base upstream/main resolves commit from upstream remote while serializing base_ref="main"!
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "upstream", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/upstream/main", base_tip], check=True)
+    rem = collect_pr_provenance(repo=repo, base_ref="upstream/main", manual_only=True)
+    assert rem["payload"]["current"]["base_ref"] == "main"
+    assert rem["payload"]["current"]["merge_base_sha"] == merge_base
+    assert rem["payload"]["current"]["observed_base_sha"] == base_tip
+
+    # 3. Root session that performed dev and then switched agent to 'reviewer' MUST be self_same_session!
+    head1_ts = int(
+        subprocess.run(["git", "-C", str(repo), "show", "-s", "--format=%ct", head1], capture_output=True, text=True, check=True).stdout.strip()
+    )
+    env2 = {**env, "GIT_AUTHOR_DATE": f"{head1_ts + 20} +0000", "GIT_COMMITTER_DATE": f"{head1_ts + 20} +0000"}
+    (repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=env2)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "commit 2"], check=True, env=env2)
+    head2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    head2_ms = (head1_ts + 20) * 1000
+
+    db_path = tmp_path / "switch.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_SWITCH000001', NULL, 'build', '{}', ?)", (head2_ms,))
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_STRADDLE0002', NULL, 'reviewer', '{}', ?)", (head2_ms - 5000,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_sw1', 'ses_SWITCH000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 100, "completed": head2_ms + 200},
+                }
+            ),
+            head2_ms + 100,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_sw2', 'ses_SWITCH000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 300, "completed": head2_ms + 400},
+                }
+            ),
+            head2_ms + 300,
+        ),
+    )
+    # 4. Straddling review pass: starts BEFORE head2_ms, emits final step AFTER head2_ms -> MUST require --review-head!
+    conn.execute("INSERT INTO session_message VALUES ('u_str', 'ses_STRADDLE0002', 'user', '{}', ?)", (head2_ms - 5000,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_str1', 'ses_STRADDLE0002', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-sonnet-5.5", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 500, "completed": head2_ms + 600},
+                }
+            ),
+            head2_ms + 500,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    sw = collect_pr_provenance(repo=repo, base_ref="main", head_rev=head2, session_ids=["ses_SWITCH000001"], db_path=db_path)
+    assert sw["payload"]["current"]["internal_review"]["mode"] == "self_review"
+    assert sw["payload"]["current"]["internal_review"]["passes"][0]["independence"] == "self_same_session"
+
+    with pytest.raises(ValueError, match="Ambiguous review pass SHA"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            head_rev=head2,
+            session_ids=["ses_SWITCH000001", "ses_STRADDLE0002"],
+            db_path=db_path,
+        )
+
+    # 5. SQLite DB path containing '?' or '#' must be URI-encoded so '?mode=ro' is preserved (never creates 'with').
+    q_db = tmp_path / "with?mark#1.db"
+    q_db.write_bytes(db_path.read_bytes())
+    os.chmod(q_db, 0o444)
+    try:
+        q_res = collect_pr_provenance(
+            repo=repo, base_ref="main", head_rev=head2, session_ids=["ses_SWITCH000001"], db_path=q_db
+        )
+        assert q_res["payload"]["telemetry_status"] == "auto_collected"
+        assert not (tmp_path / "with").exists()
+    finally:
+        os.chmod(q_db, 0o644)
+
+    # 6. UTF-16 code-unit length parity for base_ref (30 emoji = 60 UTF-16 units + 70 ASCII = 130 > 128).
+    utf16_long = ("\U0001f680" * 30) + ("a" * 70)
+    assert len(utf16_long) == 100 and (len(utf16_long.encode("utf-16-le")) // 2) == 130
+    bad_ref_payload = copy.deepcopy(manual)
+    bad_ref_payload["current"]["base_ref"] = utf16_long
+    assert not validate_pr_provenance_body(render_pr_provenance_markdown(bad_ref_payload))["ok"]
+
+    # 7. Plain disclosure for manual_only following prior AI revisions must NOT claim "no AI models used".
+    mixed_hist = copy.deepcopy(manual)
+    mixed_hist["revisions"] = [
+        {
+            "head_sha": "1" * 40,
+            "merge_base_sha": merge_base,
+            "change_kind": "initial",
+            "recorded_at": "2026-12-21T19:00:00Z",
+            "dev_succeeded": [{"role": "primary_author", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high"}],
+            "internal_review_mode": "none",
+            "internal_review_succeeded": [],
+            "coarse_tokens": None,
+        }
+    ]
+    plain_mixed = render_plain_disclosure(mixed_hist)
+    assert "no ai models used" not in plain_mixed.lower()
+    assert "earlier revisions used ai" in plain_mixed.lower()
+
+    # 8. Short os.write failure during ledger append rolls back to original file length (zero partial JSON line).
+    rb_paths = ToolkitPaths.from_env(tmp_path / "rb-home")
+    append_local_provenance_ledger(rb_paths, payload=manual, pr_ref="example/repo#1", scope="owned")
+    ledger_file = default_local_ledger_path(rb_paths)
+    orig_content = ledger_file.read_bytes()
+    orig_write = os.write
+    calls = {"n": 0}
+
+    def failing_short_write(fd: int, data: bytes) -> int:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return orig_write(fd, data[:10])
+        raise OSError("disk full")
+
+    monkeypatch_orig = os.write
+    os.write = failing_short_write  # type: ignore[assignment]
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            append_local_provenance_ledger(rb_paths, payload=manual, pr_ref="example/repo#2", scope="owned")
+    finally:
+        os.write = monkeypatch_orig  # type: ignore[assignment]
+    assert ledger_file.read_bytes() == orig_content
 
 
 def test_partial_roots_streaming_inflight_and_standalone_or_continued_reviews(tmp_path: Path):

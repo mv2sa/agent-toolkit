@@ -96,7 +96,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def _add_collect_args(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--repo", type=Path, default=Path("."))
-        sp.add_argument("--base", default=None, help="Target base branch ref (defaults to origin/HEAD or main/master)")
+        sp.add_argument("--base", default=None, help="Git base ref/remote-branch to resolve merge-base (e.g. main or upstream/main)")
+        sp.add_argument("--base-ref", default=None, help="Override PR target branch name serialized into current.base_ref")
         sp.add_argument("--head", default="HEAD", help="Git commit revision to bind (default: HEAD)")
         sp.add_argument(
             "--session",
@@ -219,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
                 collected = collect_pr_provenance(
                     repo=args.repo,
                     base_ref=args.base,
+                    base_branch_name=args.base_ref,
                     head_rev=args.head,
                     session_ids=args.session,
                     db_path=args.db,

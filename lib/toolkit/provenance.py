@@ -547,7 +547,7 @@ def validate_pr_provenance_body(
     ):
         return {"ok": False, "present": True, "errors": errors, "digest": None, "payload": None}
 
-    if payload["schema_version"] != PROVENANCE_SCHEMA_VERSION or isinstance(payload["schema_version"], bool):
+    if not _is_int(payload["schema_version"]) or payload["schema_version"] != PROVENANCE_SCHEMA_VERSION:
         errors.append("schema_version must be 1")
     if payload["trust"] != "author_claimed":
         errors.append('trust must be "author_claimed"')
@@ -581,7 +581,7 @@ def validate_pr_provenance_body(
     ):
         if not isinstance(cur["head_sha"], str) or not SHA_RE.fullmatch(cur["head_sha"]):
             errors.append("current.head_sha must be a 40-char lowercase hex SHA")
-        if not isinstance(cur["base_ref"], str) or not (1 <= len(cur["base_ref"]) <= 128):
+        if not isinstance(cur["base_ref"], str) or not (1 <= (len(cur["base_ref"].encode("utf-16-le")) // 2) <= 128):
             errors.append("current.base_ref invalid")
         if not isinstance(cur["merge_base_sha"], str) or not SHA_RE.fullmatch(cur["merge_base_sha"]):
             errors.append("current.merge_base_sha must be a 40-char lowercase hex SHA")
@@ -874,43 +874,80 @@ def _git_output(repo: Path, args: list[str]) -> str | None:
     return out or None
 
 
-def resolve_git_shas(repo: Path, *, base_ref: str | None = None, head_rev: str = "HEAD") -> dict[str, str | None]:
+def _git_remotes(repo: Path) -> set[str]:
+    raw = _git_output(repo, ["remote"])
+    return {line.strip() for line in (raw or "").splitlines() if line.strip()}
+
+
+def resolve_git_shas(
+    repo: Path,
+    *,
+    base_ref: str | None = None,
+    base_branch_name: str | None = None,
+    head_rev: str = "HEAD",
+) -> dict[str, str | None]:
     repo = repo.resolve()
     head_sha = _git_output(repo, ["rev-parse", f"{head_rev}^{{commit}}"])
     if not head_sha or not SHA_RE.fullmatch(head_sha):
         raise ValueError(f"Unable to resolve git commit SHA for {head_rev!r} in {repo}")
 
-    resolved_base_ref = base_ref
-    if not resolved_base_ref:
+    remotes = _git_remotes(repo)
+    resolved_base_input = base_ref
+    if not resolved_base_input:
         sym = _git_output(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         if sym and sym.startswith("origin/"):
-            resolved_base_ref = sym[len("origin/") :]
+            resolved_base_input = sym[len("origin/") :]
         else:
             for candidate in ("main", "master"):
                 if _git_output(repo, ["rev-parse", "--verify", f"refs/heads/{candidate}"]) or _git_output(
                     repo, ["rev-parse", "--verify", f"refs/remotes/origin/{candidate}"]
                 ):
-                    resolved_base_ref = candidate
+                    resolved_base_input = candidate
                     break
-    if not resolved_base_ref:
+    if not resolved_base_input:
         raise ValueError("Unable to infer base branch; pass --base <ref> explicitly")
 
+    # Separate the git revision used for commit resolution from the PR target branch name serialized
+    # into current.base_ref (e.g. --base upstream/main resolves refs/remotes/upstream/main -> base_ref "main").
+    lookup_candidates: list[str] = []
+    serialized_base_ref = base_branch_name
+    if resolved_base_input.startswith("refs/remotes/"):
+        rest = resolved_base_input[len("refs/remotes/") :]
+        lookup_candidates.append(resolved_base_input)
+        if not serialized_base_ref:
+            serialized_base_ref = rest.split("/", 1)[1] if "/" in rest else rest
+    elif resolved_base_input.startswith("refs/heads/"):
+        lookup_candidates.append(resolved_base_input)
+        if not serialized_base_ref:
+            serialized_base_ref = resolved_base_input[len("refs/heads/") :]
+    elif "/" in resolved_base_input and resolved_base_input.split("/", 1)[0] in remotes:
+        remote_name, branch_part = resolved_base_input.split("/", 1)
+        lookup_candidates.extend([f"refs/remotes/{remote_name}/{branch_part}", resolved_base_input])
+        if not serialized_base_ref:
+            serialized_base_ref = branch_part
+    else:
+        lookup_candidates.extend(
+            [f"refs/remotes/origin/{resolved_base_input}", f"refs/heads/{resolved_base_input}", resolved_base_input]
+        )
+        if not serialized_base_ref:
+            serialized_base_ref = resolved_base_input
+
     base_tip: str | None = None
-    for ref_cand in (f"refs/remotes/origin/{resolved_base_ref}", f"refs/heads/{resolved_base_ref}", resolved_base_ref):
+    for ref_cand in lookup_candidates:
         sha = _git_output(repo, ["rev-parse", f"{ref_cand}^{{commit}}"])
         if sha and SHA_RE.fullmatch(sha):
             base_tip = sha
             break
     if not base_tip:
-        raise ValueError(f"Unable to resolve base commit for {resolved_base_ref!r}")
+        raise ValueError(f"Unable to resolve base commit for {resolved_base_input!r}")
 
     merge_base = _git_output(repo, ["merge-base", base_tip, head_sha])
     if not merge_base or not SHA_RE.fullmatch(merge_base):
-        raise ValueError(f"Unable to resolve merge-base between {resolved_base_ref!r} and {head_rev!r}")
+        raise ValueError(f"Unable to resolve merge-base between {resolved_base_input!r} and {head_rev!r}")
 
     return {
         "head_sha": head_sha,
-        "base_ref": resolved_base_ref,
+        "base_ref": serialized_base_ref,
         "merge_base_sha": merge_base,
         "observed_base_sha": base_tip,
     }
@@ -929,6 +966,39 @@ def _resolve_pr_commits(repo: Path, merge_base_sha: str, head_sha: str) -> list[
     return commits
 
 
+def _hash_msg_id(msg_id: str) -> str:
+    return hashlib.sha256(msg_id.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> tuple[int | None, set[str]]:
+    """Read exact millisecond completion watermark & hashed message IDs from private 0600 ledger if present."""
+    if paths is None or not head_sha:
+        return None, set()
+    ledger = default_local_ledger_path(paths)
+    if not ledger.is_file() or ledger.is_symlink():
+        return None, set()
+    watermark_ms: int | None = None
+    seen_hashes: set[str] = set()
+    try:
+        for line in ledger.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            prov = row.get("provenance") if isinstance(row, dict) else None
+            cur = prov.get("current") if isinstance(prov, dict) else None
+            lm = row.get("local_metrics") if isinstance(row, dict) else None
+            if isinstance(cur, dict) and cur.get("head_sha") == head_sha and isinstance(lm, dict):
+                wm = lm.get("watermark_done_ms")
+                if _is_int(wm):
+                    watermark_ms = wm
+                hashes = lm.get("included_msg_hashes")
+                if isinstance(hashes, list):
+                    seen_hashes.update(h for h in hashes if isinstance(h, str))
+    except Exception:
+        return None, set()
+    return watermark_ms, seen_hashes
+
+
 def _collect_sessions_readonly(
     db_path: Path,
     root_session_ids: list[str],
@@ -941,7 +1011,7 @@ def _collect_sessions_readonly(
 
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only = ON")
         all_rows = [
@@ -982,9 +1052,16 @@ def _collect_sessions_readonly(
 
         placeholders = ",".join("?" for _ in selected_ids)
         params: list[Any] = list(selected_ids)
+        # Filter by completion timestamp (falling back to creation time) so turns that were in flight
+        # during an earlier collection and completed afterward are captured exactly once.
         since_clause = ""
         if since_ms is not None:
-            since_clause = " AND time_created > ?"
+            since_clause = (
+                " AND COALESCE("
+                "CASE WHEN json_type(data, '$.time.completed') IN ('integer','real') "
+                "THEN CAST(json_extract(data, '$.time.completed') AS INTEGER) ELSE NULL END, "
+                "time_created) > ?"
+            )
             params.append(since_ms)
 
         # Project strictly scalar/structural fields in SQL; NEVER retrieve prompts, assistant content, or raw error text.
@@ -1022,6 +1099,23 @@ def _collect_sessions_readonly(
         """
         rows = [dict(r) for r in conn.execute(msg_query, params).fetchall()]
 
+        # Identify every selected session that EVER participated in development (across its full history)
+        # so switching a dev session's agent to reviewer is classified as self_same_session, never fresh!
+        dev_hist_query = f"""
+            SELECT DISTINCT session_id, COALESCE(json_extract(data, '$.agent'), json_extract(data, '$.agentID')) AS agent
+            FROM session_message
+            WHERE type = 'assistant'
+              AND session_id IN ({placeholders})
+              AND json_valid(data)
+              AND json_type(data) = 'object'
+        """
+        dev_sessions: set[str] = set()
+        for drow in conn.execute(dev_hist_query, selected_ids).fetchall():
+            dsid = drow["session_id"]
+            dagent = str(drow["agent"] or (by_id.get(dsid) or {}).get("agent") or "unknown").strip() or "unknown"
+            if dagent not in _REVIEW_AGENT_TO_ROLE:
+                dev_sessions.add(dsid)
+
         # Read strictly timestamps/IDs of user-turn boundaries (NEVER `data`) to segment continued review passes.
         user_turns_query = f"""
             SELECT session_id, time_created, id
@@ -1039,6 +1133,7 @@ def _collect_sessions_readonly(
             "root_ids": present_roots,
             "missing_roots": missing_roots,
             "root_of": root_of,
+            "dev_sessions": dev_sessions,
             "sessions": {sid: by_id[sid] for sid in selected_ids},
             "messages": rows,
             "user_turns_by_session": dict(user_turns_by_session),
@@ -1149,6 +1244,7 @@ def _infer_pass_head_sha(
     *,
     explicit_review_head: str | None,
     head_sha: str,
+    pass_start_ms: int,
     pass_end_ms: int,
     pr_commits: list[tuple[str, int]],
 ) -> str:
@@ -1158,7 +1254,7 @@ def _infer_pass_head_sha(
     if len(pr_commits) <= 1:
         return head_sha
     head_commit_ms = pr_commits[-1][1]
-    if pass_end_ms >= head_commit_ms:
+    if pass_start_ms >= head_commit_ms and pass_end_ms >= head_commit_ms:
         return head_sha
     raise ValueError(
         "Ambiguous review pass SHA across multiple commits in this PR window; "
@@ -1239,6 +1335,7 @@ def collect_pr_provenance(
     *,
     repo: Path = Path("."),
     base_ref: str | None = None,
+    base_branch_name: str | None = None,
     head_rev: str = "HEAD",
     session_ids: list[str] | None = None,
     db_path: Path | None = None,
@@ -1257,8 +1354,10 @@ def collect_pr_provenance(
     review_head_rev: str | None = None,
 ) -> dict[str, Any]:
     """Collect a validated pr-provenance:v1 record plus private local-only metrics."""
-    shas = resolve_git_shas(repo, base_ref=base_ref, head_rev=head_rev)
-    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    shas = resolve_git_shas(repo, base_ref=base_ref, base_branch_name=base_branch_name, head_rev=head_rev)
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_ms = int(now_dt.timestamp() * 1000)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     prior_payload = _load_validated_prior_payload(prior_body)
     revisions = _archive_prior_revision(prior_payload, shas["head_sha"])
@@ -1277,18 +1376,26 @@ def collect_pr_provenance(
             raise ValueError(f"Unable to resolve --review-head commit SHA for {review_head_rev!r}")
         explicit_review_head = rsha
 
-    # Bound current-revision telemetry strictly after --since or the previous revision's recorded_at
-    # (preserving the prior revision boundary on same-HEAD refreshes and adding +999ms so whole-second
-    # recorded_at timestamps never double-count millisecond rows from the recording second).
+    # Bound current-revision telemetry by completion timestamp:
+    # 1. Explicit --since wins.
+    # 2. Otherwise use exact private local-ledger millisecond watermark & hashed message IDs for the
+    #    previous revision when present (captures same-second & previously in-flight turns exactly once).
+    # 3. Otherwise fall back to the previous revision's whole-second recorded_at (which is ceil-rounded
+    #    above prior included completion times, so exact `> since_ms` avoids dropping later same-second turns).
     since_ms: int | None = None
+    excluded_msg_hashes: set[str] = set()
     if since_iso is not None:
         since_ms = _parse_iso_utc_ms(since_iso)
     elif prior_payload is not None:
         prior_cur = prior_payload["current"]
-        if prior_cur["head_sha"] != shas["head_sha"]:
-            since_ms = _parse_iso_utc_ms(prior_cur["recorded_at"]) + 999
-        elif revisions:
-            since_ms = _parse_iso_utc_ms(revisions[-1]["recorded_at"]) + 999
+        boundary_rev = prior_cur if prior_cur["head_sha"] != shas["head_sha"] else (revisions[-1] if revisions else None)
+        if boundary_rev is not None:
+            wm_ms, wm_hashes = _load_local_watermark(paths, boundary_rev.get("head_sha"))
+            if wm_ms is not None:
+                since_ms = wm_ms
+                excluded_msg_hashes = wm_hashes
+            else:
+                since_ms = _parse_iso_utc_ms(boundary_rev["recorded_at"])
 
     exact_tokens: dict[str, int] = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
     exact_cost_usd: float = 0.0
@@ -1440,6 +1547,7 @@ def collect_pr_provenance(
 
     default_cfg_model, agent_cfg_models = _load_configured_models(paths)
     sessions_map: dict[str, dict[str, Any]] = collected["sessions"]
+    dev_sessions: set[str] = collected.get("dev_sessions") or set()
     root_of: dict[str, str] = collected["root_of"]
     present_roots: list[str] = collected["root_ids"]
     missing_roots: list[str] = collected.get("missing_roots") or []
@@ -1454,8 +1562,13 @@ def collect_pr_provenance(
     review_bucket_order: list[tuple[str, int]] = []
     roots_with_terminal_rows: set[str] = set()
     terminal_row_count = 0
+    max_included_done_ms = 0
+    included_msg_hashes: list[str] = []
 
     for row in collected["messages"]:
+        msg_hash = _hash_msg_id(str(row["id"] or ""))
+        if msg_hash in excluded_msg_hashes:
+            continue
         err_type = row["error_type"]
         err_status = row["error_status"]
         finish = row["finish"]
@@ -1473,6 +1586,12 @@ def collect_pr_provenance(
             continue
 
         terminal_row_count += 1
+        included_msg_hashes.append(msg_hash)
+        tc_val = row["time_completed"]
+        done_ms = int(tc_val) if isinstance(tc_val, (int, float)) and not isinstance(tc_val, bool) else int(row["time_created"] or 0)
+        if done_ms > max_included_done_ms:
+            max_included_done_ms = done_ms
+
         sid = row["session_id"]
         if sid in root_of:
             roots_with_terminal_rows.add(root_of[sid])
@@ -1507,32 +1626,43 @@ def collect_pr_provenance(
         msg_time_ms = int(row["time_created"] or 0)
 
         if agent in _REVIEW_AGENT_TO_ROLE:
-            # Determine independence strictly from session lineage: child of a selected session => subagent;
-            # explicitly supplied standalone root session => fresh session.
+            # A session that ever participated in development shares development context -> self_same_session!
+            # Only separate sessions qualify as independent_subagent (child) or independent_fresh_session (standalone).
             parent_sid = sess.get("parent_id")
-            independence = (
-                "independent_subagent"
-                if (parent_sid and parent_sid in sessions_map)
-                else "independent_fresh_session"
-            )
+            if sid in dev_sessions:
+                independence = "self_same_session"
+                rev_role = "self_review"
+            elif parent_sid and parent_sid in sessions_map:
+                independence = "independent_subagent"
+                rev_role = _REVIEW_AGENT_TO_ROLE[agent]
+            else:
+                independence = "independent_fresh_session"
+                rev_role = _REVIEW_AGENT_TO_ROLE[agent]
+
             turns = user_turns_by_session.get(sid) or []
             seg_idx = 0
+            seg_user_ms: int | None = None
             for t_ms, _ in turns:
                 if t_ms <= msg_time_ms:
                     seg_idx += 1
+                    seg_user_ms = t_ms
+            pass_start_candidate = min(seg_user_ms, msg_time_ms) if seg_user_ms is not None else msg_time_ms
             bkey = (sid, seg_idx)
             if bkey not in review_pass_buckets:
                 review_pass_buckets[bkey] = {
                     "agent": agent,
-                    "role": _REVIEW_AGENT_TO_ROLE[agent],
+                    "role": rev_role,
                     "independence": independence,
                     "attempts": [],
-                    "last_ms": msg_time_ms,
+                    "first_ms": pass_start_candidate,
+                    "last_ms": max(msg_time_ms, done_ms),
                 }
                 review_bucket_order.append(bkey)
             review_pass_buckets[bkey]["attempts"].append(attempt_obj)
-            if msg_time_ms > review_pass_buckets[bkey]["last_ms"]:
-                review_pass_buckets[bkey]["last_ms"] = msg_time_ms
+            if pass_start_candidate < review_pass_buckets[bkey]["first_ms"]:
+                review_pass_buckets[bkey]["first_ms"] = pass_start_candidate
+            if max(msg_time_ms, done_ms) > review_pass_buckets[bkey]["last_ms"]:
+                review_pass_buckets[bkey]["last_ms"] = max(msg_time_ms, done_ms)
         else:
             dev_message_times_ms.append(msg_time_ms)
             role = _AGENT_TO_DEV_ROLE.get(agent, "primary_author" if sid in root_ids_set else "other")
@@ -1621,6 +1751,7 @@ def collect_pr_provenance(
         pass_head_sha = _infer_pass_head_sha(
             explicit_review_head=explicit_review_head,
             head_sha=shas["head_sha"],
+            pass_start_ms=rs["first_ms"],
             pass_end_ms=rs["last_ms"],
             pr_commits=pr_commits,
         )
@@ -1661,6 +1792,11 @@ def collect_pr_provenance(
     telemetry_status = "partial" if is_partial else "auto_collected"
     missing_reason = "telemetry_unavailable" if is_partial else None
 
+    # Ceil-round recorded_at above max included completion time so exact `> since_ms` boundaries
+    # never double-count turns included in this revision without dropping later same-second turns.
+    recorded_sec = max(now_ms // 1000, (max_included_done_ms + 999) // 1000)
+    recorded_at_iso = datetime.datetime.fromtimestamp(recorded_sec, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
     payload = {
         "schema_version": PROVENANCE_SCHEMA_VERSION,
         "trust": "author_claimed",
@@ -1673,7 +1809,7 @@ def collect_pr_provenance(
             "merge_base_sha": shas["merge_base_sha"],
             "observed_base_sha": shas["observed_base_sha"],
             "change_kind": resolved_change_kind,
-            "recorded_at": now_iso,
+            "recorded_at": recorded_at_iso,
             "development": development_entries[:20],
             "internal_review": {
                 "mode": final_mode,
@@ -1691,6 +1827,8 @@ def collect_pr_provenance(
         "local_metrics": {
             "exact_tokens": exact_tokens,
             "exact_cost_usd": round(exact_cost_usd, 6),
+            "watermark_done_ms": max_included_done_ms,
+            "included_msg_hashes": included_msg_hashes,
         },
     }
 
@@ -1764,6 +1902,13 @@ def render_plain_disclosure(payload: dict[str, Any]) -> str:
     cur = payload["current"]
     head_short = cur["head_sha"][:7]
     if payload["authorship_mode"] == "manual_only":
+        prior_ai = any(
+            r.get("dev_succeeded") or r.get("internal_review_succeeded")
+            for r in (payload.get("revisions") or [])
+            if isinstance(r, dict)
+        )
+        if prior_ai:
+            return f"Authorship: manual only at HEAD {head_short}; earlier revisions used AI models (see Provenance revisions)."
         return f"Authorship: manual only (no AI models used; HEAD {head_short})."
     dev_models = sorted({format_model_ref(s) for d in cur["development"] for s in d["succeeded"]})
     ir = cur["internal_review"]
@@ -1824,7 +1969,18 @@ def append_local_provenance_ledger(
         fd = os.open(str(ledger_path), flags, 0o600)
         try:
             os.fchmod(fd, 0o600)
-            os.write(fd, line.encode("utf-8"))
+            orig_size = os.fstat(fd).st_size
+            raw_bytes = line.encode("utf-8")
+            written = 0
+            try:
+                while written < len(raw_bytes):
+                    n = os.write(fd, raw_bytes[written:])
+                    if n <= 0:
+                        raise OSError("Short write appending to provenance ledger")
+                    written += n
+            except BaseException:
+                os.ftruncate(fd, orig_size)
+                raise
         finally:
             os.close(fd)
 
