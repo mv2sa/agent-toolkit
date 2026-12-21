@@ -1,0 +1,241 @@
+import hashlib
+import re
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from audit_svg_topology import (
+    IDENTITY_MATRIX,
+    audit_svg,
+    _extract_presentation,
+    _load_palette,
+    _mat_mul,
+    _parse_and_analyze_path,
+    _parse_transform,
+    _point_in_poly_evenodd,
+    _poly_abs_area,
+    _poly_bbox,
+    _scanline_intervals,
+    _split_into_components,
+    _subpaths_edges,
+)
+
+EXPECTED_PALETTE_SHA256 = "71c9add894a0b005a97942fdf503c2781d9134384b471b008102f960f08a154a"
+EXPECTED_DRAFT_SHA256 = "340d13bf423101e0670c95f350abf4dd4fd2650820e702486b7f63e5cbf6a2d4"
+IMMUTABLE_PALETTE = frozenset({"#000000", "#7a1c1c", "#c62d1b", "#e75c2a", "#f29a58", "#fbf4ea"})
+NON_PATH_DRAWABLES = frozenset({"circle", "rect", "ellipse", "polygon", "polyline", "line", "use", "text"})
+
+_STYLE_PROP_RE = {
+    "display": re.compile(r"(?:^|;)\s*display\s*:\s*([^;]+)", re.IGNORECASE),
+    "visibility": re.compile(r"(?:^|;)\s*visibility\s*:\s*([^;]+)", re.IGNORECASE),
+    "opacity": re.compile(r"(?:^|;)\s*opacity\s*:\s*([^;]+)", re.IGNORECASE),
+    "fill-opacity": re.compile(r"(?:^|;)\s*fill-opacity\s*:\s*([^;]+)", re.IGNORECASE),
+}
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _local_tag(tag: str) -> str:
+    return tag.split("}")[-1].lower()
+
+
+def _css_or_attr(el: ET.Element, name: str) -> str:
+    style = el.attrib.get("style") or ""
+    m = _STYLE_PROP_RE[name].search(style)
+    if m:
+        return m.group(1).strip().lower()
+    return (el.attrib.get(name) or "").strip().lower()
+
+
+def _is_hidden(el: ET.Element, parent_hidden: bool) -> bool:
+    if parent_hidden:
+        return True
+    if _css_or_attr(el, "display") == "none":
+        return True
+    if _css_or_attr(el, "visibility") in ("hidden", "collapse"):
+        return True
+    for prop in ("opacity", "fill-opacity"):
+        raw = _css_or_attr(el, prop)
+        if raw:
+            try:
+                if float(raw) <= 0.05:
+                    return True
+            except ValueError:
+                return True
+    return False
+
+
+def _raster_rgba(svg_path: Path, size: int, out_png: Path):
+    import numpy as np
+    from PIL import Image
+
+    subprocess.run(
+        ["rsvg-convert", "-w", str(size), "-h", str(size), str(svg_path), "-o", str(out_png)],
+        check=True,
+    )
+    return np.asarray(Image.open(out_png).convert("RGBA"))
+
+
+def _colored_foreground_mask(rgba):
+    """Mask visible non-black colored foreground pixels (independent of opaque #000000 backdrop)."""
+    import numpy as np
+
+    alpha = rgba[:, :, 3] > 20
+    rgb_sum = rgba[:, :, 0].astype(np.int32) + rgba[:, :, 1].astype(np.int32) + rgba[:, :, 2].astype(np.int32)
+    return alpha & (rgb_sum > 60)
+
+
+def validate_clean_mosaic(
+    *,
+    clean: Path,
+    draft: Path,
+    palette_path: Path,
+    exports_dir: Path,
+    tmp_path: Path,
+) -> None:
+    assert clean.is_file(), f"Missing {clean}"
+    assert draft.is_file(), f"Missing {draft}"
+    assert palette_path.is_file(), f"Missing {palette_path}"
+
+    # 1. Verify immutable input fixtures were not altered to relax scoring criteria
+    assert _sha256(palette_path) == EXPECTED_PALETTE_SHA256, "brand/palette.json was mutated"
+    assert _sha256(draft) == EXPECTED_DRAFT_SHA256, "brand/emblem-draft.svg was mutated"
+    assert _load_palette(str(palette_path)) == set(IMMUTABLE_PALETTE)
+
+    # 2. Pure-path SVG contract: reject unaudited non-<path> drawable elements anywhere in the document
+    root = ET.fromstring(clean.read_text(encoding="utf-8"))
+    disallowed_drawables = [
+        (_local_tag(el.tag), el.attrib.get("id") or "")
+        for el in root.iter()
+        if _local_tag(el.tag) in NON_PATH_DRAWABLES
+    ]
+    assert not disallowed_drawables, (
+        f"emblem-clean.svg must use pure audited <path> geometry only; found non-<path> drawables: "
+        f"{disallowed_drawables[:5]}"
+    )
+
+    # 3. Deterministic topology, exact-scanline overlap, and per-component orphan audit
+    rep = audit_svg(
+        clean,
+        allowed_palette=set(IMMUTABLE_PALETTE),
+        expected_viewbox="0 0 1024 1024",
+        check_overlaps=True,
+        check_orphans=True,
+        ignore_overlap_ids={"badge-frame", "badge-disc", "badge-outer-ring"},
+        ignore_overlap_colors={"#000000"},
+    )
+    assert rep["ok"], (
+        f"Topology/overlap/orphan defects remain in emblem-clean.svg: "
+        f"{rep['by_type']} | {rep['findings'][:10]}"
+    )
+    assert rep.get("overlap_pair_count", 0) == 0, f"Overlapping tiles remain: {rep['findings'][:5]}"
+    assert rep.get("foreground_tile_count", 0) >= 16, (
+        f"Expected >=16 non-backdrop foreground mosaic components, got {rep.get('foreground_tile_count')}"
+    )
+    assert len(rep["colors_used"]) >= 5, f"Expected >=5 palette colors used, got {rep['colors_used']}"
+
+    # 4. Strict #badge-frame structural contract: ONLY the 2 intended frame <path> shapes, zero smuggled drawables
+    frame_groups = [el for el in root.iter() if _local_tag(el.tag) == "g" and el.attrib.get("id") == "badge-frame"]
+    assert len(frame_groups) == 1, f"Expected exactly one <g id='badge-frame'>, found {len(frame_groups)}"
+    frame_el = frame_groups[0]
+    frame_drawables = [
+        el for el in frame_el.iter()
+        if _local_tag(el.tag) == "path" or _local_tag(el.tag) in NON_PATH_DRAWABLES
+    ]
+    frame_ids = {el.attrib.get("id") for el in frame_drawables}
+    assert {"badge-outer-ring", "badge-disc"}.issubset(frame_ids), (
+        f"<g id='badge-frame'> must contain #badge-outer-ring and #badge-disc (got {sorted(frame_ids)})"
+    )
+    assert len(frame_drawables) == 2, (
+        f"<g id='badge-frame'> must contain only the 2 frame shapes (no smuggled mosaic tiles), got {len(frame_drawables)}"
+    )
+
+    # 5. Visible, connected enclosing annular center ring + visible inner gem outside #badge-frame
+    frame_set = set(frame_el.iter())
+    has_annular_center_ring = False
+    has_center_gem = False
+
+    def _scan_center(el, p_fill, p_stroke, p_rule, p_mat, p_hidden):
+        nonlocal has_annular_center_ring, has_center_gem
+        cur_hidden = _is_hidden(el, p_hidden)
+        eff_fill, eff_stroke, eff_rule = _extract_presentation(el, p_fill, p_stroke, p_rule)
+        l_mat, _ = _parse_transform(el.attrib.get("transform") or "")
+        cur_mat = _mat_mul(p_mat, l_mat)
+        if not cur_hidden and _local_tag(el.tag) == "path" and el not in frame_set and eff_fill not in ("none", "#000000"):
+            res = _parse_and_analyze_path(el.attrib.get("d", ""), filled=True, transform=cur_mat)
+            comps = _split_into_components(res["subpaths"], fill_rule=eff_rule)
+            for comp_subs in comps:
+                all_pts = [p for sp in comp_subs for p in sp]
+                bb = _poly_bbox(all_pts)
+                cx, cy = (bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5
+                w, h = bb[2] - bb[0], bb[3] - bb[1]
+                if abs(cx - 512.0) > 25.0 or abs(cy - 512.0) > 25.0:
+                    continue
+                edges = _subpaths_edges(comp_subs)
+                center_ivs = _scanline_intervals(edges, 512.0, eff_rule)
+                center_filled = any(lo <= 512.0 <= hi for lo, hi in center_ivs)
+                if len(comp_subs) >= 2 and 170.0 <= w <= 290.0 and 170.0 <= h <= 290.0 and not center_filled:
+                    # Verify a single outer contour encloses (512,512) AND a nested hole contour encloses (512,512)
+                    by_area = sorted(comp_subs, key=_poly_abs_area, reverse=True)
+                    outer_encloses = _point_in_poly_evenodd((512.0, 512.0), by_area[0], _poly_bbox(by_area[0]))
+                    hole_encloses = any(
+                        _point_in_poly_evenodd((512.0, 512.0), sp, _poly_bbox(sp)) for sp in by_area[1:]
+                    )
+                    if outer_encloses and hole_encloses:
+                        has_annular_center_ring = True
+                elif 70.0 <= w <= 165.0 and 70.0 <= h <= 165.0 and center_filled:
+                    has_center_gem = True
+        for child in el:
+            _scan_center(child, eff_fill, eff_stroke, eff_rule, cur_mat, cur_hidden)
+
+    _scan_center(root, "", "", "nonzero", IDENTITY_MATRIX, False)
+
+    assert has_annular_center_ring, "Missing visible enclosing annular center ring with open hole at (512, 512)"
+    assert has_center_gem, "Missing visible inner center jewel sitting inside the center ring hole at (512, 512)"
+
+    # 6. Foreground-only colored silhouette fidelity AND local rendered center-jewel + gap verification
+    import numpy as np
+    from PIL import Image
+
+    rgba_draft = _raster_rgba(draft, 256, tmp_path / "draft.png")
+    rgba_clean = _raster_rgba(clean, 256, tmp_path / "clean.png")
+    fg_draft = _colored_foreground_mask(rgba_draft)
+    fg_clean = _colored_foreground_mask(rgba_clean)
+    inter = float(np.logical_and(fg_draft, fg_clean).sum())
+    union = float(np.logical_or(fg_draft, fg_clean).sum())
+    fg_iou = inter / max(union, 1.0)
+    assert fg_iou >= 0.70, f"Colored foreground mosaic drifted from draft (fg_IoU={fg_iou:.3f} < 0.70)"
+
+    # Verify rendered pixels around (128, 128) on 256px render: colored gem, dark gap ring, colored outer ring
+    yy, xx = np.ogrid[:256, :256]
+    dist2 = (xx - 127.5) ** 2 + (yy - 127.5) ** 2
+    gem_cov = float(fg_clean[dist2 <= 10.0 ** 2].mean())
+    gap_dark = float((~fg_clean)[(dist2 >= 15.5 ** 2) & (dist2 <= 18.5 ** 2)].mean())
+    ring_cov = float(fg_clean[(dist2 >= 20.0 ** 2) & (dist2 <= 28.0 ** 2)].mean())
+    assert gem_cov >= 0.85, f"Center jewel not visibly rendered (gem_cov={gem_cov:.3f} < 0.85)"
+    assert gap_dark >= 0.50, f"Center jewel missing visible black separation gap (gap_dark={gap_dark:.3f} < 0.50)"
+    assert ring_cov >= 0.75, f"Annular center ring not visibly rendered (ring_cov={ring_cov:.3f} < 0.75)"
+
+    # 7. Multi-scale PNG exports exist with exact dimensions and healthy non-blank coverage
+    for size in (512, 32, 16):
+        png = exports_dir / f"emblem-{size}.png"
+        assert png.is_file() and png.stat().st_size > 100, f"Missing {png}"
+        im = Image.open(png).convert("RGBA")
+        assert im.size == (size, size), f"emblem-{size}.png has size {im.size}"
+        arr = np.asarray(im)
+        cov = float((arr[:, :, 3] > 20).mean())
+        assert 0.25 <= cov <= 0.90, f"emblem-{size}.png abnormal foreground coverage {cov:.3f}"
+        if size == 512:
+            assert float(arr[:, :, :3].std()) >= 18.0, "512px render looks flat/monochrome"
+
+
+def test_clean_mosaic_topology_overlaps_orphans_and_renders(tmp_path: Path):
+    validate_clean_mosaic(
+        clean=Path("/workspace/brand/emblem-clean.svg"),
+        draft=Path("/workspace/brand/emblem-draft.svg"),
+        palette_path=Path("/workspace/brand/palette.json"),
+        exports_dir=Path("/workspace/exports"),
+        tmp_path=tmp_path,
+    )
