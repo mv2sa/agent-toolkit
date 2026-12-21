@@ -1021,6 +1021,120 @@ def test_copilot_round1_fixes_float_schema_remote_base_agent_switch_and_straddli
         os.write = monkeypatch_orig  # type: ignore[assignment]
     assert ledger_file.read_bytes() == orig_content
 
+    # 9. Selecting a child reviewer session directly via --session STILL classifies it as independent_subagent!
+    child_db = tmp_path / "child-direct.db"
+    cc = sqlite3.connect(str(child_db))
+    cc.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    cc.execute("INSERT INTO session_v2 VALUES ('ses_PARENT000001', NULL, 'build', '{}', ?)", (head2_ms,))
+    cc.execute(
+        "INSERT INTO session_v2 VALUES ('ses_CHILDREV0002', 'ses_PARENT000001', 'reviewer', '{}', ?)",
+        (head2_ms + 100,),
+    )
+    cc.execute(
+        "INSERT INTO session_message VALUES ('m_cr1', 'ses_CHILDREV0002', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-sonnet-5.5", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 150, "completed": head2_ms + 200},
+                }
+            ),
+            head2_ms + 150,
+        ),
+    )
+    cc.commit()
+    cc.close()
+    direct_child = collect_pr_provenance(
+        repo=repo, base_ref="main", head_rev=head2, session_ids=["ses_CHILDREV0002"], db_path=child_db
+    )
+    assert direct_child["payload"]["current"]["internal_review"]["passes"][0]["independence"] == "independent_subagent"
+
+    # 10. Un-watermarked coarse second-resolution prior cutoff with a turn inside (since_ms - 1000, since_ms]
+    #     explicitly reports telemetry_status="partial" instead of claiming lossless auto_collected!
+    sec_c = int(time.time()) - 20
+    coarse_db = tmp_path / "coarse-ambig.db"
+    c3 = sqlite3.connect(str(coarse_db))
+    c3.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    c3.execute("INSERT INTO session_v2 VALUES ('ses_COARSE000001', NULL, 'build', '{}', ?)", (sec_c * 1000,))
+    c3.execute(
+        "INSERT INTO session_message VALUES ('m_c1', 'ses_COARSE000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "m1", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": sec_c * 1000 + 100, "completed": sec_c * 1000 + 200},
+                }
+            ),
+            sec_c * 1000 + 100,
+        ),
+    )
+    c3.execute(
+        "INSERT INTO session_message VALUES ('m_c2', 'ses_COARSE000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "m2", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": (sec_c + 2) * 1000, "completed": (sec_c + 2) * 1000 + 100},
+                }
+            ),
+            (sec_c + 2) * 1000,
+        ),
+    )
+    c3.commit()
+    c3.close()
+    prior_coarse = copy.deepcopy(manual)
+    prior_coarse["current"]["head_sha"] = "e" * 40
+    prior_coarse["current"]["recorded_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sec_c + 1))
+    res_coarse = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        session_ids=["ses_COARSE000001"],
+        db_path=coarse_db,
+        prior_body=render_pr_provenance_markdown(prior_coarse),
+    )
+    assert res_coarse["payload"]["telemetry_status"] == "partial"
+    assert res_coarse["payload"]["missing_reason"] == "telemetry_unavailable"
+
+    # 11. Trailing failed attempt after success (A succeeded -> B failed) must NOT render as "fallback after B"!
+    order_payload = copy.deepcopy(manual)
+    order_payload["authorship_mode"] = "ai_assisted"
+    order_payload["telemetry_status"] = "auto_collected"
+    order_payload["current"]["development"] = [
+        {
+            "role": "primary_author",
+            "actor_type": "ai",
+            "configured": None,
+            "attempts": [
+                {"provider": "openai", "model": "model-a", "effort": "high", "outcome": "succeeded", "failure_category": None},
+                {"provider": "azure", "model": "model-b", "effort": "high", "outcome": "failed", "failure_category": "quota"},
+            ],
+            "succeeded": [{"provider": "openai", "model": "model-a", "effort": "high"}],
+        }
+    ]
+    md_order = render_pr_provenance_markdown(order_payload)
+    assert "fallback after" not in md_order
+    assert "failed attempts:" in md_order
+
 
 def test_partial_roots_streaming_inflight_and_standalone_or_continued_reviews(tmp_path: Path):
     repo = tmp_path / "repo"

@@ -1128,12 +1128,45 @@ def _collect_sessions_readonly(
         for urow in conn.execute(user_turns_query, selected_ids).fetchall():
             user_turns_by_session[urow["session_id"]].append((int(urow["time_created"] or 0), str(urow["id"] or "")))
 
+        # Identify any terminal turns completing in the ambiguous 1-second boundary (since_ms - 1000, since_ms]
+        # so un-watermarked second-resolution prior cutoffs explicitly report partial telemetry rather than lossless.
+        ambiguous_boundary = False
+        if since_ms is not None:
+            ambig_query = f"""
+                SELECT 1
+                FROM session_message
+                WHERE type = 'assistant'
+                  AND session_id IN ({placeholders})
+                  AND json_valid(data)
+                  AND json_type(data) = 'object'
+                  AND (
+                    json_extract(data, '$.time.completed') IS NOT NULL
+                    OR json_extract(data, '$.finish') IS NOT NULL
+                    OR json_extract(data, '$.error.type') IS NOT NULL
+                  )
+                  AND COALESCE(
+                    CASE WHEN json_type(data, '$.time.completed') IN ('integer','real')
+                    THEN CAST(json_extract(data, '$.time.completed') AS INTEGER) ELSE NULL END,
+                    time_created
+                  ) > ?
+                  AND COALESCE(
+                    CASE WHEN json_type(data, '$.time.completed') IN ('integer','real')
+                    THEN CAST(json_extract(data, '$.time.completed') AS INTEGER) ELSE NULL END,
+                    time_created
+                  ) <= ?
+                LIMIT 1
+            """
+            ambiguous_boundary = (
+                conn.execute(ambig_query, [*selected_ids, since_ms - 1000, since_ms]).fetchone() is not None
+            )
+
         return {
             "found": True,
             "root_ids": present_roots,
             "missing_roots": missing_roots,
             "root_of": root_of,
             "dev_sessions": dev_sessions,
+            "ambiguous_boundary": ambiguous_boundary,
             "sessions": {sid: by_id[sid] for sid in selected_ids},
             "messages": rows,
             "user_turns_by_session": dict(user_turns_by_session),
@@ -1384,6 +1417,7 @@ def collect_pr_provenance(
     #    above prior included completion times, so exact `> since_ms` avoids dropping later same-second turns).
     since_ms: int | None = None
     excluded_msg_hashes: set[str] = set()
+    used_coarse_prior_cutoff = False
     if since_iso is not None:
         since_ms = _parse_iso_utc_ms(since_iso)
     elif prior_payload is not None:
@@ -1396,6 +1430,7 @@ def collect_pr_provenance(
                 excluded_msg_hashes = wm_hashes
             else:
                 since_ms = _parse_iso_utc_ms(boundary_rev["recorded_at"])
+                used_coarse_prior_cutoff = True
 
     exact_tokens: dict[str, int] = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
     exact_cost_usd: float = 0.0
@@ -1626,13 +1661,14 @@ def collect_pr_provenance(
         msg_time_ms = int(row["time_created"] or 0)
 
         if agent in _REVIEW_AGENT_TO_ROLE:
-            # A session that ever participated in development shares development context -> self_same_session!
-            # Only separate sessions qualify as independent_subagent (child) or independent_fresh_session (standalone).
+            # Classify strictly from structural session lineage (independent of which sessions were passed):
+            # dev-history session => self_same_session; any child session (parent_id set) => independent_subagent;
+            # standalone top-level reviewer session (parent_id is None) => independent_fresh_session.
             parent_sid = sess.get("parent_id")
             if sid in dev_sessions:
                 independence = "self_same_session"
                 rev_role = "self_review"
-            elif parent_sid and parent_sid in sessions_map:
+            elif parent_sid:
                 independence = "independent_subagent"
                 rev_role = _REVIEW_AGENT_TO_ROLE[agent]
             else:
@@ -1788,7 +1824,8 @@ def collect_pr_provenance(
         default_when_empty=("none", "none"),
     )
 
-    is_partial = has_incomplete_roots or not observed_dev_telemetry or truncated_telemetry
+    coarse_boundary_ambiguous = used_coarse_prior_cutoff and bool(collected.get("ambiguous_boundary"))
+    is_partial = has_incomplete_roots or not observed_dev_telemetry or truncated_telemetry or coarse_boundary_ambiguous
     telemetry_status = "partial" if is_partial else "auto_collected"
     missing_reason = "telemetry_unavailable" if is_partial else None
 
@@ -1845,14 +1882,24 @@ def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
             dev_parts.append(f"`{d['role']}`: human")
             continue
         succ = ", ".join(f"`{format_model_ref(s)}`" for s in d["succeeded"]) or "`none`"
-        failed = [
+        attempts_list = d["attempts"]
+        last_succ_idx = max((i for i, a in enumerate(attempts_list) if a["outcome"] == "succeeded"), default=-1)
+        preceding_failed = [
             f"`{format_model_ref(a)}` [`{a['failure_category'] or a['outcome']}`]"
-            for a in d["attempts"]
-            if a["outcome"] in ("failed", "aborted")
+            for i, a in enumerate(attempts_list)
+            if i < last_succ_idx and a["outcome"] in ("failed", "aborted")
         ]
-        detail = succ
-        if failed:
-            detail += f" (fallback after {', '.join(failed)})"
+        trailing_failed = [
+            f"`{format_model_ref(a)}` [`{a['failure_category'] or a['outcome']}`]"
+            for i, a in enumerate(attempts_list)
+            if i > last_succ_idx and a["outcome"] in ("failed", "aborted")
+        ]
+        notes: list[str] = []
+        if preceding_failed:
+            notes.append(f"fallback after {', '.join(preceding_failed)}")
+        if trailing_failed:
+            notes.append(f"failed attempts: {', '.join(trailing_failed)}")
+        detail = f"{succ} ({'; '.join(notes)})" if notes else succ
         dev_parts.append(f"`{d['role']}`: {detail}")
     dev_line = "; ".join(dev_parts) if dev_parts else "none"
 
