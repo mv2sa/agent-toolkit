@@ -686,7 +686,8 @@ def _exact_overlap_area(
         if iy0 < e[3] < iy1:
             ys_set.add(e[3])
 
-    # Include exact pairwise edge-crossing y-values inside the intersection bbox
+    # Include exact pairwise edge-crossing y-values inside [iy0, iy1] — both across (A x B)
+    # AND internally within A and within B so intersecting compound contours never miss a slab!
     ea_box = [e for e in ea if max(e[0], e[2]) >= ix0 - 1e-6 and min(e[0], e[2]) <= ix1 + 1e-6]
     eb_box = [e for e in eb if max(e[0], e[2]) >= ix0 - 1e-6 and min(e[0], e[2]) <= ix1 + 1e-6]
     for e1 in ea_box:
@@ -694,6 +695,14 @@ def _exact_overlap_area(
             yi = _edge_intersection_y(e1, e2)
             if yi is not None and iy0 < yi < iy1:
                 ys_set.add(yi)
+    for box_edges in (ea_box, eb_box):
+        nb = len(box_edges)
+        if nb <= 300:
+            for i in range(nb):
+                for j in range(i + 1, nb):
+                    yi = _edge_intersection_y(box_edges[i], box_edges[j])
+                    if yi is not None and iy0 < yi < iy1:
+                        ys_set.add(yi)
 
     ys = sorted(ys_set)
     area = 0.0
@@ -792,35 +801,51 @@ def _split_into_components(
     for i in range(n):
         clusters.setdefault(_find(i), []).append(i)
 
-    # Step 2: Build strict-containment tree across clusters (a cluster is inside another only if
-    # EVERY subpath of cluster A lies strictly inside a subpath of cluster B without crossing!)
+    # Step 2: Build strict-containment tree and resolve ownership from ACTUAL enclosing-contour
+    # parity / signed winding at each cluster's interior probe (not cluster depth!).
     c_keys = sorted(clusters)
     m = len(c_keys)
     c_subs = [[infos[idx][0] for idx in clusters[k]] for k in c_keys]
-    c_bbs = [_poly_bbox([p for sp in subs for p in sp]) for subs in c_subs]
-    c_areas = [_exact_component_area(_subpaths_edges(subs), fill_rule) for subs in c_subs]
-    # Primary sign only meaningful for single-subpath simple clusters
-    c_signs = [infos[clusters[k][0]][3] if len(clusters[k]) == 1 else 0 for k in c_keys]
+    c_sub_bbs = [[infos[idx][1] for idx in clusters[k]] for k in c_keys]
+    c_sub_signs = [[infos[idx][3] for idx in clusters[k]] for k in c_keys]
     c_outer_area = [max(infos[idx][2] for idx in clusters[k]) for k in c_keys]
 
-    parent: list[int | None] = [None] * m
+    c_probes: list[tuple[float, float]] = []
     for i in range(m):
         sp_rep = c_subs[i][0]
-        bb_rep = _poly_bbox(sp_rep)
+        bb_rep = c_sub_bbs[i][0]
         probe = ((bb_rep[0] + bb_rep[2]) * 0.5, (bb_rep[1] + bb_rep[3]) * 0.5)
         if not _point_in_poly_evenodd(probe, sp_rep, bb_rep):
             probe = sp_rep[0]
+        c_probes.append(probe)
+
+    parent: list[int | None] = [None] * m
+    enclosing_count: list[int] = [0] * m
+    enclosing_wind: list[int] = [0] * m
+    for i in range(m):
+        probe = c_probes[i]
         best_j: int | None = None
         best_area = float("inf")
+        enc_cnt = 0
+        enc_wnd = 0
         for j in range(m):
             if i == j or c_outer_area[j] <= c_outer_area[i] + 1e-6:
                 continue
-            # Check probe lies inside at least one subpath of cluster j
-            if any(_point_in_poly_evenodd(probe, sp_j, _poly_bbox(sp_j)) for sp_j in c_subs[j]):
+            hits_j = 0
+            wnd_j = 0
+            for sp_j, bb_j, sgn_j in zip(c_subs[j], c_sub_bbs[j], c_sub_signs[j]):
+                if _point_in_poly_evenodd(probe, sp_j, bb_j):
+                    hits_j += 1
+                    wnd_j += sgn_j
+            if hits_j > 0:
+                enc_cnt += hits_j
+                enc_wnd += wnd_j
                 if c_outer_area[j] < best_area:
                     best_area = c_outer_area[j]
                     best_j = j
         parent[i] = best_j
+        enclosing_count[i] = enc_cnt
+        enclosing_wind[i] = enc_wnd
 
     depth: list[int] = [0] * m
     for i in range(m):
@@ -835,27 +860,23 @@ def _split_into_components(
 
     order = sorted(range(m), key=lambda k: (depth[k], -c_outer_area[k]))
     owner: list[int] = list(range(m))
-    wind_after: list[int] = [0] * m
 
     for i in order:
         p = parent[i]
         if p is None:
             owner[i] = i
-            wind_after[i] = 1 if fill_rule == "evenodd" else (c_signs[i] or 1)
             continue
 
         if fill_rule == "evenodd":
-            if depth[i] % 2 == 0:
+            # Even actual enclosing-contour count (0, 2, 4, ...) means probe lies in an UNFILLED
+            # region (outside, inside a hole, or inside a canceled evenodd overlap strip) -> new component!
+            if enclosing_count[i] % 2 == 0:
                 owner[i] = i
-                wind_after[i] = 1
             else:
                 owner[i] = owner[p]
-                wind_after[i] = 0
         else:
-            w_before = wind_after[p]
-            w_now = w_before + c_signs[i] if c_signs[i] != 0 else w_before
-            wind_after[i] = w_now
-            if w_before == 0 and w_now != 0:
+            # Zero actual enclosing signed winding means probe lies in an UNFILLED region -> new component!
+            if enclosing_wind[i] == 0:
                 owner[i] = i
             else:
                 owner[i] = owner[p]

@@ -154,6 +154,46 @@ def validate_clean_mosaic(
         f"<g id='badge-frame'> must contain only the 2 frame shapes (no smuggled mosaic tiles), got {len(frame_drawables)}"
     )
 
+    # Validate reserved frame paths' exact component geometry (no extra disconnected contours smuggled inside!)
+    frame_meta: dict[str, tuple[ET.Element, str, str, tuple[float, float, float, float, float, float]]] = {}
+
+    def _collect_frame(el, p_fill, p_stroke, p_rule, p_mat):
+        ef, es, er = _extract_presentation(el, p_fill, p_stroke, p_rule)
+        lm, _ = _parse_transform(el.attrib.get("transform") or "")
+        cm = _mat_mul(p_mat, lm)
+        eid = (el.attrib.get("id") or "").strip()
+        if _local_tag(el.tag) == "path" and eid in {"badge-outer-ring", "badge-disc"}:
+            frame_meta[eid] = (el, ef or "#000000", er, cm)
+        for ch in el:
+            _collect_frame(ch, ef, es, er, cm)
+
+    _collect_frame(root, "", "", "nonzero", IDENTITY_MATRIX)
+    assert set(frame_meta.keys()) == {"badge-outer-ring", "badge-disc"}
+
+    disc_el, disc_fill, disc_rule, disc_mat = frame_meta["badge-disc"]
+    disc_subs = _parse_and_analyze_path(disc_el.attrib.get("d", ""), filled=True, transform=disc_mat)["subpaths"]
+    assert len(disc_subs) == 1, f"#badge-disc must be a single contour (no extra smuggled contours), got {len(disc_subs)}"
+    assert disc_fill == "#000000", f"#badge-disc must be #000000, got {disc_fill}"
+    disc_bb = _poly_bbox(disc_subs[0])
+    assert 760.0 <= (disc_bb[2] - disc_bb[0]) <= 890.0 and 760.0 <= (disc_bb[3] - disc_bb[1]) <= 890.0, (
+        f"#badge-disc has unexpected bounds {disc_bb}"
+    )
+
+    ring_el, ring_fill, ring_rule, ring_mat = frame_meta["badge-outer-ring"]
+    ring_subs = _parse_and_analyze_path(ring_el.attrib.get("d", ""), filled=True, transform=ring_mat)["subpaths"]
+    ring_comps = _split_into_components(ring_subs, fill_rule=ring_rule)
+    assert len(ring_subs) == 2 and len(ring_comps) == 1, (
+        f"#badge-outer-ring must be a single 2-contour annulus (no extra smuggled contours), "
+        f"got {len(ring_subs)} subpaths / {len(ring_comps)} components"
+    )
+    ring_edges = _subpaths_edges(ring_subs)
+    ring_center_filled = any(lo <= 512.0 <= hi for lo, hi in _scanline_intervals(ring_edges, 512.0, ring_rule))
+    assert not ring_center_filled, "#badge-outer-ring must have an open center at (512, 512)"
+    ring_bb = _poly_bbox([p for sp in ring_subs for p in sp])
+    assert 820.0 <= (ring_bb[2] - ring_bb[0]) <= 920.0 and 820.0 <= (ring_bb[3] - ring_bb[1]) <= 920.0, (
+        f"#badge-outer-ring has unexpected bounds {ring_bb}"
+    )
+
     # 5. Visible, connected enclosing annular center ring + visible inner gem outside #badge-frame
     frame_set = set(frame_el.iter())
     has_annular_center_ring = False

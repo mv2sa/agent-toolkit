@@ -693,6 +693,53 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     rep_eoi = audit_svg(eo_intersect, expected_viewbox="0 0 1000 1000", check_overlaps=True)
     assert rep_eoi["ok"] and rep_eoi["overlap_pair_count"] == 0, rep_eoi["findings"]
 
+    # 13b. Internal contour crossings within one operand must appear in scanline events (60,000 sq unit overlap!)
+    internal_cross = tmp_path / "internal_cross.svg"
+    internal_cross.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="tri_pair" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 100 100 H 500 L 500 500 Z M 300 100 H 700 L 300 500 Z"/>'
+        '<path id="enclosing_box" fill="#e75c2a" d="M 50 50 H 750 V 550 H 50 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_ic = audit_svg(internal_cross, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_ic["ok"] and rep_ic["by_type"].get("overlapping_shapes") == 1
+    assert 59000.0 <= rep_ic["findings"][0]["overlap_area"] <= 61000.0
+
+    # 13c. Detached sliver inside the canceled even-odd strip of two intersecting contours must split by actual
+    # enclosing-contour parity (2 = even -> unfilled -> independent 60-unit island -> orphan_micro_area!)
+    canceled_island = tmp_path / "canceled_island.svg"
+    canceled_island.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="eo_with_sliver" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 100 100 H 500 V 500 H 100 Z M 300 100 H 700 V 500 H 300 Z '
+        'M 380 200 H 420 V 201.5 H 380 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_ci = audit_svg(canceled_island, expected_viewbox="0 0 1000 1000", check_orphans=True)
+    assert not rep_ci["ok"] and rep_ci["by_type"].get("orphan_micro_area") == 1
+
+    # 13d. Extra disconnected contour appended inside reserved #badge-outer-ring must fail frame geometry check!
+    smuggled_contour = tmp_path / "smuggled_contour.svg"
+    smuggled_contour.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" '
+        'd="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z '
+        'M 500 470 h 40 v 1.5 h -40 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="2-contour annulus"):
+        c5_mod.validate_clean_mosaic(
+            clean=smuggled_contour, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
     # 14. c5 verifier rejects invisible center jewel, disconnected fake center ring, and non-<path> frame drawables!
     hidden_jewel = tmp_path / "hidden_jewel.svg"
     hidden_jewel.write_text(
