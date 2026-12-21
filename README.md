@@ -37,7 +37,12 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit attach --profile vector /path/to/brand-repo
 ./bin/toolkit doctor --repo /path/to/extension-repo
 
-# 6. Rollback (restores prior config + links) or uninstall (optionally detaching repo profiles)
+# 6. Collect, validate, or locally record PR model & review provenance (read-only opencode.db; private 0600 ledger)
+./bin/toolkit provenance collect --format markdown
+./bin/toolkit provenance validate --body-file /tmp/opencode/pr.md
+./bin/toolkit provenance record --pr-ref upstream/repo#42 --scope upstream_local
+
+# 7. Rollback (restores prior config + links) or uninstall (optionally detaching repo profiles)
 ./bin/toolkit rollback
 ./bin/toolkit uninstall --detach-all
 ```

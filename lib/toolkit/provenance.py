@@ -1,0 +1,2040 @@
+"""Strictly read-only PR model & review provenance collector, validator, renderer & private ledger.
+
+Never opens opencode.db read-write, never runs PRAGMA wal_checkpoint, and never selects
+credentials, user prompts, assistant text, tool arguments, or raw provider error bodies.
+Public PR outputs exclude session IDs, local filesystem paths, secrets, and exact spend;
+optional exact token/cost metrics are written only to a private 0600 local JSONL ledger.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from .config_merge import deep_merge, load_jsonc
+from .installer import ToolkitPaths, _config_write_lock
+from .telemetry import default_opencode_db
+
+PROVENANCE_SCHEMA_VERSION = 1
+PROV_MAX_BYTES = 32768
+
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
+EFFORT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|op:[0-9a-f]{32,}|-----BEGIN [A-Z ]+ PRIVATE KEY-----)"
+)
+PATH_RE = re.compile(r"(?:/home/|/Users/|[A-Za-z]:\\)")
+SESSION_ID_RE = re.compile(r"\b(?:ses|msg)_[A-Za-z0-9]{8,}\b")
+HEADING_LINE_RE = re.compile(r"^#{2,6}[ \t]+[^\r\n]{0,120}\bprovenance\b", re.IGNORECASE)
+
+AUTHORSHIP_MODES = frozenset({"ai_assisted", "manual_only", "unknown"})
+TELEMETRY_STATUSES = frozenset({"auto_collected", "partial", "manual_declared", "missing"})
+MISSING_REASONS = frozenset(
+    {"no_local_db", "external_client", "multi_machine", "pre_tooling_session", "telemetry_unavailable"}
+)
+CHANGE_KINDS = frozenset({"initial", "fix_round", "feature_update", "base_sync", "docs_only", "manual_edit"})
+DEV_ROLES = frozenset(
+    {
+        "primary_author",
+        "fix_round",
+        "architect_escalation",
+        "recon_explorer",
+        "visual_artist",
+        "test_author",
+        "docs_author",
+        "human_manual",
+        "other",
+    }
+)
+ACTOR_TYPES = frozenset({"ai", "human", "hybrid", "unknown"})
+ATTEMPT_OUTCOMES = frozenset({"succeeded", "failed", "aborted", "unknown"})
+FAILURE_CATEGORIES = frozenset(
+    {
+        "quota",
+        "rate-limit",
+        "http-429",
+        "auth",
+        "model-route",
+        "model-not-found",
+        "context-limit",
+        "timeout",
+        "provider-timeout",
+        "transport",
+        "provider-internal",
+        "invalid-request",
+        "invalid-output",
+        "unsupported-operation",
+        "content-filter",
+        "malformed-output",
+        "aborted",
+        "unknown",
+    }
+)
+REVIEW_MODES = frozenset(
+    {
+        "none",
+        "self_review",
+        "independent_subagent",
+        "independent_fresh_session",
+        "independent_human_local",
+        "mixed",
+        "unknown",
+    }
+)
+MANUAL_REVIEW_MODES = frozenset({"none", "self_review", "independent_human_local", "unknown"})
+REVIEW_STRATEGIES = frozenset(
+    {
+        "none",
+        "single_pass_code",
+        "single_pass_security",
+        "dual_code_and_security",
+        "bounded_2pass",
+        "sibling_sweep",
+        "custom",
+        "unknown",
+    }
+)
+REVIEW_ROLES = frozenset({"code_reviewer", "security_reviewer", "self_review", "architect", "human", "other"})
+INDEPENDENCE_VALUES = frozenset(
+    {"independent_subagent", "independent_fresh_session", "self_same_session", "independent_human", "unknown"}
+)
+REVIEW_SCOPES = frozenset({"full_diff", "delta_only", "trust_boundary", "targeted_files", "unknown"})
+COVERAGE_VALUES = frozenset({"LGTM", "COMPLETE", "INCOMPLETE", "unconfirmed", "skipped"})
+
+_ERROR_TYPE_TO_CATEGORY: dict[str, str] = {
+    "provider.quota": "quota",
+    "provider.free-limit": "quota",
+    "provider.budget-limit": "quota",
+    "provider.model-budget-limit": "quota",
+    "provider.go-limit": "quota",
+    "provider.chatgpt-limit": "quota",
+    "provider.chatgpt-workspace-limit": "quota",
+    "provider.rate-limit": "rate-limit",
+    "provider.auth": "auth",
+    "provider.no-route": "model-route",
+    "provider.transport": "transport",
+    "provider.internal": "provider-internal",
+    "provider.timeout": "provider-timeout",
+    "provider.invalid-request": "invalid-request",
+    "provider.invalid-output": "invalid-output",
+    "provider.unsupported-operation": "unsupported-operation",
+    "provider.content-filter": "content-filter",
+    "aborted": "aborted",
+}
+
+_AGENT_TO_DEV_ROLE: dict[str, str] = {
+    "build": "primary_author",
+    "plan": "primary_author",
+    "architect": "architect_escalation",
+    "explorer": "recon_explorer",
+    "artist": "visual_artist",
+}
+
+_REVIEW_AGENT_TO_ROLE: dict[str, str] = {
+    "reviewer": "code_reviewer",
+    "security-reviewer": "security_reviewer",
+}
+
+
+def round_coarse_1k(value: int | None) -> int | None:
+    """Round a non-negative token count to a coarse 1,000-token multiple (0 stays 0, >0 >= 1000)."""
+    if value is None:
+        return None
+    n = int(value)
+    if n <= 0:
+        return 0
+    return max(1000, ((n + 500) // 1000) * 1000)
+
+
+def make_coarse_tokens(totals: dict[str, int] | None) -> dict[str, Any] | None:
+    if not totals:
+        return None
+    return {
+        "granularity": "1k",
+        "input": round_coarse_1k(totals.get("input", 0)),
+        "cache_read": round_coarse_1k(totals.get("cache_read", 0)),
+        "cache_write": round_coarse_1k(totals.get("cache_write", 0)),
+        "output": round_coarse_1k(totals.get("output", 0)),
+        "reasoning": round_coarse_1k(totals.get("reasoning", 0)),
+    }
+
+
+def parse_model_ref(raw: str | dict[str, Any] | None) -> dict[str, str] | None:
+    """Parse 'provider/model#effort' or OpenCode model object into a validated ModelRef."""
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        prov = str(raw.get("providerID") or raw.get("provider") or "").strip()
+        mid = str(raw.get("id") or raw.get("modelID") or raw.get("model") or "").strip()
+        eff = str(raw.get("variant") or raw.get("effort") or "").strip()
+        if "/" in mid and not prov:
+            prov, mid = mid.split("/", 1)
+        if "#" in mid and not eff:
+            mid, eff = mid.split("#", 1)
+    else:
+        s = str(raw).strip()
+        if not s:
+            return None
+        if "/" in s:
+            prov, rest = s.split("/", 1)
+        else:
+            prov, rest = "unknown", s
+        if "#" in rest:
+            mid, eff = rest.split("#", 1)
+        else:
+            mid, eff = rest, "unknown"
+    prov = prov.lower() if prov else "unknown"
+    eff = eff.lower() if eff else "unknown"
+    mid = mid or "unknown"
+    if not PROVIDER_RE.fullmatch(prov):
+        prov = "unknown"
+    if not MODEL_RE.fullmatch(mid):
+        mid = "unknown"
+    if not EFFORT_RE.fullmatch(eff):
+        eff = "unknown"
+    return {"provider": prov, "model": mid, "effort": eff}
+
+
+def format_model_ref(ref: dict[str, str] | None) -> str:
+    if not ref:
+        return "unknown"
+    base = f"{ref['provider']}/{ref['model']}"
+    if ref.get("effort") and ref["effort"] != "unknown":
+        return f"{base}#{ref['effort']}"
+    return base
+
+
+def canonical_json(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def compute_digest12(payload: dict[str, Any]) -> str:
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:12]
+
+
+def strip_fenced_code_blocks(text: str) -> str:
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    kept: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in lines:
+        if not fence_char:
+            m = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            if m:
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                continue
+            if re.match(r"^ {0,3}>", line):
+                continue
+            kept.append(line)
+        else:
+            if re.match(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", line):
+                fence_char = ""
+                fence_len = 0
+    return "\n".join(kept)
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _in_enum(v: Any, allowed: frozenset[str]) -> bool:
+    return isinstance(v, str) and v in allowed
+
+
+def _is_valid_iso_utc(ts: Any) -> bool:
+    if not isinstance(ts, str) or not ISO_UTC_RE.fullmatch(ts):
+        return False
+    try:
+        dt = datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return False
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ") == ts
+
+
+def _parse_iso_utc_ms(ts: str) -> int:
+    if not _is_valid_iso_utc(ts):
+        raise ValueError(f"Expected valid ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ), got {ts!r}")
+    dt = datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def _check_exact_keys(obj: Any, required: tuple[str, ...], label: str, errors: list[str]) -> bool:
+    if not isinstance(obj, dict):
+        errors.append(f"{label} must be a JSON object")
+        return False
+    req_set = set(required)
+    missing = [k for k in required if k not in obj]
+    extra = [k for k in obj if k not in req_set]
+    if missing:
+        errors.append(f"{label} missing keys: {', '.join(missing)}")
+    if extra:
+        errors.append(f"{label} has unknown keys: {', '.join(extra)}")
+    return not missing and not extra
+
+
+def _validate_model_ref(ref: Any, label: str, errors: list[str]) -> bool:
+    if not _check_exact_keys(ref, ("provider", "model", "effort"), label, errors):
+        return False
+    ok = True
+    if not isinstance(ref["provider"], str) or not PROVIDER_RE.fullmatch(ref["provider"]):
+        errors.append(f"{label}.provider invalid")
+        ok = False
+    if not isinstance(ref["model"], str) or not MODEL_RE.fullmatch(ref["model"]):
+        errors.append(f"{label}.model invalid")
+        ok = False
+    if not isinstance(ref["effort"], str) or not EFFORT_RE.fullmatch(ref["effort"]):
+        errors.append(f"{label}.effort invalid")
+        ok = False
+    return ok
+
+
+def _validate_attempt_ref(att: Any, label: str, errors: list[str]) -> bool:
+    if not _check_exact_keys(att, ("provider", "model", "effort", "outcome", "failure_category"), label, errors):
+        return False
+    ok = True
+    if not isinstance(att["provider"], str) or not PROVIDER_RE.fullmatch(att["provider"]):
+        errors.append(f"{label}.provider invalid")
+        ok = False
+    if not isinstance(att["model"], str) or not MODEL_RE.fullmatch(att["model"]):
+        errors.append(f"{label}.model invalid")
+        ok = False
+    if not isinstance(att["effort"], str) or not EFFORT_RE.fullmatch(att["effort"]):
+        errors.append(f"{label}.effort invalid")
+        ok = False
+    if not isinstance(att["outcome"], str) or att["outcome"] not in ATTEMPT_OUTCOMES:
+        errors.append(f"{label}.outcome invalid")
+        ok = False
+    if att["outcome"] == "succeeded":
+        if att["failure_category"] is not None:
+            errors.append(f"{label}.failure_category must be null when outcome is succeeded")
+            ok = False
+    elif att["failure_category"] is not None and (
+        not isinstance(att["failure_category"], str) or att["failure_category"] not in FAILURE_CATEGORIES
+    ):
+        errors.append(f"{label}.failure_category invalid")
+        ok = False
+    return ok
+
+
+def _validate_coarse_tokens(tok: Any, label: str, errors: list[str]) -> bool:
+    if tok is None:
+        return True
+    if not _check_exact_keys(tok, ("granularity", "input", "cache_read", "cache_write", "output", "reasoning"), label, errors):
+        return False
+    ok = True
+    if tok["granularity"] != "1k":
+        errors.append(f'{label}.granularity must be "1k"')
+        ok = False
+    for field in ("input", "cache_read", "cache_write", "output", "reasoning"):
+        v = tok[field]
+        if v is None:
+            continue
+        if not _is_int(v) or v < 0 or v % 1000 != 0:
+            errors.append(f"{label}.{field} must be null or a non-negative multiple of 1000")
+            ok = False
+    return ok
+
+
+def _matches_succeeded_attempt(ref: dict[str, str], attempts: list[dict[str, Any]]) -> bool:
+    if ref["provider"] == "unknown" and ref["model"] == "unknown":
+        return True
+    return any(
+        isinstance(a, dict)
+        and a.get("outcome") == "succeeded"
+        and a.get("provider") == ref["provider"]
+        and a.get("model") == ref["model"]
+        and a.get("effort") == ref["effort"]
+        for a in attempts
+    )
+
+
+def _extract_blocks_and_visible(unfenced: str) -> tuple[list[str], str, bool]:
+    """Linear-time HTML comment scanner skipping inline backtick code spans (zero ReDoS)."""
+    blocks: list[str] = []
+    visible_parts: list[str] = []
+    unterminated = False
+    idx = 0
+    n = len(unfenced)
+    while idx < n:
+        open_idx = unfenced.find("<!--", idx)
+        tick_idx = unfenced.find("`", idx)
+        if tick_idx >= 0 and (open_idx < 0 or tick_idx < open_idx):
+            end_ticks = tick_idx
+            while end_ticks < n and unfenced[end_ticks] == "`":
+                end_ticks += 1
+            delim = unfenced[tick_idx:end_ticks]
+            close_tick = unfenced.find(delim, end_ticks)
+            if close_tick >= 0:
+                visible_parts.append(unfenced[idx : close_tick + len(delim)])
+                idx = close_tick + len(delim)
+                continue
+            visible_parts.append(unfenced[idx:end_ticks])
+            idx = end_ticks
+            continue
+        if open_idx < 0:
+            visible_parts.append(unfenced[idx:])
+            break
+        visible_parts.append(unfenced[idx:open_idx])
+        close_idx = unfenced.find("-->", open_idx + 4)
+        if close_idx < 0:
+            tail = unfenced[open_idx + 4 :]
+            if re.match(r"^\s*pr-provenance:v1(?:\s|$)", tail):
+                unterminated = True
+            visible_parts.append(unfenced[open_idx:])
+            break
+        inner = unfenced[open_idx + 4 : close_idx]
+        m = re.match(r"^\s*pr-provenance:v1\s+([\s\S]*)$", inner)
+        if m:
+            blocks.append(m.group(1))
+        idx = close_idx + 3
+    return blocks, " ".join(visible_parts), unterminated
+
+
+def _scan_decoded_privacy(value: Any, errors: list[str]) -> None:
+    """Recursively scan decoded JSON keys and string values so JSON escapes cannot bypass privacy guards."""
+    stack: list[Any] = [value]
+    found_secret = False
+    found_path = False
+    found_sid = False
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if not found_secret and SECRET_RE.search(cur):
+                found_secret = True
+            if not found_path and PATH_RE.search(cur):
+                found_path = True
+            if not found_sid and SESSION_ID_RE.search(cur):
+                found_sid = True
+        elif isinstance(cur, list):
+            stack.extend(cur)
+        elif isinstance(cur, dict):
+            for k, v in cur.items():
+                stack.append(k)
+                stack.append(v)
+    if found_secret:
+        errors.append("pr-provenance:v1 payload contains secret-like token")
+    if found_path:
+        errors.append("pr-provenance:v1 payload contains local filesystem path")
+    if found_sid:
+        errors.append("pr-provenance:v1 payload contains raw session/message ID")
+
+
+def extract_provenance_payload(body: str) -> dict[str, Any] | None:
+    """Return parsed pr-provenance:v1 payload from an un-fenced block, or None if absent/invalid."""
+    unfenced = strip_fenced_code_blocks(body)
+    blocks, _, unterminated = _extract_blocks_and_visible(unfenced)
+    if unterminated or len(blocks) != 1:
+        return None
+    raw_inner = blocks[0]
+    if len(raw_inner.encode("utf-8")) > PROV_MAX_BYTES:
+        return None
+    try:
+        data = json.loads(raw_inner.strip())
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def validate_pr_provenance_body(
+    body: str,
+    *,
+    expected_head_sha: str | None = None,
+    expected_base_ref: str | None = None,
+    expected_merge_base_sha: str | None = None,
+) -> dict[str, Any]:
+    """Validate a PR body's pr-provenance:v1 block identically to mv2sa/.github pr-intake.yml."""
+    errors: list[str] = []
+    unfenced = strip_fenced_code_blocks(body)
+    blocks, visible, unterminated = _extract_blocks_and_visible(unfenced)
+    if unterminated:
+        return {
+            "ok": False,
+            "present": True,
+            "errors": ["unterminated <!-- pr-provenance:v1 comment (missing closing -->)"],
+            "digest": None,
+            "payload": None,
+        }
+    if not blocks:
+        return {
+            "ok": False,
+            "present": False,
+            "errors": ["missing <!-- pr-provenance:v1 ... --> block"],
+            "digest": None,
+            "payload": None,
+        }
+    if len(blocks) > 1:
+        return {
+            "ok": False,
+            "present": True,
+            "errors": ["multiple un-fenced pr-provenance:v1 blocks found"],
+            "digest": None,
+            "payload": None,
+        }
+    raw_inner = blocks[0]
+    if len(raw_inner.encode("utf-8")) > PROV_MAX_BYTES:
+        return {
+            "ok": False,
+            "present": True,
+            "errors": [f"pr-provenance:v1 payload exceeds {PROV_MAX_BYTES} bytes"],
+            "digest": None,
+            "payload": None,
+        }
+    raw_json = raw_inner.strip()
+    if SECRET_RE.search(raw_json):
+        return {
+            "ok": False,
+            "present": True,
+            "errors": ["pr-provenance:v1 payload contains secret-like token"],
+            "digest": None,
+            "payload": None,
+        }
+    if PATH_RE.search(raw_json):
+        return {
+            "ok": False,
+            "present": True,
+            "errors": ["pr-provenance:v1 payload contains local filesystem path"],
+            "digest": None,
+            "payload": None,
+        }
+    if SESSION_ID_RE.search(raw_json):
+        return {
+            "ok": False,
+            "present": True,
+            "errors": ["pr-provenance:v1 payload contains raw session/message ID"],
+            "digest": None,
+            "payload": None,
+        }
+
+    try:
+        payload = json.loads(raw_json)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "present": True,
+            "errors": [f"invalid JSON in pr-provenance:v1: {exc}"],
+            "digest": None,
+            "payload": None,
+        }
+
+    decoded_privacy_errors: list[str] = []
+    _scan_decoded_privacy(payload, decoded_privacy_errors)
+    if decoded_privacy_errors:
+        return {
+            "ok": False,
+            "present": True,
+            "errors": decoded_privacy_errors,
+            "digest": None,
+            "payload": None,
+        }
+
+    if not _check_exact_keys(
+        payload,
+        ("schema_version", "trust", "authorship_mode", "telemetry_status", "missing_reason", "current", "revisions"),
+        "provenance",
+        errors,
+    ):
+        return {"ok": False, "present": True, "errors": errors, "digest": None, "payload": None}
+
+    if not _is_int(payload["schema_version"]) or payload["schema_version"] != PROVENANCE_SCHEMA_VERSION:
+        errors.append("schema_version must be 1")
+    if payload["trust"] != "author_claimed":
+        errors.append('trust must be "author_claimed"')
+    if not _in_enum(payload["authorship_mode"], AUTHORSHIP_MODES):
+        errors.append("authorship_mode invalid")
+    if not _in_enum(payload["telemetry_status"], TELEMETRY_STATUSES):
+        errors.append("telemetry_status invalid")
+
+    if isinstance(payload["telemetry_status"], str) and payload["telemetry_status"] in ("missing", "partial"):
+        if not _in_enum(payload["missing_reason"], MISSING_REASONS):
+            errors.append("missing_reason must be a valid enum when telemetry_status is missing or partial")
+    elif payload["missing_reason"] is not None:
+        errors.append("missing_reason must be null unless telemetry_status is missing or partial")
+
+    cur = payload["current"]
+    if _check_exact_keys(
+        cur,
+        (
+            "head_sha",
+            "base_ref",
+            "merge_base_sha",
+            "observed_base_sha",
+            "change_kind",
+            "recorded_at",
+            "development",
+            "internal_review",
+            "coarse_tokens",
+        ),
+        "current",
+        errors,
+    ):
+        if not isinstance(cur["head_sha"], str) or not SHA_RE.fullmatch(cur["head_sha"]):
+            errors.append("current.head_sha must be a 40-char lowercase hex SHA")
+        if not isinstance(cur["base_ref"], str) or not (1 <= (len(cur["base_ref"].encode("utf-16-le")) // 2) <= 128):
+            errors.append("current.base_ref invalid")
+        if not isinstance(cur["merge_base_sha"], str) or not SHA_RE.fullmatch(cur["merge_base_sha"]):
+            errors.append("current.merge_base_sha must be a 40-char lowercase hex SHA")
+        if cur["observed_base_sha"] is not None and (
+            not isinstance(cur["observed_base_sha"], str) or not SHA_RE.fullmatch(cur["observed_base_sha"])
+        ):
+            errors.append("current.observed_base_sha must be null or 40-char lowercase hex SHA")
+        if not _in_enum(cur["change_kind"], CHANGE_KINDS):
+            errors.append("current.change_kind invalid")
+        if not _is_valid_iso_utc(cur["recorded_at"]):
+            errors.append("current.recorded_at must be a valid ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)")
+
+        if expected_head_sha and cur["head_sha"] != expected_head_sha:
+            errors.append(
+                f"stale head_sha (recorded {str(cur['head_sha'])[:7]} != PR HEAD {expected_head_sha[:7]})"
+            )
+        if expected_base_ref and cur["base_ref"] != expected_base_ref:
+            errors.append(f"base_ref mismatch (recorded {cur['base_ref']} != PR base {expected_base_ref})")
+        if expected_merge_base_sha and cur["merge_base_sha"] != expected_merge_base_sha:
+            errors.append(
+                f"merge_base_sha mismatch (recorded {str(cur['merge_base_sha'])[:7]} != {expected_merge_base_sha[:7]})"
+            )
+
+        dev = cur["development"]
+        if not isinstance(dev, list) or len(dev) > 20:
+            errors.append("current.development must be an array of at most 20 items")
+        else:
+            observed_ai_attempt = False
+            for idx, entry in enumerate(dev):
+                label = f"current.development[{idx}]"
+                if not _check_exact_keys(entry, ("role", "actor_type", "configured", "attempts", "succeeded"), label, errors):
+                    continue
+                if not _in_enum(entry["role"], DEV_ROLES):
+                    errors.append(f"{label}.role invalid")
+                if not _in_enum(entry["actor_type"], ACTOR_TYPES):
+                    errors.append(f"{label}.actor_type invalid")
+                if payload["authorship_mode"] == "manual_only" and entry["actor_type"] != "human":
+                    errors.append(f'{label}.actor_type must be "human" for manual_only PRs')
+                if entry["configured"] is not None:
+                    _validate_model_ref(entry["configured"], f"{label}.configured", errors)
+                if not isinstance(entry["attempts"], list) or len(entry["attempts"]) > 20:
+                    errors.append(f"{label}.attempts must be an array of at most 20 items")
+                else:
+                    for a_idx, att in enumerate(entry["attempts"]):
+                        _validate_attempt_ref(att, f"{label}.attempts[{a_idx}]", errors)
+                if not isinstance(entry["succeeded"], list) or len(entry["succeeded"]) > 10:
+                    errors.append(f"{label}.succeeded must be an array of at most 10 items")
+                else:
+                    for s_idx, s_ref in enumerate(entry["succeeded"]):
+                        if _validate_model_ref(s_ref, f"{label}.succeeded[{s_idx}]", errors) and isinstance(
+                            entry["attempts"], list
+                        ):
+                            if not _matches_succeeded_attempt(s_ref, entry["attempts"]):
+                                errors.append(f"{label}.succeeded[{s_idx}] has no matching succeeded attempt")
+                if entry["actor_type"] == "human":
+                    if (
+                        entry["configured"] is not None
+                        or (isinstance(entry["attempts"], list) and len(entry["attempts"]) > 0)
+                        or (isinstance(entry["succeeded"], list) and len(entry["succeeded"]) > 0)
+                    ):
+                        errors.append(f"{label} human entries must not carry AI model configured/attempts/succeeded")
+                elif isinstance(entry["attempts"], list) and len(entry["attempts"]) > 0:
+                    observed_ai_attempt = True
+            if payload["authorship_mode"] == "ai_assisted":
+                if len(dev) == 0:
+                    errors.append("current.development must be non-empty when authorship_mode is ai_assisted")
+                elif payload["telemetry_status"] == "auto_collected" and not observed_ai_attempt:
+                    errors.append("auto_collected ai_assisted PR must record at least one observed model attempt")
+
+        ir = cur["internal_review"]
+        if _check_exact_keys(ir, ("mode", "strategy", "passes"), "current.internal_review", errors):
+            if not _in_enum(ir["mode"], REVIEW_MODES):
+                errors.append("current.internal_review.mode invalid")
+            if not _in_enum(ir["strategy"], REVIEW_STRATEGIES):
+                errors.append("current.internal_review.strategy invalid")
+            if payload["authorship_mode"] == "manual_only" and not _in_enum(ir["mode"], MANUAL_REVIEW_MODES):
+                errors.append("manual_only PR cannot declare AI internal_review mode")
+            passes = ir["passes"]
+            if not isinstance(passes, list) or len(passes) > 12:
+                errors.append("current.internal_review.passes must be an array of at most 12 items")
+            else:
+                if ir["mode"] == "none":
+                    if len(passes) != 0:
+                        errors.append("current.internal_review.passes must be empty when mode is none")
+                    if ir["strategy"] != "none":
+                        errors.append("current.internal_review.strategy must be none when mode is none")
+                elif isinstance(ir["mode"], str) and ir["mode"] != "unknown" and len(passes) == 0:
+                    errors.append(f"current.internal_review.passes must be non-empty when mode is {ir['mode']}")
+                mode_expected_indep = {
+                    "self_review": "self_same_session",
+                    "independent_subagent": "independent_subagent",
+                    "independent_fresh_session": "independent_fresh_session",
+                    "independent_human_local": "independent_human",
+                }
+                exp_indep = mode_expected_indep.get(ir["mode"]) if isinstance(ir["mode"], str) else None
+                for idx, p in enumerate(passes):
+                    label = f"current.internal_review.passes[{idx}]"
+                    if not _check_exact_keys(
+                        p,
+                        (
+                            "pass",
+                            "role",
+                            "independence",
+                            "scope",
+                            "head_sha",
+                            "configured",
+                            "attempts",
+                            "succeeded",
+                            "coverage",
+                            "blocking_findings",
+                        ),
+                        label,
+                        errors,
+                    ):
+                        continue
+                    if not _is_int(p["pass"]) or not (1 <= p["pass"] <= 12):
+                        errors.append(f"{label}.pass must be integer 1..12")
+                    if not _in_enum(p["role"], REVIEW_ROLES):
+                        errors.append(f"{label}.role invalid")
+                    if not _in_enum(p["independence"], INDEPENDENCE_VALUES):
+                        errors.append(f"{label}.independence invalid")
+                    if exp_indep and p["independence"] != exp_indep:
+                        errors.append(f"{label}.independence must be {exp_indep} for mode {ir['mode']}")
+                    if not _in_enum(p["scope"], REVIEW_SCOPES):
+                        errors.append(f"{label}.scope invalid")
+                    if not isinstance(p["head_sha"], str) or not SHA_RE.fullmatch(p["head_sha"]):
+                        errors.append(f"{label}.head_sha must be a 40-char lowercase hex SHA")
+                    if p["configured"] is not None:
+                        _validate_model_ref(p["configured"], f"{label}.configured", errors)
+                    if not isinstance(p["attempts"], list) or len(p["attempts"]) > 20:
+                        errors.append(f"{label}.attempts must be an array of at most 20 items")
+                    else:
+                        for a_idx, att in enumerate(p["attempts"]):
+                            _validate_attempt_ref(att, f"{label}.attempts[{a_idx}]", errors)
+                    if p["succeeded"] is not None:
+                        if _validate_model_ref(p["succeeded"], f"{label}.succeeded", errors) and isinstance(
+                            p["attempts"], list
+                        ):
+                            if not _matches_succeeded_attempt(p["succeeded"], p["attempts"]):
+                                errors.append(f"{label}.succeeded has no matching succeeded attempt")
+                    if p["independence"] == "independent_human":
+                        if (
+                            p["configured"] is not None
+                            or (isinstance(p["attempts"], list) and len(p["attempts"]) > 0)
+                            or p["succeeded"] is not None
+                        ):
+                            errors.append(f"{label} independent_human pass must not carry AI model configured/attempts/succeeded")
+                    if not _in_enum(p["coverage"], COVERAGE_VALUES):
+                        errors.append(f"{label}.coverage invalid")
+                    if p["blocking_findings"] is not None and (
+                        not _is_int(p["blocking_findings"]) or p["blocking_findings"] < 0
+                    ):
+                        errors.append(f"{label}.blocking_findings must be null or a non-negative integer")
+
+        _validate_coarse_tokens(cur["coarse_tokens"], "current.coarse_tokens", errors)
+
+    revisions = payload["revisions"]
+    if not isinstance(revisions, list) or len(revisions) > 50:
+        errors.append("revisions must be an array of at most 50 entries")
+    else:
+        seen_heads: set[str] = set()
+        if isinstance(cur, dict) and isinstance(cur.get("head_sha"), str):
+            seen_heads.add(cur["head_sha"])
+        for idx, rev in enumerate(revisions):
+            label = f"revisions[{idx}]"
+            if not _check_exact_keys(
+                rev,
+                (
+                    "head_sha",
+                    "merge_base_sha",
+                    "change_kind",
+                    "recorded_at",
+                    "dev_succeeded",
+                    "internal_review_mode",
+                    "internal_review_succeeded",
+                    "coarse_tokens",
+                ),
+                label,
+                errors,
+            ):
+                continue
+            if not isinstance(rev["head_sha"], str) or not SHA_RE.fullmatch(rev["head_sha"]):
+                errors.append(f"{label}.head_sha must be a 40-char lowercase hex SHA")
+            elif rev["head_sha"] in seen_heads:
+                errors.append(f"{label}.head_sha duplicates current or an earlier revision")
+            else:
+                seen_heads.add(rev["head_sha"])
+            if not isinstance(rev["merge_base_sha"], str) or not SHA_RE.fullmatch(rev["merge_base_sha"]):
+                errors.append(f"{label}.merge_base_sha must be a 40-char lowercase hex SHA")
+            if not _in_enum(rev["change_kind"], CHANGE_KINDS):
+                errors.append(f"{label}.change_kind invalid")
+            if not _is_valid_iso_utc(rev["recorded_at"]):
+                errors.append(f"{label}.recorded_at must be a valid ISO-8601 UTC timestamp")
+            if not isinstance(rev["dev_succeeded"], list) or len(rev["dev_succeeded"]) > 10:
+                errors.append(f"{label}.dev_succeeded must be an array of at most 10 items")
+            else:
+                for d_idx, d in enumerate(rev["dev_succeeded"]):
+                    d_label = f"{label}.dev_succeeded[{d_idx}]"
+                    if _check_exact_keys(d, ("role", "provider", "model", "effort"), d_label, errors):
+                        if not _in_enum(d["role"], DEV_ROLES):
+                            errors.append(f"{d_label}.role invalid")
+                        if not isinstance(d["provider"], str) or not PROVIDER_RE.fullmatch(d["provider"]):
+                            errors.append(f"{d_label}.provider invalid")
+                        if not isinstance(d["model"], str) or not MODEL_RE.fullmatch(d["model"]):
+                            errors.append(f"{d_label}.model invalid")
+                        if not isinstance(d["effort"], str) or not EFFORT_RE.fullmatch(d["effort"]):
+                            errors.append(f"{d_label}.effort invalid")
+            if not _in_enum(rev["internal_review_mode"], REVIEW_MODES):
+                errors.append(f"{label}.internal_review_mode invalid")
+            if not isinstance(rev["internal_review_succeeded"], list) or len(rev["internal_review_succeeded"]) > 10:
+                errors.append(f"{label}.internal_review_succeeded must be an array of at most 10 items")
+            else:
+                for r_idx, r in enumerate(rev["internal_review_succeeded"]):
+                    r_label = f"{label}.internal_review_succeeded[{r_idx}]"
+                    if _check_exact_keys(
+                        r, ("role", "independence", "provider", "model", "effort", "coverage"), r_label, errors
+                    ):
+                        if not _in_enum(r["role"], REVIEW_ROLES):
+                            errors.append(f"{r_label}.role invalid")
+                        if not _in_enum(r["independence"], INDEPENDENCE_VALUES):
+                            errors.append(f"{r_label}.independence invalid")
+                        if not isinstance(r["provider"], str) or not PROVIDER_RE.fullmatch(r["provider"]):
+                            errors.append(f"{r_label}.provider invalid")
+                        if not isinstance(r["model"], str) or not MODEL_RE.fullmatch(r["model"]):
+                            errors.append(f"{r_label}.model invalid")
+                        if not isinstance(r["effort"], str) or not EFFORT_RE.fullmatch(r["effort"]):
+                            errors.append(f"{r_label}.effort invalid")
+                        if not _in_enum(r["coverage"], COVERAGE_VALUES):
+                            errors.append(f"{r_label}.coverage invalid")
+            _validate_coarse_tokens(rev["coarse_tokens"], f"{label}.coarse_tokens", errors)
+
+    if not any(HEADING_LINE_RE.match(line) for line in visible.split("\n")):
+        errors.append("missing visible '## Provenance' heading")
+    if isinstance(cur, dict) and isinstance(cur.get("head_sha"), str) and SHA_RE.fullmatch(cur["head_sha"]):
+        short_sha = cur["head_sha"][:7]
+        if short_sha not in visible.lower():
+            errors.append(f"visible Provenance summary must reference current HEAD {short_sha}")
+
+    if errors:
+        return {"ok": False, "present": True, "errors": errors, "digest": None, "payload": None}
+    return {"ok": True, "present": True, "errors": [], "digest": compute_digest12(payload), "payload": payload}
+
+
+def _classify_error_category(err_type: Any, err_status: Any) -> str:
+    if isinstance(err_type, str) and err_type in _ERROR_TYPE_TO_CATEGORY:
+        return _ERROR_TYPE_TO_CATEGORY[err_type]
+    status = err_status if _is_int(err_status) and 400 <= err_status <= 599 else None
+    if status == 402:
+        return "quota"
+    if status in (401, 403):
+        return "auth"
+    if status == 429:
+        return "http-429"
+    return "unknown"
+
+
+def _load_configured_models(paths: ToolkitPaths | None) -> tuple[dict[str, str] | None, dict[str, dict[str, str]]]:
+    """Read configured default and per-agent models read-only; never mutates or infers usage."""
+    if paths is None:
+        return None, {}
+    merged: dict[str, Any] = {}
+    opencode_cfg = paths.opencode_config_dir / "opencode.json"
+    if opencode_cfg.is_file():
+        try:
+            merged = load_jsonc(opencode_cfg)
+        except Exception:
+            merged = {}
+    if paths.machine_overlay_file.is_file():
+        try:
+            merged = deep_merge(merged, load_jsonc(paths.machine_overlay_file))
+        except Exception:
+            pass
+    default_ref = parse_model_ref(merged.get("model")) if isinstance(merged.get("model"), str) else None
+    by_agent: dict[str, dict[str, str]] = {}
+    agents_map = merged.get("agents")
+    if isinstance(agents_map, dict):
+        for agent_id, cfg in agents_map.items():
+            if isinstance(cfg, dict) and isinstance(cfg.get("model"), str):
+                ref = parse_model_ref(cfg["model"])
+                if ref:
+                    by_agent[str(agent_id)] = ref
+    return default_ref, by_agent
+
+
+def _git_output(repo: Path, args: list[str]) -> str | None:
+    res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        return None
+    out = res.stdout.strip()
+    return out or None
+
+
+def _git_remotes(repo: Path) -> set[str]:
+    raw = _git_output(repo, ["remote"])
+    return {line.strip() for line in (raw or "").splitlines() if line.strip()}
+
+
+def resolve_git_shas(
+    repo: Path,
+    *,
+    base_ref: str | None = None,
+    base_branch_name: str | None = None,
+    head_rev: str = "HEAD",
+) -> dict[str, str | None]:
+    repo = repo.resolve()
+    head_sha = _git_output(repo, ["rev-parse", f"{head_rev}^{{commit}}"])
+    if not head_sha or not SHA_RE.fullmatch(head_sha):
+        raise ValueError(f"Unable to resolve git commit SHA for {head_rev!r} in {repo}")
+
+    remotes = _git_remotes(repo)
+    resolved_base_input = base_ref
+    if not resolved_base_input:
+        sym = _git_output(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        if sym and sym.startswith("origin/"):
+            resolved_base_input = sym[len("origin/") :]
+        else:
+            for candidate in ("main", "master"):
+                if _git_output(repo, ["rev-parse", "--verify", f"refs/heads/{candidate}"]) or _git_output(
+                    repo, ["rev-parse", "--verify", f"refs/remotes/origin/{candidate}"]
+                ):
+                    resolved_base_input = candidate
+                    break
+    if not resolved_base_input:
+        raise ValueError("Unable to infer base branch; pass --base <ref> explicitly")
+
+    # Separate the git revision used for commit resolution from the PR target branch name serialized
+    # into current.base_ref (e.g. --base upstream/main resolves refs/remotes/upstream/main -> base_ref "main").
+    lookup_candidates: list[str] = []
+    serialized_base_ref = base_branch_name
+    if resolved_base_input.startswith("refs/remotes/"):
+        rest = resolved_base_input[len("refs/remotes/") :]
+        lookup_candidates.append(resolved_base_input)
+        if not serialized_base_ref:
+            serialized_base_ref = rest.split("/", 1)[1] if "/" in rest else rest
+    elif resolved_base_input.startswith("refs/heads/"):
+        lookup_candidates.append(resolved_base_input)
+        if not serialized_base_ref:
+            serialized_base_ref = resolved_base_input[len("refs/heads/") :]
+    elif "/" in resolved_base_input and resolved_base_input.split("/", 1)[0] in remotes:
+        remote_name, branch_part = resolved_base_input.split("/", 1)
+        lookup_candidates.extend([f"refs/remotes/{remote_name}/{branch_part}", resolved_base_input])
+        if not serialized_base_ref:
+            serialized_base_ref = branch_part
+    else:
+        lookup_candidates.extend(
+            [f"refs/remotes/origin/{resolved_base_input}", f"refs/heads/{resolved_base_input}", resolved_base_input]
+        )
+        if not serialized_base_ref:
+            serialized_base_ref = resolved_base_input
+
+    base_tip: str | None = None
+    for ref_cand in lookup_candidates:
+        sha = _git_output(repo, ["rev-parse", f"{ref_cand}^{{commit}}"])
+        if sha and SHA_RE.fullmatch(sha):
+            base_tip = sha
+            break
+    if not base_tip:
+        raise ValueError(f"Unable to resolve base commit for {resolved_base_input!r}")
+
+    merge_base = _git_output(repo, ["merge-base", base_tip, head_sha])
+    if not merge_base or not SHA_RE.fullmatch(merge_base):
+        raise ValueError(f"Unable to resolve merge-base between {resolved_base_input!r} and {head_rev!r}")
+
+    return {
+        "head_sha": head_sha,
+        "base_ref": serialized_base_ref,
+        "merge_base_sha": merge_base,
+        "observed_base_sha": base_tip,
+    }
+
+
+def _resolve_pr_commits(repo: Path, merge_base_sha: str, head_sha: str) -> list[tuple[str, int]]:
+    """Return ordered (sha, commit_time_ms) tuples for commits in merge_base..head."""
+    raw = _git_output(repo, ["log", "--reverse", "--format=%H %ct", f"{merge_base_sha}..{head_sha}"])
+    if not raw:
+        return []
+    commits: list[tuple[str, int]] = []
+    for line in raw.splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2 and SHA_RE.fullmatch(parts[0]) and parts[1].isdigit():
+            commits.append((parts[0], int(parts[1]) * 1000))
+    return commits
+
+
+def _hash_msg_id(msg_id: str) -> str:
+    return hashlib.sha256(msg_id.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> tuple[int | None, set[str]]:
+    """Read exact millisecond completion watermark & hashed message IDs from private 0600 ledger if present."""
+    if paths is None or not head_sha:
+        return None, set()
+    ledger = default_local_ledger_path(paths)
+    if not ledger.is_file() or ledger.is_symlink():
+        return None, set()
+    watermark_ms: int | None = None
+    seen_hashes: set[str] = set()
+    try:
+        for line in ledger.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            prov = row.get("provenance") if isinstance(row, dict) else None
+            cur = prov.get("current") if isinstance(prov, dict) else None
+            lm = row.get("local_metrics") if isinstance(row, dict) else None
+            if isinstance(cur, dict) and cur.get("head_sha") == head_sha and isinstance(lm, dict):
+                wm = lm.get("watermark_done_ms")
+                if _is_int(wm):
+                    watermark_ms = wm
+                hashes = lm.get("included_msg_hashes")
+                if isinstance(hashes, list):
+                    seen_hashes.update(h for h in hashes if isinstance(h, str))
+    except Exception:
+        return None, set()
+    return watermark_ms, seen_hashes
+
+
+def _collect_sessions_readonly(
+    db_path: Path,
+    root_session_ids: list[str],
+    *,
+    since_ms: int | None = None,
+) -> dict[str, Any]:
+    """Read strictly structural model/attempt/token/cost rows for root sessions + child subagents."""
+    if not db_path.is_file():
+        return {"found": False, "reason": "no_local_db"}
+
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON")
+        all_rows = [
+            dict(r)
+            for r in conn.execute("SELECT id, parent_id, agent, model, time_created FROM session_v2").fetchall()
+        ]
+        by_id = {r["id"]: r for r in all_rows}
+        children_of: dict[str, list[str]] = defaultdict(list)
+        for r in all_rows:
+            if r["parent_id"]:
+                children_of[r["parent_id"]].append(r["id"])
+
+        deduped_roots: list[str] = []
+        for sid in root_session_ids:
+            if sid not in deduped_roots:
+                deduped_roots.append(sid)
+
+        missing_roots = [sid for sid in deduped_roots if sid not in by_id]
+        present_roots = [sid for sid in deduped_roots if sid in by_id]
+
+        selected_ids: list[str] = []
+        seen: set[str] = set()
+        root_of: dict[str, str] = {}
+        stack: list[tuple[str, str]] = [(sid, sid) for sid in present_roots]
+        while stack:
+            sid, root_sid = stack.pop(0)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            selected_ids.append(sid)
+            root_of[sid] = root_sid
+            for child in sorted(children_of.get(sid, []), key=lambda cid: by_id[cid].get("time_created") or 0):
+                if child not in seen:
+                    stack.append((child, root_sid))
+
+        if not selected_ids:
+            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": missing_roots}
+
+        placeholders = ",".join("?" for _ in selected_ids)
+        params: list[Any] = list(selected_ids)
+        # Filter by completion timestamp (falling back to creation time) so turns that were in flight
+        # during an earlier collection and completed afterward are captured exactly once.
+        since_clause = ""
+        if since_ms is not None:
+            since_clause = (
+                " AND COALESCE("
+                "CASE WHEN json_type(data, '$.time.completed') IN ('integer','real') "
+                "THEN CAST(json_extract(data, '$.time.completed') AS INTEGER) ELSE NULL END, "
+                "time_created) > ?"
+            )
+            params.append(since_ms)
+
+        # Project strictly scalar/structural fields in SQL; NEVER retrieve prompts, assistant content, or raw error text.
+        msg_query = f"""
+            SELECT
+                id,
+                session_id,
+                time_created,
+                COALESCE(json_extract(data, '$.agent'), json_extract(data, '$.agentID')) AS agent,
+                COALESCE(json_extract(data, '$.model.providerID'), json_extract(data, '$.providerID')) AS provider_id,
+                COALESCE(
+                    json_extract(data, '$.model.id'),
+                    json_extract(data, '$.model.modelID'),
+                    json_extract(data, '$.modelID'),
+                    CASE WHEN json_type(data, '$.model') = 'text' THEN json_extract(data, '$.model') ELSE NULL END
+                ) AS model_id,
+                json_extract(data, '$.model.variant') AS variant,
+                json_extract(data, '$.finish') AS finish,
+                json_extract(data, '$.error.type') AS error_type,
+                json_extract(data, '$.error.status') AS error_status,
+                json_extract(data, '$.time.completed') AS time_completed,
+                COALESCE(json_extract(data, '$.tokens.input'), 0) AS tok_in,
+                COALESCE(json_extract(data, '$.tokens.output'), 0) AS tok_out,
+                COALESCE(json_extract(data, '$.tokens.reasoning'), 0) AS tok_reas,
+                COALESCE(json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cacheRead'), 0) AS tok_cread,
+                COALESCE(json_extract(data, '$.tokens.cache.write'), json_extract(data, '$.tokens.cacheWrite'), 0) AS tok_cwrite,
+                COALESCE(json_extract(data, '$.cost'), 0.0) AS cost_usd
+            FROM session_message
+            WHERE type = 'assistant'
+              AND session_id IN ({placeholders})
+              {since_clause}
+              AND json_valid(data)
+              AND json_type(data) = 'object'
+            ORDER BY time_created ASC, id ASC
+        """
+        rows = [dict(r) for r in conn.execute(msg_query, params).fetchall()]
+
+        # Identify every selected session that EVER participated in development (across its full history)
+        # so switching a dev session's agent to reviewer is classified as self_same_session, never fresh!
+        dev_hist_query = f"""
+            SELECT DISTINCT session_id, COALESCE(json_extract(data, '$.agent'), json_extract(data, '$.agentID')) AS agent
+            FROM session_message
+            WHERE type = 'assistant'
+              AND session_id IN ({placeholders})
+              AND json_valid(data)
+              AND json_type(data) = 'object'
+        """
+        dev_sessions: set[str] = set()
+        for drow in conn.execute(dev_hist_query, selected_ids).fetchall():
+            dsid = drow["session_id"]
+            dagent = str(drow["agent"] or (by_id.get(dsid) or {}).get("agent") or "unknown").strip() or "unknown"
+            if dagent not in _REVIEW_AGENT_TO_ROLE:
+                dev_sessions.add(dsid)
+
+        # Read strictly timestamps/IDs of user-turn boundaries (NEVER `data`) to segment continued review passes.
+        user_turns_query = f"""
+            SELECT session_id, time_created, id
+            FROM session_message
+            WHERE type = 'user'
+              AND session_id IN ({placeholders})
+            ORDER BY time_created ASC, id ASC
+        """
+        user_turns_by_session: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        for urow in conn.execute(user_turns_query, selected_ids).fetchall():
+            user_turns_by_session[urow["session_id"]].append((int(urow["time_created"] or 0), str(urow["id"] or "")))
+
+        # Identify any terminal turns completing in the ambiguous 1-second boundary (since_ms - 1000, since_ms]
+        # so un-watermarked second-resolution prior cutoffs explicitly report partial telemetry rather than lossless.
+        ambiguous_boundary = False
+        if since_ms is not None:
+            ambig_query = f"""
+                SELECT 1
+                FROM session_message
+                WHERE type = 'assistant'
+                  AND session_id IN ({placeholders})
+                  AND json_valid(data)
+                  AND json_type(data) = 'object'
+                  AND (
+                    json_extract(data, '$.time.completed') IS NOT NULL
+                    OR json_extract(data, '$.finish') IS NOT NULL
+                    OR json_extract(data, '$.error.type') IS NOT NULL
+                  )
+                  AND COALESCE(
+                    CASE WHEN json_type(data, '$.time.completed') IN ('integer','real')
+                    THEN CAST(json_extract(data, '$.time.completed') AS INTEGER) ELSE NULL END,
+                    time_created
+                  ) > ?
+                  AND COALESCE(
+                    CASE WHEN json_type(data, '$.time.completed') IN ('integer','real')
+                    THEN CAST(json_extract(data, '$.time.completed') AS INTEGER) ELSE NULL END,
+                    time_created
+                  ) <= ?
+                LIMIT 1
+            """
+            ambiguous_boundary = (
+                conn.execute(ambig_query, [*selected_ids, since_ms - 1000, since_ms]).fetchone() is not None
+            )
+
+        return {
+            "found": True,
+            "root_ids": present_roots,
+            "missing_roots": missing_roots,
+            "root_of": root_of,
+            "dev_sessions": dev_sessions,
+            "ambiguous_boundary": ambiguous_boundary,
+            "sessions": {sid: by_id[sid] for sid in selected_ids},
+            "messages": rows,
+            "user_turns_by_session": dict(user_turns_by_session),
+        }
+    except sqlite3.Error:
+        return {"found": False, "reason": "telemetry_unavailable"}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _collapse_consecutive_attempts(
+    attempts: list[dict[str, Any]], *, max_items: int = 20
+) -> tuple[list[dict[str, Any]], bool]:
+    """Collapse only consecutive identical outcomes so chronological A->B->A ordering is preserved."""
+    collapsed: list[dict[str, Any]] = []
+    last_key: tuple[str, str, str, str, str | None] | None = None
+    for att in attempts:
+        key = (att["provider"], att["model"], att["effort"], att["outcome"], att["failure_category"])
+        if key == last_key:
+            continue
+        last_key = key
+        collapsed.append(att)
+    if len(collapsed) > max_items:
+        return collapsed[-max_items:], True
+    return collapsed, False
+
+
+def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: str) -> list[dict[str, Any]]:
+    if not isinstance(prior_payload, dict):
+        return []
+    revs: list[dict[str, Any]] = []
+    seen: set[str] = {new_head_sha}
+    for old_rev in prior_payload.get("revisions") or []:
+        if isinstance(old_rev, dict) and isinstance(old_rev.get("head_sha"), str):
+            h = old_rev["head_sha"]
+            if SHA_RE.fullmatch(h) and h not in seen:
+                seen.add(h)
+                revs.append(old_rev)
+    prior_cur = prior_payload.get("current")
+    if isinstance(prior_cur, dict) and isinstance(prior_cur.get("head_sha"), str):
+        ph = prior_cur["head_sha"]
+        if SHA_RE.fullmatch(ph) and ph not in seen:
+            dev_succeeded: list[dict[str, str]] = []
+            for d in prior_cur.get("development") or []:
+                if not isinstance(d, dict):
+                    continue
+                role = d.get("role")
+                for s in d.get("succeeded") or []:
+                    if isinstance(s, dict) and _in_enum(role, DEV_ROLES):
+                        dev_succeeded.append(
+                            {
+                                "role": role,
+                                "provider": str(s.get("provider") or "unknown"),
+                                "model": str(s.get("model") or "unknown"),
+                                "effort": str(s.get("effort") or "unknown"),
+                            }
+                        )
+            ir = prior_cur.get("internal_review") if isinstance(prior_cur.get("internal_review"), dict) else {}
+            ir_mode = str(ir.get("mode") or "unknown")
+            if ir_mode not in REVIEW_MODES:
+                ir_mode = "unknown"
+            # Archive ONLY review passes whose head_sha actually matches the archived revision ph.
+            ir_succeeded: list[dict[str, str]] = []
+            for p in ir.get("passes") or []:
+                if not isinstance(p, dict) or p.get("head_sha") != ph:
+                    continue
+                s = p.get("succeeded")
+                if isinstance(s, dict):
+                    ir_succeeded.append(
+                        {
+                            "role": str(p.get("role") or "other"),
+                            "independence": str(p.get("independence") or "unknown"),
+                            "provider": str(s.get("provider") or "unknown"),
+                            "model": str(s.get("model") or "unknown"),
+                            "effort": str(s.get("effort") or "unknown"),
+                            "coverage": str(p.get("coverage") or "unconfirmed"),
+                        }
+                    )
+            revs.append(
+                {
+                    "head_sha": ph,
+                    "merge_base_sha": str(prior_cur.get("merge_base_sha") or ph),
+                    "change_kind": str(prior_cur.get("change_kind") or "initial"),
+                    "recorded_at": str(prior_cur.get("recorded_at") or "1970-01-01T00:00:00Z"),
+                    "dev_succeeded": dev_succeeded[:10],
+                    "internal_review_mode": ir_mode if ir_succeeded or ir_mode == "none" else "unknown",
+                    "internal_review_succeeded": ir_succeeded[:10],
+                    "coarse_tokens": prior_cur.get("coarse_tokens"),
+                }
+            )
+    return revs[-50:]
+
+
+def _load_validated_prior_payload(prior_body: str | None) -> dict[str, Any] | None:
+    """Validate prior_body strictly; return None only when no provenance block is present."""
+    if not prior_body:
+        return None
+    vres = validate_pr_provenance_body(prior_body)
+    if not vres["present"]:
+        return None
+    if not vres["ok"] or not isinstance(vres["payload"], dict):
+        raise ValueError(f"Invalid prior provenance block in --prior-body: {'; '.join(vres['errors'])}")
+    return vres["payload"]
+
+
+def _infer_pass_head_sha(
+    *,
+    explicit_review_head: str | None,
+    head_sha: str,
+    pass_start_ms: int,
+    pass_end_ms: int,
+    pr_commits: list[tuple[str, int]],
+) -> str:
+    """Resolve the reviewed commit SHA without guessing across ambiguous multi-commit boundaries."""
+    if explicit_review_head:
+        return explicit_review_head
+    if len(pr_commits) <= 1:
+        return head_sha
+    head_commit_ms = pr_commits[-1][1]
+    if pass_start_ms >= head_commit_ms and pass_end_ms >= head_commit_ms:
+        return head_sha
+    raise ValueError(
+        "Ambiguous review pass SHA across multiple commits in this PR window; "
+        "pass --review-head <sha> or --since <ISO-UTC> to attribute the reviewed snapshot explicitly."
+    )
+
+
+def _build_self_review_pass(
+    *,
+    pass_num: int,
+    head_sha: str,
+    scope: str,
+    coverage: str,
+    blocking_findings: int | None,
+) -> dict[str, Any]:
+    """Explicit author self-review declaration (never fabricates model attempt telemetry)."""
+    return {
+        "pass": pass_num,
+        "role": "self_review",
+        "independence": "self_same_session",
+        "scope": scope,
+        "head_sha": head_sha,
+        "configured": None,
+        "attempts": [],
+        "succeeded": None,
+        "coverage": coverage,
+        "blocking_findings": blocking_findings,
+    }
+
+
+def _infer_review_mode_and_strategy(
+    passes: list[dict[str, Any]],
+    *,
+    override_mode: str | None,
+    override_strategy: str | None,
+    default_when_empty: tuple[str, str] = ("none", "none"),
+) -> tuple[str, str, list[dict[str, Any]]]:
+    if not passes:
+        mode = override_mode or default_when_empty[0]
+        strategy = override_strategy or (default_when_empty[1] if mode != "none" else "none")
+        if mode == "none":
+            strategy = "none"
+        return mode, strategy, []
+
+    indeps = {p["independence"] for p in passes}
+    if len(indeps) > 1:
+        inferred_mode = "mixed"
+    else:
+        only_indep = next(iter(indeps))
+        inferred_mode = {
+            "self_same_session": "self_review",
+            "independent_subagent": "independent_subagent",
+            "independent_fresh_session": "independent_fresh_session",
+            "independent_human": "independent_human_local",
+        }.get(only_indep, "unknown")
+
+    indep_passes = [p for p in passes if p["independence"] in ("independent_subagent", "independent_fresh_session")]
+    roles_seen = {p["role"] for p in indep_passes}
+    if len(indep_passes) >= 2 and len(roles_seen) == 1:
+        inferred_strategy = "bounded_2pass"
+    elif {"code_reviewer", "security_reviewer"}.issubset(roles_seen):
+        inferred_strategy = "dual_code_and_security"
+    elif "security_reviewer" in roles_seen:
+        inferred_strategy = "single_pass_security"
+    elif "code_reviewer" in roles_seen:
+        inferred_strategy = "single_pass_code"
+    else:
+        inferred_strategy = "custom"
+
+    final_mode = override_mode or inferred_mode
+    final_strategy = override_strategy or inferred_strategy
+    if final_mode == "none":
+        return "none", "none", []
+    return final_mode, final_strategy, passes
+
+
+def collect_pr_provenance(
+    *,
+    repo: Path = Path("."),
+    base_ref: str | None = None,
+    base_branch_name: str | None = None,
+    head_rev: str = "HEAD",
+    session_ids: list[str] | None = None,
+    db_path: Path | None = None,
+    paths: ToolkitPaths | None = None,
+    manual_only: bool = False,
+    missing_telemetry: str | None = None,
+    change_kind: str | None = None,
+    review_mode: str | None = None,
+    review_strategy: str | None = None,
+    review_scope: str = "full_diff",
+    review_coverage: str = "unconfirmed",
+    blocking_findings: int | None = None,
+    self_reviewed: bool = False,
+    prior_body: str | None = None,
+    since_iso: str | None = None,
+    review_head_rev: str | None = None,
+) -> dict[str, Any]:
+    """Collect a validated pr-provenance:v1 record plus private local-only metrics."""
+    shas = resolve_git_shas(repo, base_ref=base_ref, base_branch_name=base_branch_name, head_rev=head_rev)
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_ms = int(now_dt.timestamp() * 1000)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    prior_payload = _load_validated_prior_payload(prior_body)
+    revisions = _archive_prior_revision(prior_payload, shas["head_sha"])
+    resolved_change_kind = change_kind or ("fix_round" if revisions else "initial")
+    if not _in_enum(resolved_change_kind, CHANGE_KINDS):
+        raise ValueError(f"Unsupported change_kind: {resolved_change_kind!r}")
+    if not _in_enum(review_scope, REVIEW_SCOPES):
+        raise ValueError(f"Unsupported review_scope: {review_scope!r}")
+    if not _in_enum(review_coverage, COVERAGE_VALUES):
+        raise ValueError(f"Unsupported review_coverage: {review_coverage!r}")
+
+    explicit_review_head: str | None = None
+    if review_head_rev:
+        rsha = _git_output(repo.resolve(), ["rev-parse", f"{review_head_rev}^{{commit}}"])
+        if not rsha or not SHA_RE.fullmatch(rsha):
+            raise ValueError(f"Unable to resolve --review-head commit SHA for {review_head_rev!r}")
+        explicit_review_head = rsha
+
+    # Bound current-revision telemetry by completion timestamp:
+    # 1. Explicit --since wins.
+    # 2. Otherwise use exact private local-ledger millisecond watermark & hashed message IDs for the
+    #    previous revision when present (captures same-second & previously in-flight turns exactly once).
+    # 3. Otherwise fall back to the previous revision's whole-second recorded_at (which is ceil-rounded
+    #    above prior included completion times, so exact `> since_ms` avoids dropping later same-second turns).
+    since_ms: int | None = None
+    excluded_msg_hashes: set[str] = set()
+    used_coarse_prior_cutoff = False
+    if since_iso is not None:
+        since_ms = _parse_iso_utc_ms(since_iso)
+    elif prior_payload is not None:
+        prior_cur = prior_payload["current"]
+        boundary_rev = prior_cur if prior_cur["head_sha"] != shas["head_sha"] else (revisions[-1] if revisions else None)
+        if boundary_rev is not None:
+            wm_ms, wm_hashes = _load_local_watermark(paths, boundary_rev.get("head_sha"))
+            if wm_ms is not None:
+                since_ms = wm_ms
+                excluded_msg_hashes = wm_hashes
+            else:
+                since_ms = _parse_iso_utc_ms(boundary_rev["recorded_at"])
+                used_coarse_prior_cutoff = True
+
+    exact_tokens: dict[str, int] = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
+    exact_cost_usd: float = 0.0
+
+    if manual_only:
+        ir_passes: list[dict[str, Any]] = []
+        target_mode = review_mode or ("self_review" if self_reviewed else "none")
+        if target_mode == "self_review" or (self_reviewed and target_mode == "mixed"):
+            ir_passes.append(
+                _build_self_review_pass(
+                    pass_num=len(ir_passes) + 1,
+                    head_sha=explicit_review_head or shas["head_sha"],
+                    scope=review_scope,
+                    coverage=review_coverage,
+                    blocking_findings=blocking_findings,
+                )
+            )
+        if target_mode == "independent_human_local":
+            ir_passes.append(
+                {
+                    "pass": len(ir_passes) + 1,
+                    "role": "human",
+                    "independence": "independent_human",
+                    "scope": review_scope,
+                    "head_sha": explicit_review_head or shas["head_sha"],
+                    "configured": None,
+                    "attempts": [],
+                    "succeeded": None,
+                    "coverage": review_coverage,
+                    "blocking_findings": blocking_findings,
+                }
+            )
+        ir_mode, ir_strategy, ir_passes = _infer_review_mode_and_strategy(
+            ir_passes,
+            override_mode=review_mode,
+            override_strategy=review_strategy,
+            default_when_empty=("none", "none"),
+        )
+        payload: dict[str, Any] = {
+            "schema_version": PROVENANCE_SCHEMA_VERSION,
+            "trust": "author_claimed",
+            "authorship_mode": "manual_only",
+            "telemetry_status": "manual_declared",
+            "missing_reason": None,
+            "current": {
+                "head_sha": shas["head_sha"],
+                "base_ref": shas["base_ref"],
+                "merge_base_sha": shas["merge_base_sha"],
+                "observed_base_sha": shas["observed_base_sha"],
+                "change_kind": resolved_change_kind,
+                "recorded_at": now_iso,
+                "development": [
+                    {
+                        "role": "human_manual",
+                        "actor_type": "human",
+                        "configured": None,
+                        "attempts": [],
+                        "succeeded": [],
+                    }
+                ],
+                "internal_review": {"mode": ir_mode, "strategy": ir_strategy, "passes": ir_passes},
+                "coarse_tokens": None,
+            },
+            "revisions": revisions,
+        }
+        return {
+            "payload": payload,
+            "digest": compute_digest12(payload),
+            "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
+        }
+
+    def _build_missing_result(reason: str) -> dict[str, Any]:
+        if not _in_enum(reason, MISSING_REASONS):
+            raise ValueError(f"Unsupported missing_telemetry reason: {reason!r}")
+        ir_passes_m: list[dict[str, Any]] = []
+        if self_reviewed:
+            ir_passes_m.append(
+                _build_self_review_pass(
+                    pass_num=1,
+                    head_sha=explicit_review_head or shas["head_sha"],
+                    scope=review_scope,
+                    coverage=review_coverage,
+                    blocking_findings=blocking_findings,
+                )
+            )
+        ir_mode_m, ir_strategy_m, ir_passes_m = _infer_review_mode_and_strategy(
+            ir_passes_m,
+            override_mode=review_mode,
+            override_strategy=review_strategy,
+            default_when_empty=("unknown", "unknown"),
+        )
+        miss_payload = {
+            "schema_version": PROVENANCE_SCHEMA_VERSION,
+            "trust": "author_claimed",
+            "authorship_mode": "ai_assisted",
+            "telemetry_status": "missing",
+            "missing_reason": reason,
+            "current": {
+                "head_sha": shas["head_sha"],
+                "base_ref": shas["base_ref"],
+                "merge_base_sha": shas["merge_base_sha"],
+                "observed_base_sha": shas["observed_base_sha"],
+                "change_kind": resolved_change_kind,
+                "recorded_at": now_iso,
+                "development": [
+                    {
+                        "role": "primary_author",
+                        "actor_type": "ai",
+                        "configured": None,
+                        "attempts": [],
+                        "succeeded": [{"provider": "unknown", "model": "unknown", "effort": "unknown"}],
+                    }
+                ],
+                "internal_review": {
+                    "mode": ir_mode_m,
+                    "strategy": ir_strategy_m,
+                    "passes": ir_passes_m,
+                },
+                "coarse_tokens": None,
+            },
+            "revisions": revisions,
+        }
+        return {
+            "payload": miss_payload,
+            "digest": compute_digest12(miss_payload),
+            "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
+        }
+
+    if missing_telemetry is not None:
+        return _build_missing_result(missing_telemetry)
+
+    # Auto-collect strictly read-only from OpenCode V2 SQLite.
+    roots = [s.strip() for s in (session_ids or []) if s and s.strip()]
+    if not roots and os.environ.get("OPENCODE_SESSION_ID"):
+        roots = [os.environ["OPENCODE_SESSION_ID"].strip()]
+
+    target_db = db_path or default_opencode_db()
+    collected = (
+        _collect_sessions_readonly(target_db, roots, since_ms=since_ms)
+        if roots
+        else {"found": False, "reason": "telemetry_unavailable"}
+    )
+
+    if not collected.get("found") or not collected.get("messages"):
+        reason = collected.get("reason") or "telemetry_unavailable"
+        if not _in_enum(reason, MISSING_REASONS):
+            reason = "telemetry_unavailable"
+        return _build_missing_result(reason)
+
+    default_cfg_model, agent_cfg_models = _load_configured_models(paths)
+    sessions_map: dict[str, dict[str, Any]] = collected["sessions"]
+    dev_sessions: set[str] = collected.get("dev_sessions") or set()
+    root_of: dict[str, str] = collected["root_of"]
+    present_roots: list[str] = collected["root_ids"]
+    missing_roots: list[str] = collected.get("missing_roots") or []
+    user_turns_by_session: dict[str, list[tuple[int, str]]] = collected.get("user_turns_by_session") or {}
+    root_ids_set = set(present_roots)
+
+    dev_attempts_by_role: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    dev_agent_by_role: dict[str, str] = {}
+    dev_message_times_ms: list[int] = []
+    # Segment reviewer sessions by user-turn boundaries so continued subagent passes stay distinct.
+    review_pass_buckets: dict[tuple[str, int], dict[str, Any]] = {}
+    review_bucket_order: list[tuple[str, int]] = []
+    roots_with_terminal_rows: set[str] = set()
+    terminal_row_count = 0
+    max_included_done_ms = 0
+    included_msg_hashes: list[str] = []
+
+    for row in collected["messages"]:
+        msg_hash = _hash_msg_id(str(row["id"] or ""))
+        if msg_hash in excluded_msg_hashes:
+            continue
+        err_type = row["error_type"]
+        err_status = row["error_status"]
+        finish = row["finish"]
+        if err_type == "aborted" or finish == "aborted":
+            outcome = "aborted"
+            fcat: str | None = "aborted"
+        elif err_type is not None or finish == "error":
+            outcome = "failed"
+            fcat = _classify_error_category(err_type, err_status)
+        elif row["time_completed"] is not None or finish is not None:
+            outcome = "succeeded"
+            fcat = None
+        else:
+            # Skip unfinished/streaming in-flight turn (even with partial output tokens).
+            continue
+
+        terminal_row_count += 1
+        included_msg_hashes.append(msg_hash)
+        tc_val = row["time_completed"]
+        done_ms = int(tc_val) if isinstance(tc_val, (int, float)) and not isinstance(tc_val, bool) else int(row["time_created"] or 0)
+        if done_ms > max_included_done_ms:
+            max_included_done_ms = done_ms
+
+        sid = row["session_id"]
+        if sid in root_of:
+            roots_with_terminal_rows.add(root_of[sid])
+        sess = sessions_map.get(sid) or {}
+        agent = str(row["agent"] or sess.get("agent") or "unknown").strip() or "unknown"
+
+        m_ref = parse_model_ref(
+            {
+                "providerID": row["provider_id"],
+                "id": row["model_id"],
+                "variant": row["variant"],
+            }
+        ) or {"provider": "unknown", "model": "unknown", "effort": "unknown"}
+
+        exact_tokens["input"] += int(row["tok_in"] or 0)
+        exact_tokens["output"] += int(row["tok_out"] or 0)
+        exact_tokens["reasoning"] += int(row["tok_reas"] or 0)
+        exact_tokens["cache_read"] += int(row["tok_cread"] or 0)
+        exact_tokens["cache_write"] += int(row["tok_cwrite"] or 0)
+        try:
+            exact_cost_usd += float(row["cost_usd"] or 0.0)
+        except (TypeError, ValueError):
+            pass
+
+        attempt_obj = {
+            "provider": m_ref["provider"],
+            "model": m_ref["model"],
+            "effort": m_ref["effort"],
+            "outcome": outcome,
+            "failure_category": fcat,
+        }
+        msg_time_ms = int(row["time_created"] or 0)
+
+        if agent in _REVIEW_AGENT_TO_ROLE:
+            # Classify strictly from structural session lineage (independent of which sessions were passed):
+            # dev-history session => self_same_session; any child session (parent_id set) => independent_subagent;
+            # standalone top-level reviewer session (parent_id is None) => independent_fresh_session.
+            parent_sid = sess.get("parent_id")
+            if sid in dev_sessions:
+                independence = "self_same_session"
+                rev_role = "self_review"
+            elif parent_sid:
+                independence = "independent_subagent"
+                rev_role = _REVIEW_AGENT_TO_ROLE[agent]
+            else:
+                independence = "independent_fresh_session"
+                rev_role = _REVIEW_AGENT_TO_ROLE[agent]
+
+            turns = user_turns_by_session.get(sid) or []
+            seg_idx = 0
+            seg_user_ms: int | None = None
+            for t_ms, _ in turns:
+                if t_ms <= msg_time_ms:
+                    seg_idx += 1
+                    seg_user_ms = t_ms
+            pass_start_candidate = min(seg_user_ms, msg_time_ms) if seg_user_ms is not None else msg_time_ms
+            bkey = (sid, seg_idx)
+            if bkey not in review_pass_buckets:
+                review_pass_buckets[bkey] = {
+                    "agent": agent,
+                    "role": rev_role,
+                    "independence": independence,
+                    "attempts": [],
+                    "first_ms": pass_start_candidate,
+                    "last_ms": max(msg_time_ms, done_ms),
+                }
+                review_bucket_order.append(bkey)
+            review_pass_buckets[bkey]["attempts"].append(attempt_obj)
+            if pass_start_candidate < review_pass_buckets[bkey]["first_ms"]:
+                review_pass_buckets[bkey]["first_ms"] = pass_start_candidate
+            if max(msg_time_ms, done_ms) > review_pass_buckets[bkey]["last_ms"]:
+                review_pass_buckets[bkey]["last_ms"] = max(msg_time_ms, done_ms)
+        else:
+            dev_message_times_ms.append(msg_time_ms)
+            role = _AGENT_TO_DEV_ROLE.get(agent, "primary_author" if sid in root_ids_set else "other")
+            if resolved_change_kind == "fix_round" and role == "primary_author":
+                role = "fix_round"
+            dev_attempts_by_role[role].append(attempt_obj)
+            dev_agent_by_role.setdefault(role, agent)
+
+    # Determine missing/partial telemetry AFTER filtering in-flight and out-of-window turns.
+    if terminal_row_count == 0:
+        return _build_missing_result("telemetry_unavailable")
+
+    empty_roots = [sid for sid in present_roots if sid not in roots_with_terminal_rows]
+    has_incomplete_roots = bool(missing_roots or empty_roots)
+
+    truncated_telemetry = False
+    development_entries: list[dict[str, Any]] = []
+    for role, raw_attempts in dev_attempts_by_role.items():
+        collapsed, att_trunc = _collapse_consecutive_attempts(raw_attempts, max_items=20)
+        if att_trunc:
+            truncated_telemetry = True
+        succeeded_refs: list[dict[str, str]] = []
+        seen_s: set[tuple[str, str, str]] = set()
+        for a in collapsed:
+            if a["outcome"] == "succeeded":
+                k = (a["provider"], a["model"], a["effort"])
+                if k not in seen_s:
+                    seen_s.add(k)
+                    succeeded_refs.append({"provider": a["provider"], "model": a["model"], "effort": a["effort"]})
+        if len(succeeded_refs) > 10:
+            succeeded_refs = succeeded_refs[-10:]
+            truncated_telemetry = True
+        agent_key = dev_agent_by_role.get(role, "")
+        cfg_ref = agent_cfg_models.get(agent_key) or (default_cfg_model if agent_key in ("build", "plan") else None)
+        development_entries.append(
+            {
+                "role": role,
+                "actor_type": "ai",
+                "configured": cfg_ref,
+                "attempts": collapsed,
+                "succeeded": succeeded_refs,
+            }
+        )
+
+    observed_dev_telemetry = bool(development_entries)
+    if len(development_entries) > 20:
+        development_entries = development_entries[-20:]
+        truncated_telemetry = True
+    if not development_entries:
+        # Only reviewer session(s) had telemetry in this window -> mark partial, never fabricate dev attempts.
+        development_entries.append(
+            {
+                "role": "primary_author",
+                "actor_type": "ai",
+                "configured": default_cfg_model,
+                "attempts": [],
+                "succeeded": [{"provider": "unknown", "model": "unknown", "effort": "unknown"}],
+            }
+        )
+
+    pr_commits = _resolve_pr_commits(repo.resolve(), shas["merge_base_sha"], shas["head_sha"])
+    # Reserve 1 slot when --self-reviewed is explicitly requested and retain the newest passes on overflow.
+    max_indep_passes = 11 if self_reviewed else 12
+    if len(review_bucket_order) > max_indep_passes:
+        selected_review_keys = review_bucket_order[-max_indep_passes:]
+        truncated_telemetry = True
+    else:
+        selected_review_keys = review_bucket_order
+
+    review_passes: list[dict[str, Any]] = []
+    for bkey in selected_review_keys:
+        rs = review_pass_buckets[bkey]
+        # Compute the winning reviewer from the original ordered attempts BEFORE collapsing.
+        succ_att = next((a for a in reversed(rs["attempts"]) if a["outcome"] == "succeeded"), None)
+        succ = (
+            {"provider": succ_att["provider"], "model": succ_att["model"], "effort": succ_att["effort"]}
+            if succ_att is not None
+            else None
+        )
+        collapsed, att_trunc = _collapse_consecutive_attempts(rs["attempts"], max_items=20)
+        if att_trunc:
+            truncated_telemetry = True
+            if succ is not None and not _matches_succeeded_attempt(succ, collapsed) and succ_att is not None:
+                collapsed = [succ_att, *collapsed[-(20 - 1) :]]
+        cfg_ref = agent_cfg_models.get(rs["agent"]) or default_cfg_model
+        pass_head_sha = _infer_pass_head_sha(
+            explicit_review_head=explicit_review_head,
+            head_sha=shas["head_sha"],
+            pass_start_ms=rs["first_ms"],
+            pass_end_ms=rs["last_ms"],
+            pr_commits=pr_commits,
+        )
+        review_passes.append(
+            {
+                "pass": len(review_passes) + 1,
+                "role": rs["role"],
+                "independence": rs["independence"],
+                "scope": "trust_boundary" if rs["role"] == "security_reviewer" and review_scope == "full_diff" else review_scope,
+                "head_sha": pass_head_sha,
+                "configured": cfg_ref,
+                "attempts": collapsed,
+                "succeeded": succ,
+                "coverage": review_coverage,
+                "blocking_findings": blocking_findings,
+            }
+        )
+
+    if self_reviewed:
+        review_passes.append(
+            _build_self_review_pass(
+                pass_num=len(review_passes) + 1,
+                head_sha=explicit_review_head or shas["head_sha"],
+                scope=review_scope,
+                coverage=review_coverage,
+                blocking_findings=blocking_findings,
+            )
+        )
+
+    final_mode, final_strategy, review_passes = _infer_review_mode_and_strategy(
+        review_passes,
+        override_mode=review_mode,
+        override_strategy=review_strategy,
+        default_when_empty=("none", "none"),
+    )
+
+    coarse_boundary_ambiguous = used_coarse_prior_cutoff and bool(collected.get("ambiguous_boundary"))
+    is_partial = has_incomplete_roots or not observed_dev_telemetry or truncated_telemetry or coarse_boundary_ambiguous
+    telemetry_status = "partial" if is_partial else "auto_collected"
+    missing_reason = "telemetry_unavailable" if is_partial else None
+
+    # Ceil-round recorded_at above max included completion time so exact `> since_ms` boundaries
+    # never double-count turns included in this revision without dropping later same-second turns.
+    recorded_sec = max(now_ms // 1000, (max_included_done_ms + 999) // 1000)
+    recorded_at_iso = datetime.datetime.fromtimestamp(recorded_sec, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    payload = {
+        "schema_version": PROVENANCE_SCHEMA_VERSION,
+        "trust": "author_claimed",
+        "authorship_mode": "ai_assisted",
+        "telemetry_status": telemetry_status,
+        "missing_reason": missing_reason,
+        "current": {
+            "head_sha": shas["head_sha"],
+            "base_ref": shas["base_ref"],
+            "merge_base_sha": shas["merge_base_sha"],
+            "observed_base_sha": shas["observed_base_sha"],
+            "change_kind": resolved_change_kind,
+            "recorded_at": recorded_at_iso,
+            "development": development_entries[:20],
+            "internal_review": {
+                "mode": final_mode,
+                "strategy": final_strategy,
+                "passes": review_passes,
+            },
+            "coarse_tokens": make_coarse_tokens(exact_tokens),
+        },
+        "revisions": revisions,
+    }
+
+    return {
+        "payload": payload,
+        "digest": compute_digest12(payload),
+        "local_metrics": {
+            "exact_tokens": exact_tokens,
+            "exact_cost_usd": round(exact_cost_usd, 6),
+            "watermark_done_ms": max_included_done_ms,
+            "included_msg_hashes": included_msg_hashes,
+        },
+    }
+
+
+def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
+    """Render both the visible ## Provenance summary and canonical <!-- pr-provenance:v1 --> block."""
+    cur = payload["current"]
+    short_head = cur["head_sha"][:7]
+    short_mb = cur["merge_base_sha"][:7]
+
+    dev_parts: list[str] = []
+    for d in cur["development"]:
+        if d["actor_type"] == "human":
+            dev_parts.append(f"`{d['role']}`: human")
+            continue
+        succ = ", ".join(f"`{format_model_ref(s)}`" for s in d["succeeded"]) or "`none`"
+        attempts_list = d["attempts"]
+        last_succ_idx = max((i for i, a in enumerate(attempts_list) if a["outcome"] == "succeeded"), default=-1)
+        preceding_failed = [
+            f"`{format_model_ref(a)}` [`{a['failure_category'] or a['outcome']}`]"
+            for i, a in enumerate(attempts_list)
+            if i < last_succ_idx and a["outcome"] in ("failed", "aborted")
+        ]
+        trailing_failed = [
+            f"`{format_model_ref(a)}` [`{a['failure_category'] or a['outcome']}`]"
+            for i, a in enumerate(attempts_list)
+            if i > last_succ_idx and a["outcome"] in ("failed", "aborted")
+        ]
+        notes: list[str] = []
+        if preceding_failed:
+            notes.append(f"fallback after {', '.join(preceding_failed)}")
+        if trailing_failed:
+            notes.append(f"failed attempts: {', '.join(trailing_failed)}")
+        detail = f"{succ} ({'; '.join(notes)})" if notes else succ
+        dev_parts.append(f"`{d['role']}`: {detail}")
+    dev_line = "; ".join(dev_parts) if dev_parts else "none"
+
+    ir = cur["internal_review"]
+    if ir["mode"] == "none":
+        ir_line = "`none`"
+    elif not ir["passes"]:
+        ir_line = f"`{ir['mode']}` (`{ir['strategy']}`)"
+    else:
+        pass_parts = []
+        for p in ir["passes"]:
+            m_str = format_model_ref(p["succeeded"]) if p["succeeded"] else ("human" if p["independence"] == "independent_human" else "none")
+            pass_parts.append(f"P{p['pass']} `{p['role']}` `{m_str}` (`{p['scope']}`, `{p['coverage']}`, @`{p['head_sha'][:7]}`)")
+        ir_line = f"`{ir['mode']}` (`{ir['strategy']}`) — " + "; ".join(pass_parts)
+
+    ct = cur.get("coarse_tokens")
+    if isinstance(ct, dict):
+        tok_line = (
+            f"in `{ct['input']}` / cache-read `{ct['cache_read']}` / "
+            f"out `{ct['output']}` / reasoning `{ct['reasoning']}` (`{ct['granularity']}` rounded)"
+        )
+    else:
+        tok_line = "N/A"
+
+    lines = [
+        "## Provenance",
+        "",
+        f"- **Authorship / telemetry:** `{payload['authorship_mode']}` (`{payload['telemetry_status']}`)"
+        + (f" [`{payload['missing_reason']}`]" if payload.get("missing_reason") else "")
+        + f" — HEAD `{short_head}` (base `{cur['base_ref']}`, merge-base `{short_mb}`)",
+        f"- **Development:** {dev_line}",
+        f"- **Internal review:** {ir_line}",
+        f"- **Coarse tokens:** {tok_line}",
+    ]
+    revs = payload.get("revisions") or []
+    if revs:
+        rev_heads = ", ".join(f"`{r['head_sha'][:7]}`" for r in revs[-5:])
+        lines.append(f"- **Prior revisions:** {len(revs)} ({rev_heads})")
+
+    json_text = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+    lines.extend(["", "<!-- pr-provenance:v1", json_text, "-->"])
+    return "\n".join(lines) + "\n"
+
+
+def render_plain_disclosure(payload: dict[str, Any]) -> str:
+    """Concise human-only summary for upstream repositories that request AI disclosure."""
+    cur = payload["current"]
+    head_short = cur["head_sha"][:7]
+    if payload["authorship_mode"] == "manual_only":
+        prior_ai = any(
+            r.get("dev_succeeded") or r.get("internal_review_succeeded")
+            for r in (payload.get("revisions") or [])
+            if isinstance(r, dict)
+        )
+        if prior_ai:
+            return f"Authorship: manual only at HEAD {head_short}; earlier revisions used AI models (see Provenance revisions)."
+        return f"Authorship: manual only (no AI models used; HEAD {head_short})."
+    dev_models = sorted({format_model_ref(s) for d in cur["development"] for s in d["succeeded"]})
+    ir = cur["internal_review"]
+    rev_entries: list[str] = []
+    for p in ir["passes"]:
+        p_sha = str(p.get("head_sha") or "")[:7]
+        m = format_model_ref(p["succeeded"]) if p.get("succeeded") else p["role"]
+        label = f"{m}@{p_sha}" if p_sha and p_sha != head_short else m
+        if label not in rev_entries:
+            rev_entries.append(label)
+    return (
+        f"AI-assisted development ({', '.join(dev_models) or 'unknown'}) at HEAD {head_short}; "
+        f"local review: {ir['mode']}"
+        + (f" ({', '.join(rev_entries)})" if rev_entries else "")
+        + "."
+    )
+
+
+def default_local_ledger_path(paths: ToolkitPaths) -> Path:
+    return paths.toolkit_data_dir / "pr-provenance.jsonl"
+
+
+def append_local_provenance_ledger(
+    paths: ToolkitPaths,
+    *,
+    payload: dict[str, Any],
+    pr_ref: str,
+    scope: str = "owned",
+    local_metrics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Append a provenance record + private local metrics to 0600 pr-provenance.jsonl (refuses symlinks)."""
+    if scope not in ("owned", "upstream_local"):
+        raise ValueError(f"Unsupported ledger scope: {scope!r}")
+    if not pr_ref or len(pr_ref) > 200:
+        raise ValueError("pr_ref must be a non-empty identifier such as 'owner/repo#123'")
+
+    data_dir = paths.toolkit_data_dir
+    if data_dir.is_symlink():
+        raise RuntimeError(f"Refusing to write ledger under symlinked directory: {data_dir}")
+
+    entry = {
+        "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "pr_ref": pr_ref,
+        "scope": scope,
+        "digest": compute_digest12(payload),
+        "provenance": payload,
+        "local_metrics": local_metrics or {"exact_tokens": None, "exact_cost_usd": None},
+    }
+    line = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+
+    with _config_write_lock(paths):
+        ledger_path = default_local_ledger_path(paths)
+        if ledger_path.is_symlink():
+            raise RuntimeError(f"Refusing to append to symlinked ledger file: {ledger_path}")
+        flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(str(ledger_path), flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            orig_size = os.fstat(fd).st_size
+            raw_bytes = line.encode("utf-8")
+            written = 0
+            try:
+                while written < len(raw_bytes):
+                    n = os.write(fd, raw_bytes[written:])
+                    if n <= 0:
+                        raise OSError("Short write appending to provenance ledger")
+                    written += n
+            except BaseException:
+                os.ftruncate(fd, orig_size)
+                raise
+        finally:
+            os.close(fd)
+
+    return {
+        "ok": True,
+        "ledger_path": str(ledger_path),
+        "pr_ref": pr_ref,
+        "scope": scope,
+        "digest": entry["digest"],
+    }

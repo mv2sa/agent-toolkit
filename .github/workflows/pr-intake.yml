@@ -2,7 +2,7 @@ name: PR intake
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited, labeled, unlabeled]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, edited, labeled, unlabeled, closed]
   workflow_dispatch:
     inputs:
       pr-number:
@@ -27,12 +27,15 @@ concurrency:
 
 jobs:
   intake:
-    uses: mv2sa/.github/.github/workflows/pr-intake.yml@34311340ee5daf1f2bf3897f6755e77ef93798ec
+    uses: mv2sa/.github/.github/workflows/pr-intake.yml@9fae7d113a04c174d9ba171c3c4ab247601b0e0c
     with:
       pr-number: ${{ fromJSON(format('{0}', github.event.pull_request.number || inputs.pr-number)) }}
       invalidate-approval: ${{ inputs.invalidate-approval == true || inputs.invalidate-approval == 'true' }}
       allowed-media-prefixes: "benchmarks/tasks/"
       extra-size-excludes: "benchmarks/reports/,benchmarks/uv.lock"
+      enable-provenance-gate: true
+      provenance-enforcement: "advisory"
+      provenance-scope: "maintainers"
     permissions:
       contents: read
       pull-requests: write

@@ -1,0 +1,1396 @@
+"""Offline unit, security, privacy & CLI tests for toolkit provenance (pr-provenance:v1)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from lib.toolkit.installer import ToolkitPaths  # noqa: E402
+from lib.toolkit.provenance import (  # noqa: E402
+    append_local_provenance_ledger,
+    collect_pr_provenance,
+    compute_digest12,
+    default_local_ledger_path,
+    render_plain_disclosure,
+    render_pr_provenance_markdown,
+    round_coarse_1k,
+    validate_pr_provenance_body,
+)
+
+
+def _init_git_repo(path: Path) -> tuple[str, str, str]:
+    """Create a synthetic git repo with main branch + feature commit; return (base_sha, merge_base_sha, head_sha)."""
+    path.mkdir(parents=True, exist_ok=True)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    def run(*args: str) -> str:
+        res = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, env=env, check=True)
+        return res.stdout.strip()
+
+    run("init", "-b", "main")
+    (path / "README.md").write_text("# Demo\n", encoding="utf-8")
+    run("add", "README.md")
+    run("commit", "-m", "initial")
+    merge_base_sha = run("rev-parse", "HEAD")
+
+    run("checkout", "-b", "feat/demo")
+    (path / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    run("add", "app.py")
+    run("commit", "-m", "feat")
+    head_sha = run("rev-parse", "HEAD")
+
+    # Advance main independently to prove merge_base_sha stays anchored to the fork point.
+    run("checkout", "main")
+    (path / "CHANGELOG.md").write_text("v1\n", encoding="utf-8")
+    run("add", "CHANGELOG.md")
+    run("commit", "-m", "advance main")
+    base_tip_sha = run("rev-parse", "HEAD")
+    run("checkout", "feat/demo")
+    return base_tip_sha, merge_base_sha, head_sha
+
+
+def _make_readonly_opencode_db(db_path: Path) -> str:
+    """Create a synthetic OpenCode V2 SQLite DB with secrets, fallback errors, and child subagent review."""
+    conn = sqlite3.connect(str(db_path))
+    now_ms = int(time.time() * 1000)
+    conn.executescript(
+        """
+        CREATE TABLE credential (id TEXT, value TEXT);
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        CREATE TABLE session_part (message_id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    synth_secret = "gho_" + "SYNTHETICPROVENANCETOKEN01"
+    conn.execute("INSERT INTO credential VALUES ('c1', ?)", (synth_secret,))
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_ROOT00000001', NULL, 'build', '{}', ?)", (now_ms,))
+    conn.execute(
+        "INSERT INTO session_v2 VALUES ('ses_REV000000002', 'ses_ROOT00000001', 'security-reviewer', '{}', ?)",
+        (now_ms + 1000,),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_USER00000001', 'ses_ROOT00000001', 'user', ?, ?)",
+        (json.dumps({"text": "PRIVATE_PROMPT_NEVER_EXPORT /home/alice/secret"}), now_ms),
+    )
+    # Root dev attempt 1 fails with quota (contains raw secret in error message/response that must NEVER be read).
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_ASST00000001', 'ses_ROOT00000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "azure", "id": "gpt-6.2-sol", "variant": "high"},
+                    "finish": "error",
+                    "error": {
+                        "type": "provider.quota",
+                        "status": 429,
+                        "message": f"RAW_ERROR_SECRET {synth_secret}",
+                        "response": {"body": "PRIVATE_BILLING_BODY"},
+                    },
+                    "content": [{"type": "text", "text": "PRIVATE_ASSISTANT_TEXT"}],
+                    "tokens": {"input": 420, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "cost": 0.0012,
+                    "time": {"created": now_ms, "completed": now_ms + 50},
+                }
+            ),
+            now_ms + 50,
+        ),
+    )
+    # Root dev attempt 2 succeeds on fallback model.
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_ASST00000002', 'ses_ROOT00000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "finish": "stop",
+                    "content": [{"type": "text", "text": "PRIVATE_ASSISTANT_REPLY"}],
+                    "tokens": {"input": 14123, "output": 2345, "reasoning": 1789, "cache": {"read": 80400, "write": 0}},
+                    "cost": 0.145,
+                    "time": {"created": now_ms + 100, "completed": now_ms + 200},
+                }
+            ),
+            now_ms + 200,
+        ),
+    )
+    # Child independent security-reviewer subagent succeeds.
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_ASST00000003', 'ses_REV000000002', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "security-reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-opus-5.5", "variant": "medium"},
+                    "finish": "stop",
+                    "content": [{"type": "text", "text": "LGTM — private review text"}],
+                    "tokens": {"input": 5000, "output": 600, "reasoning": 400, "cache": {"read": 20000, "write": 0}},
+                    "cost": 0.055,
+                    "time": {"created": now_ms + 1000, "completed": now_ms + 1500},
+                }
+            ),
+            now_ms + 1500,
+        ),
+    )
+    # In-flight assistant step (e.g. the live tool turn running `toolkit provenance collect`)
+    # must NOT be misclassified as an unknown/fallback attempt.
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_ASST00000004', 'ses_ROOT00000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": now_ms + 2000},
+                }
+            ),
+            now_ms + 2000,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_part VALUES ('msg_ASST00000002', 'ses_ROOT00000001', 'tool', ?, ?)",
+        (json.dumps({"name": "subagent", "state": {"input": {"agent": "security-reviewer"}}}), now_ms + 900),
+    )
+    conn.commit()
+    conn.close()
+    os.chmod(db_path, 0o444)
+    return synth_secret
+
+
+def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_secrets(tmp_path: Path):
+    repo = tmp_path / "repo"
+    base_tip, merge_base, head = _init_git_repo(repo)
+    db_path = tmp_path / "opencode.db"
+    synth_secret = _make_readonly_opencode_db(db_path)
+
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    paths.toolkit_config_dir.mkdir(parents=True)
+    # Configured default intentionally differs from succeeded model to prove zero conflation!
+    paths.machine_overlay_file.write_text(
+        json.dumps(
+            {
+                "model": "github-copilot/gpt-6-luna#low",
+                "agents": {"security-reviewer": {"model": "github-copilot/claude-opus-5.5#medium"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    try:
+        res = collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            session_ids=["ses_ROOT00000001"],
+            db_path=db_path,
+            paths=paths,
+            review_coverage="LGTM",
+            blocking_findings=0,
+        )
+    finally:
+        os.chmod(db_path, 0o644)
+
+    payload = res["payload"]
+    assert payload["schema_version"] == 1
+    assert payload["trust"] == "author_claimed"
+    assert payload["authorship_mode"] == "ai_assisted"
+    assert payload["telemetry_status"] == "auto_collected"
+    assert payload["missing_reason"] is None
+
+    cur = payload["current"]
+    assert cur["head_sha"] == head
+    assert cur["merge_base_sha"] == merge_base
+    assert cur["observed_base_sha"] == base_tip
+    assert cur["merge_base_sha"] != cur["observed_base_sha"]
+
+    dev = cur["development"][0]
+    assert dev["role"] == "primary_author"
+    # Configured != succeeded!
+    assert dev["configured"] == {"provider": "github-copilot", "model": "gpt-6-luna", "effort": "low"}
+    assert dev["attempts"] == [
+        {
+            "provider": "azure",
+            "model": "gpt-6.2-sol",
+            "effort": "high",
+            "outcome": "failed",
+            "failure_category": "quota",
+        },
+        {
+            "provider": "openai",
+            "model": "gpt-6.3-astra",
+            "effort": "high",
+            "outcome": "succeeded",
+            "failure_category": None,
+        },
+    ]
+    assert dev["succeeded"] == [{"provider": "openai", "model": "gpt-6.3-astra", "effort": "high"}]
+
+    ir = cur["internal_review"]
+    assert ir["mode"] == "independent_subagent"
+    assert ir["strategy"] == "single_pass_security"
+    assert len(ir["passes"]) == 1
+    assert ir["passes"][0]["role"] == "security_reviewer"
+    assert ir["passes"][0]["succeeded"] == {"provider": "github-copilot", "model": "claude-opus-5.5", "effort": "medium"}
+    assert ir["passes"][0]["coverage"] == "LGTM"
+
+    # Coarse public tokens are strictly multiples of 1000 while exact tokens/cost stay in local_metrics.
+    ct = cur["coarse_tokens"]
+    assert ct["granularity"] == "1k"
+    assert ct["input"] == round_coarse_1k(420 + 14123 + 5000) == 20000
+    assert ct["cache_read"] == round_coarse_1k(80400 + 20000) == 100000
+    assert ct["output"] == round_coarse_1k(2345 + 600) == 3000
+    assert ct["reasoning"] == round_coarse_1k(1789 + 400) == 2000
+    assert res["local_metrics"]["exact_tokens"]["input"] == 19543
+    assert res["local_metrics"]["exact_cost_usd"] == pytest.approx(0.2012, rel=1e-4)
+
+    # Render & validate public markdown: zero secrets, paths, session IDs, prompts, or exact USD cost!
+    md = render_pr_provenance_markdown(payload)
+    for forbidden in (
+        synth_secret,
+        "PRIVATE_PROMPT_NEVER_EXPORT",
+        "RAW_ERROR_SECRET",
+        "PRIVATE_BILLING_BODY",
+        "PRIVATE_ASSISTANT_TEXT",
+        "PRIVATE_ASSISTANT_REPLY",
+        "private review text",
+        "ses_ROOT00000001",
+        "ses_REV000000002",
+        "msg_ASST00000001",
+        "/home/alice",
+        "0.2012",
+        "19543",
+    ):
+        assert forbidden not in md
+
+    val = validate_pr_provenance_body(
+        md,
+        expected_head_sha=head,
+        expected_base_ref="main",
+        expected_merge_base_sha=merge_base,
+    )
+    assert val["ok"], val
+    assert val["digest"] == res["digest"] == compute_digest12(payload)
+
+
+def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, merge_base, head1 = _init_git_repo(repo)
+
+    # 1. Manual-only PR passes with zero AI models.
+    manual = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)
+    md_manual = render_pr_provenance_markdown(manual["payload"])
+    val_manual = validate_pr_provenance_body(
+        md_manual, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
+    )
+    assert val_manual["ok"], val_manual
+    assert "manual only" in render_plain_disclosure(manual["payload"]).lower()
+
+    # 2. Missing telemetry explicitly declares reason and unknown models without fabricating.
+    missing = collect_pr_provenance(repo=repo, base_ref="main", missing_telemetry="external_client")
+    md_missing = render_pr_provenance_markdown(missing["payload"])
+    val_missing = validate_pr_provenance_body(
+        md_missing, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
+    )
+    assert val_missing["ok"], val_missing
+    assert missing["payload"]["current"]["development"][0]["succeeded"] == [
+        {"provider": "unknown", "model": "unknown", "effort": "unknown"}
+    ]
+
+    # 3. Pushing a second commit with --prior-body preserves head1 in revisions[].
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    (repo / "app.py").write_text("print('fixed')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "fix round"], check=True, env=env)
+    head2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    rev2 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        missing_telemetry="multi_machine",
+        prior_body=md_missing,
+    )
+    assert rev2["payload"]["current"]["head_sha"] == head2
+    assert rev2["payload"]["current"]["change_kind"] == "fix_round"
+    assert len(rev2["payload"]["revisions"]) == 1
+    assert rev2["payload"]["revisions"][0]["head_sha"] == head1
+    md_rev2 = render_pr_provenance_markdown(rev2["payload"])
+    assert validate_pr_provenance_body(
+        md_rev2, expected_head_sha=head2, expected_base_ref="main", expected_merge_base_sha=merge_base
+    )["ok"]
+
+
+def test_private_local_ledger_0600_and_symlink_refusal(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+
+    collected = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)
+    rec = append_local_provenance_ledger(
+        paths,
+        payload=collected["payload"],
+        pr_ref="upstream-org/project#42",
+        scope="upstream_local",
+        local_metrics={"exact_tokens": {"input": 123}, "exact_cost_usd": 0.01},
+    )
+    assert rec["ok"]
+    ledger = default_local_ledger_path(paths)
+    assert stat.S_IMODE(ledger.stat().st_mode) == 0o600
+    assert stat.S_IMODE(paths.toolkit_data_dir.stat().st_mode) == 0o700
+    lines = [json.loads(l) for l in ledger.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 1
+    assert lines[0]["pr_ref"] == "upstream-org/project#42"
+    assert lines[0]["scope"] == "upstream_local"
+    assert lines[0]["local_metrics"]["exact_cost_usd"] == 0.01
+
+    # Symlink refusal
+    ledger.unlink()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("do-not-touch", encoding="utf-8")
+    ledger.symlink_to(victim)
+    with pytest.raises(RuntimeError, match="symlink"):
+        append_local_provenance_ledger(
+            paths,
+            payload=collected["payload"],
+            pr_ref="upstream-org/project#43",
+            scope="upstream_local",
+        )
+    assert victim.read_text(encoding="utf-8") == "do-not-touch"
+
+
+def test_validator_adversarial_vectors_and_cli_roundtrip(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, merge_base, head = _init_git_repo(repo)
+    db_path = tmp_path / "opencode.db"
+    _make_readonly_opencode_db(db_path)
+
+    toolkit_bin = REPO_ROOT / "bin" / "toolkit"
+    fake_home = tmp_path / "home"
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(toolkit_bin),
+                "--home",
+                str(fake_home),
+                "provenance",
+                "collect",
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--session",
+                "ses_ROOT00000001",
+                "--db",
+                str(db_path),
+                "--format",
+                "markdown",
+                "--record-local",
+                "--pr-ref",
+                "example/repo#9",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    finally:
+        os.chmod(db_path, 0o644)
+
+    body_file = tmp_path / "pr-body.md"
+    # Prepend a 4-backtick fenced doc example containing a fake provenance block to ensure fence isolation.
+    body_file.write_text(
+        "````markdown\n<!-- pr-provenance:v1 {\"fake\": true} -->\n````\n\n" + proc.stdout,
+        encoding="utf-8",
+    )
+
+    val_proc = subprocess.run(
+        [
+            sys.executable,
+            str(toolkit_bin),
+            "--home",
+            str(fake_home),
+            "provenance",
+            "validate",
+            "--body-file",
+            str(body_file),
+            "--head",
+            head,
+            "--base-ref",
+            "main",
+            "--merge-base",
+            merge_base,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    val_out = json.loads(val_proc.stdout)
+    assert val_out["ok"] is True
+    assert len(val_out["digest"]) == 12
+
+    # Tampering a single token in the JSON block to a non-1k value must fail CLI validation with exit code 1.
+    bad_body = body_file.read_text(encoding="utf-8").replace('"input": 20000', '"input": 20001', 1)
+    bad_file = tmp_path / "bad-body.md"
+    bad_file.write_text(bad_body, encoding="utf-8")
+    bad_proc = subprocess.run(
+        [
+            sys.executable,
+            str(toolkit_bin),
+            "--home",
+            str(fake_home),
+            "provenance",
+            "validate",
+            "--body-file",
+            str(bad_file),
+            "--head",
+            head,
+            "--base-ref",
+            "main",
+            "--merge-base",
+            merge_base,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_proc.returncode == 1
+    assert any("multiple of 1000" in e for e in json.loads(bad_proc.stdout)["errors"])
+
+    # Duplicate un-fenced blocks, session IDs, and spoofed succeeded without attempt must all fail.
+    dup = proc.stdout + "\n<!-- pr-provenance:v1 {} -->\n"
+    assert not validate_pr_provenance_body(dup)["ok"]
+
+    # Check canonical digest invariance across reordered keys.
+    parsed = json.loads(proc.stdout.split("<!-- pr-provenance:v1\n", 1)[1].rsplit("\n-->", 1)[0])
+    reordered = {k: parsed[k] for k in reversed(list(parsed.keys()))}
+    assert compute_digest12(reordered) == compute_digest12(parsed)
+
+    # Check spoofed succeeded without attempt fails.
+    spoof = copy.deepcopy(parsed)
+    spoof["current"]["development"][0]["succeeded"].append(
+        {"provider": "github-copilot", "model": "gpt-6-luna", "effort": "low"}
+    )
+    spoof_md = render_pr_provenance_markdown(spoof)
+    spoof_res = validate_pr_provenance_body(spoof_md)
+    assert not spoof_res["ok"]
+    assert any("no matching succeeded attempt" in e for e in spoof_res["errors"])
+
+
+def test_two_commits_sharing_one_session_isolate_reviews_and_tokens(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, merge_base, head1 = _init_git_repo(repo)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    head1_ts = int(
+        subprocess.run(["git", "-C", str(repo), "show", "-s", "--format=%ct", head1], capture_output=True, text=True, check=True).stdout.strip()
+    )
+    head1_ms = head1_ts * 1000
+    prior_recorded_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(head1_ts + 2))
+
+    # Create commit 2 strictly later than commit 1 and prior_recorded_iso.
+    env2 = {
+        **env,
+        "GIT_AUTHOR_DATE": f"{head1_ts + 20} +0000",
+        "GIT_COMMITTER_DATE": f"{head1_ts + 20} +0000",
+    }
+    (repo / "app.py").write_text("print('commit2')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=env2)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "fix"], check=True, env=env2)
+    head2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    db_path = tmp_path / "shared.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_SHARED000001', NULL, 'build', '{}', ?)", (head1_ms - 5000,))
+    conn.execute(
+        "INSERT INTO session_v2 VALUES ('ses_REV000000011', 'ses_SHARED000001', 'reviewer', '{}', ?)",
+        (head1_ms - 2000,),
+    )
+    # Commit 1 dev (10k tokens) + Commit 1 review (5k tokens), both BEFORE head1_ms.
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_D1', 'ses_SHARED000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 10000, "output": 1000, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "cost": 0.10,
+                    "time": {"created": head1_ms - 4000, "completed": head1_ms - 3000},
+                }
+            ),
+            head1_ms - 4000,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_R1', 'ses_REV000000011', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-sonnet-5.5", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 5000, "output": 1000, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "cost": 0.05,
+                    "time": {"created": head1_ms - 1500, "completed": head1_ms - 1000},
+                }
+            ),
+            head1_ms - 1500,
+        ),
+    )
+    # Commit 2 dev (4k tokens) AFTER prior_recorded_iso, with NO new review.
+    conn.execute(
+        "INSERT INTO session_message VALUES ('msg_D2', 'ses_SHARED000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "github-copilot", "id": "gpt-6.2-sol", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 4000, "output": 1000, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "cost": 0.04,
+                    "time": {"created": (head1_ts + 15) * 1000, "completed": (head1_ts + 16) * 1000},
+                }
+            ),
+            (head1_ts + 15) * 1000,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    # Case A: with --prior-body (recorded at head1_ts + 2), Commit 2 excludes Commit 1's review & tokens.
+    rev1 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head1,
+        session_ids=["ses_SHARED000001"],
+        db_path=db_path,
+    )
+    rev1["payload"]["current"]["recorded_at"] = prior_recorded_iso
+    prior_md = render_pr_provenance_markdown(rev1["payload"])
+
+    rev2 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        session_ids=["ses_SHARED000001"],
+        db_path=db_path,
+        prior_body=prior_md,
+    )
+    assert rev2["payload"]["current"]["internal_review"]["mode"] == "none"
+    assert rev2["payload"]["current"]["internal_review"]["passes"] == []
+    assert rev2["payload"]["current"]["coarse_tokens"]["input"] == 4000
+    assert rev2["local_metrics"]["exact_tokens"]["input"] == 4000
+    assert len(rev2["payload"]["revisions"]) == 1
+    assert rev2["payload"]["revisions"][0]["head_sha"] == head1
+
+    # Case B: without --prior-body on a multi-commit PR, an ambiguous pre-HEAD review MUST fail closed
+    # asking for --review-head rather than guessing! Passing --review-head=head1 succeeds and renders head1.
+    with pytest.raises(ValueError, match="Ambiguous review pass SHA"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            head_rev=head2,
+            session_ids=["ses_SHARED000001"],
+            db_path=db_path,
+        )
+    explicit_rev = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        session_ids=["ses_SHARED000001"],
+        db_path=db_path,
+        review_head_rev=head1,
+    )
+    assert explicit_rev["payload"]["current"]["internal_review"]["passes"][0]["head_sha"] == head1
+    assert f"@`{head1[:7]}`" in render_pr_provenance_markdown(explicit_rev["payload"])
+    assert f"@{head1[:7]}" in render_plain_disclosure(explicit_rev["payload"])
+
+    # Case C: same-HEAD refresh with --prior-body MUST preserve prior revision boundary (never re-import Commit 1!)
+    # and whole-second recorded_at cutoff MUST NOT double-count millisecond rows from the same second.
+    rev2_md = render_pr_provenance_markdown(rev2["payload"])
+    rev2_refresh = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        session_ids=["ses_SHARED000001"],
+        db_path=db_path,
+        prior_body=rev2_md,
+    )
+    assert rev2_refresh["payload"]["current"]["coarse_tokens"]["input"] == 4000
+    assert rev2_refresh["payload"]["current"]["internal_review"]["mode"] == "none"
+
+    # Case D: archiving a revision whose pass reviewed an earlier SHA must NOT attribute that pass to the archived SHA.
+    archived_only_matching = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head1,
+        manual_only=True,
+        prior_body=render_pr_provenance_markdown(explicit_rev["payload"]),
+    )
+    assert archived_only_matching["payload"]["revisions"][0]["head_sha"] == head2
+    assert archived_only_matching["payload"]["revisions"][0]["internal_review_succeeded"] == []
+
+
+def test_pass2_edge_cases_unterminated_escaped_privacy_aba_order_and_pass_overflow(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, _, head = _init_git_repo(repo)
+
+    # 1. Truncated / unterminated <!-- pr-provenance:v1 MUST be detected as present+invalid (not silently absent!).
+    truncated_body = '## Provenance\n<!-- pr-provenance:v1 {"schema_version": 1'
+    trunc_val = validate_pr_provenance_body(truncated_body)
+    assert trunc_val["present"] is True and trunc_val["ok"] is False
+    assert any("unterminated" in e for e in trunc_val["errors"])
+    with pytest.raises(ValueError, match="Invalid prior provenance"):
+        collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, prior_body=truncated_body)
+
+    # 2. JSON-escaped secrets, local paths, and session IDs MUST be caught on decoded keys & values!
+    base_manual = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)["payload"]
+    for escaped_val, expect in (
+        (r"\u0073k-synthetic1234567890abcdef", "secret-like"),
+        (r"\u0067ithub_pat_11SYNTHETIC000000000000_ABCDEF1234567890", "secret-like"),
+        (r"\/home\/alice\/repo", "local filesystem path"),
+        (r"\u0073es_01ABCDEF123456", "session/message ID"),
+    ):
+        raw = json.dumps(base_manual).replace('"main"', f'"{escaped_val}"', 1)
+        body = f"## Provenance\n- HEAD `{head[:7]}`\n\n<!-- pr-provenance:v1\n{raw}\n-->\n"
+        vres = validate_pr_provenance_body(body)
+        assert not vres["ok"] and any(expect in e for e in vres["errors"]), vres
+
+    # 2b. Inline code spans & blockquoted markers are ignored, while impossible calendar dates are rejected!
+    inline_doc = (
+        "Mentions `<!-- pr-provenance:v1 {\"inline\":true} -->` in prose.\n"
+        "> <!-- pr-provenance:v1 {\"quoted\":true} -->\n\n"
+        + render_pr_provenance_markdown(base_manual)
+    )
+    assert validate_pr_provenance_body(inline_doc, expected_head_sha=head)["ok"]
+    bad_ts = copy.deepcopy(base_manual)
+    bad_ts["current"]["recorded_at"] = "2026-02-30T00:00:00Z"
+    assert not validate_pr_provenance_body(render_pr_provenance_markdown(bad_ts))["ok"]
+    sec = int(time.time()) - 10
+    db_path = tmp_path / "edge.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_EDGE00000001', NULL, 'build', '{}', ?)", (sec * 1000,))
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_ABA000000002', 'ses_EDGE00000001', 'reviewer', '{}', ?)", (sec * 1000,))
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_MANY00000003', 'ses_EDGE00000001', 'reviewer', '{}', ?)", (sec * 1000,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_same', 'ses_EDGE00000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "azure", "id": "old-model", "variant": "low"},
+                    "finish": "stop",
+                    "tokens": {"input": 9000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": sec * 1000 + 100, "completed": sec * 1000 + 450},
+                }
+            ),
+            sec * 1000 + 100,
+        ),
+    )
+    conn.commit()
+
+    # Collect Rev 1 and save its private local ledger watermark (exact ms = sec*1000 + 450).
+    edge_paths = ToolkitPaths.from_env(tmp_path / "edge-home")
+    rev1_edge = collect_pr_provenance(
+        repo=repo, base_ref="main", session_ids=["ses_EDGE00000001"], db_path=db_path, paths=edge_paths
+    )
+    rev1_edge["payload"]["current"]["head_sha"] = "f" * 40
+    append_local_provenance_ledger(
+        edge_paths,
+        payload=rev1_edge["payload"],
+        pr_ref="example/repo#1",
+        scope="owned",
+        local_metrics=rev1_edge["local_metrics"],
+    )
+
+    # Add: (a) turn created BEFORE Rev 1 that completed AFTER Rev 1, and (b) same-second turn at T.800!
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_inflight_done', 'ses_EDGE00000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "inflight-model", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 2000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": (sec - 2) * 1000, "completed": (sec + 1) * 1000 + 200},
+                }
+            ),
+            (sec - 2) * 1000,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_next', 'ses_EDGE00000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "new-model", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 3000, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": sec * 1000 + 700, "completed": sec * 1000 + 800},
+                }
+            ),
+            sec * 1000 + 700,
+        ),
+    )
+    # 4. A -> B -> A chronological reviewer attempts + >20 attempt overflow must preserve final A as succeeded!
+    for i in range(25):
+        model_id = "model-a" if i % 2 == 0 else "model-b"
+        conn.execute(
+            "INSERT INTO session_message VALUES (?, 'ses_ABA000000002', 'assistant', ?, ?)",
+            (
+                f"m_aba_{i:02d}",
+                json.dumps(
+                    {
+                        "agent": "reviewer",
+                        "model": {"providerID": "openai", "id": model_id, "variant": "high"},
+                        "finish": "stop",
+                        "tokens": {"input": 100, "output": 10, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                        "time": {"created": (sec + 2) * 1000 + i, "completed": (sec + 2) * 1000 + i + 1},
+                    }
+                ),
+                (sec + 2) * 1000 + i,
+            ),
+        )
+    # 5. 13 distinct user-turn passes in ses_MANY + --self-reviewed => retains newest 11 + self-review, marks partial!
+    for p_idx in range(13):
+        t = (sec + 3) * 1000 + p_idx * 10
+        conn.execute("INSERT INTO session_message VALUES (?, 'ses_MANY00000003', 'user', '{}', ?)", (f"u_m_{p_idx:02d}", t))
+        conn.execute(
+            "INSERT INTO session_message VALUES (?, 'ses_MANY00000003', 'assistant', ?, ?)",
+            (
+                f"m_m_{p_idx:02d}",
+                json.dumps(
+                    {
+                        "agent": "reviewer",
+                        "model": {"providerID": "openai", "id": f"pass-model-{p_idx}", "variant": "high"},
+                        "finish": "stop",
+                        "tokens": {"input": 100, "output": 10, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                        "time": {"created": t + 1, "completed": t + 2},
+                    }
+                ),
+                t + 1,
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+    prior_other_md = render_pr_provenance_markdown(rev1_edge["payload"])
+
+    res = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=["ses_EDGE00000001"],
+        db_path=db_path,
+        paths=edge_paths,
+        prior_body=prior_other_md,
+        self_reviewed=True,
+    )
+    dev_models = [s["model"] for d in res["payload"]["current"]["development"] for s in d["succeeded"]]
+    assert dev_models == ["inflight-model", "new-model"]
+    assert res["payload"]["telemetry_status"] == "partial"
+    passes = res["payload"]["current"]["internal_review"]["passes"]
+    assert len(passes) == 12
+    assert passes[-1]["independence"] == "self_same_session"
+    assert passes[-2]["succeeded"]["model"] == "pass-model-12"
+    assert validate_pr_provenance_body(render_pr_provenance_markdown(res["payload"]), expected_head_sha=head)["ok"]
+
+    res_aba = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=["ses_ABA000000002"],
+        db_path=db_path,
+    )
+    aba_pass = res_aba["payload"]["current"]["internal_review"]["passes"][0]
+    assert aba_pass["succeeded"]["model"] == "model-a"
+    assert len(aba_pass["attempts"]) == 20
+    assert res_aba["payload"]["telemetry_status"] == "partial"
+    assert validate_pr_provenance_body(render_pr_provenance_markdown(res_aba["payload"]), expected_head_sha=head)["ok"]
+
+
+def test_copilot_round1_fixes_float_schema_remote_base_agent_switch_and_straddling_pass(tmp_path: Path):
+    repo = tmp_path / "repo"
+    base_tip, merge_base, head1 = _init_git_repo(repo)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    # 1. Float schema_version (1.0) MUST be rejected so canonical digest never diverges from JS JSON.stringify!
+    manual = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)["payload"]
+    float_raw = render_pr_provenance_markdown(manual).replace('"schema_version": 1', '"schema_version": 1.0', 1)
+    assert not validate_pr_provenance_body(float_raw)["ok"]
+
+    # 2. Remote-qualified --base upstream/main resolves commit from upstream remote while serializing base_ref="main"!
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "upstream", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/upstream/main", base_tip], check=True)
+    rem = collect_pr_provenance(repo=repo, base_ref="upstream/main", manual_only=True)
+    assert rem["payload"]["current"]["base_ref"] == "main"
+    assert rem["payload"]["current"]["merge_base_sha"] == merge_base
+    assert rem["payload"]["current"]["observed_base_sha"] == base_tip
+
+    # 3. Root session that performed dev and then switched agent to 'reviewer' MUST be self_same_session!
+    head1_ts = int(
+        subprocess.run(["git", "-C", str(repo), "show", "-s", "--format=%ct", head1], capture_output=True, text=True, check=True).stdout.strip()
+    )
+    env2 = {**env, "GIT_AUTHOR_DATE": f"{head1_ts + 20} +0000", "GIT_COMMITTER_DATE": f"{head1_ts + 20} +0000"}
+    (repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=env2)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "commit 2"], check=True, env=env2)
+    head2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    head2_ms = (head1_ts + 20) * 1000
+
+    db_path = tmp_path / "switch.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_SWITCH000001', NULL, 'build', '{}', ?)", (head2_ms,))
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_STRADDLE0002', NULL, 'reviewer', '{}', ?)", (head2_ms - 5000,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_sw1', 'ses_SWITCH000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 100, "completed": head2_ms + 200},
+                }
+            ),
+            head2_ms + 100,
+        ),
+    )
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_sw2', 'ses_SWITCH000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 300, "completed": head2_ms + 400},
+                }
+            ),
+            head2_ms + 300,
+        ),
+    )
+    # 4. Straddling review pass: starts BEFORE head2_ms, emits final step AFTER head2_ms -> MUST require --review-head!
+    conn.execute("INSERT INTO session_message VALUES ('u_str', 'ses_STRADDLE0002', 'user', '{}', ?)", (head2_ms - 5000,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_str1', 'ses_STRADDLE0002', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-sonnet-5.5", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 500, "completed": head2_ms + 600},
+                }
+            ),
+            head2_ms + 500,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    sw = collect_pr_provenance(repo=repo, base_ref="main", head_rev=head2, session_ids=["ses_SWITCH000001"], db_path=db_path)
+    assert sw["payload"]["current"]["internal_review"]["mode"] == "self_review"
+    assert sw["payload"]["current"]["internal_review"]["passes"][0]["independence"] == "self_same_session"
+
+    with pytest.raises(ValueError, match="Ambiguous review pass SHA"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            head_rev=head2,
+            session_ids=["ses_SWITCH000001", "ses_STRADDLE0002"],
+            db_path=db_path,
+        )
+
+    # 5. SQLite DB path containing '?' or '#' must be URI-encoded so '?mode=ro' is preserved (never creates 'with').
+    q_db = tmp_path / "with?mark#1.db"
+    q_db.write_bytes(db_path.read_bytes())
+    os.chmod(q_db, 0o444)
+    try:
+        q_res = collect_pr_provenance(
+            repo=repo, base_ref="main", head_rev=head2, session_ids=["ses_SWITCH000001"], db_path=q_db
+        )
+        assert q_res["payload"]["telemetry_status"] == "auto_collected"
+        assert not (tmp_path / "with").exists()
+    finally:
+        os.chmod(q_db, 0o644)
+
+    # 6. UTF-16 code-unit length parity for base_ref (30 emoji = 60 UTF-16 units + 70 ASCII = 130 > 128).
+    utf16_long = ("\U0001f680" * 30) + ("a" * 70)
+    assert len(utf16_long) == 100 and (len(utf16_long.encode("utf-16-le")) // 2) == 130
+    bad_ref_payload = copy.deepcopy(manual)
+    bad_ref_payload["current"]["base_ref"] = utf16_long
+    assert not validate_pr_provenance_body(render_pr_provenance_markdown(bad_ref_payload))["ok"]
+
+    # 7. Plain disclosure for manual_only following prior AI revisions must NOT claim "no AI models used".
+    mixed_hist = copy.deepcopy(manual)
+    mixed_hist["revisions"] = [
+        {
+            "head_sha": "1" * 40,
+            "merge_base_sha": merge_base,
+            "change_kind": "initial",
+            "recorded_at": "2026-12-21T19:00:00Z",
+            "dev_succeeded": [{"role": "primary_author", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high"}],
+            "internal_review_mode": "none",
+            "internal_review_succeeded": [],
+            "coarse_tokens": None,
+        }
+    ]
+    plain_mixed = render_plain_disclosure(mixed_hist)
+    assert "no ai models used" not in plain_mixed.lower()
+    assert "earlier revisions used ai" in plain_mixed.lower()
+
+    # 8. Short os.write failure during ledger append rolls back to original file length (zero partial JSON line).
+    rb_paths = ToolkitPaths.from_env(tmp_path / "rb-home")
+    append_local_provenance_ledger(rb_paths, payload=manual, pr_ref="example/repo#1", scope="owned")
+    ledger_file = default_local_ledger_path(rb_paths)
+    orig_content = ledger_file.read_bytes()
+    orig_write = os.write
+    calls = {"n": 0}
+
+    def failing_short_write(fd: int, data: bytes) -> int:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return orig_write(fd, data[:10])
+        raise OSError("disk full")
+
+    monkeypatch_orig = os.write
+    os.write = failing_short_write  # type: ignore[assignment]
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            append_local_provenance_ledger(rb_paths, payload=manual, pr_ref="example/repo#2", scope="owned")
+    finally:
+        os.write = monkeypatch_orig  # type: ignore[assignment]
+    assert ledger_file.read_bytes() == orig_content
+
+    # 9. Selecting a child reviewer session directly via --session STILL classifies it as independent_subagent!
+    child_db = tmp_path / "child-direct.db"
+    cc = sqlite3.connect(str(child_db))
+    cc.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    cc.execute("INSERT INTO session_v2 VALUES ('ses_PARENT000001', NULL, 'build', '{}', ?)", (head2_ms,))
+    cc.execute(
+        "INSERT INTO session_v2 VALUES ('ses_CHILDREV0002', 'ses_PARENT000001', 'reviewer', '{}', ?)",
+        (head2_ms + 100,),
+    )
+    cc.execute(
+        "INSERT INTO session_message VALUES ('m_cr1', 'ses_CHILDREV0002', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-sonnet-5.5", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": head2_ms + 150, "completed": head2_ms + 200},
+                }
+            ),
+            head2_ms + 150,
+        ),
+    )
+    cc.commit()
+    cc.close()
+    direct_child = collect_pr_provenance(
+        repo=repo, base_ref="main", head_rev=head2, session_ids=["ses_CHILDREV0002"], db_path=child_db
+    )
+    assert direct_child["payload"]["current"]["internal_review"]["passes"][0]["independence"] == "independent_subagent"
+
+    # 10. Un-watermarked coarse second-resolution prior cutoff with a turn inside (since_ms - 1000, since_ms]
+    #     explicitly reports telemetry_status="partial" instead of claiming lossless auto_collected!
+    sec_c = int(time.time()) - 20
+    coarse_db = tmp_path / "coarse-ambig.db"
+    c3 = sqlite3.connect(str(coarse_db))
+    c3.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    c3.execute("INSERT INTO session_v2 VALUES ('ses_COARSE000001', NULL, 'build', '{}', ?)", (sec_c * 1000,))
+    c3.execute(
+        "INSERT INTO session_message VALUES ('m_c1', 'ses_COARSE000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "m1", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": sec_c * 1000 + 100, "completed": sec_c * 1000 + 200},
+                }
+            ),
+            sec_c * 1000 + 100,
+        ),
+    )
+    c3.execute(
+        "INSERT INTO session_message VALUES ('m_c2', 'ses_COARSE000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "m2", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 100, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": (sec_c + 2) * 1000, "completed": (sec_c + 2) * 1000 + 100},
+                }
+            ),
+            (sec_c + 2) * 1000,
+        ),
+    )
+    c3.commit()
+    c3.close()
+    prior_coarse = copy.deepcopy(manual)
+    prior_coarse["current"]["head_sha"] = "e" * 40
+    prior_coarse["current"]["recorded_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sec_c + 1))
+    res_coarse = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        session_ids=["ses_COARSE000001"],
+        db_path=coarse_db,
+        prior_body=render_pr_provenance_markdown(prior_coarse),
+    )
+    assert res_coarse["payload"]["telemetry_status"] == "partial"
+    assert res_coarse["payload"]["missing_reason"] == "telemetry_unavailable"
+
+    # 11. Trailing failed attempt after success (A succeeded -> B failed) must NOT render as "fallback after B"!
+    order_payload = copy.deepcopy(manual)
+    order_payload["authorship_mode"] = "ai_assisted"
+    order_payload["telemetry_status"] = "auto_collected"
+    order_payload["current"]["development"] = [
+        {
+            "role": "primary_author",
+            "actor_type": "ai",
+            "configured": None,
+            "attempts": [
+                {"provider": "openai", "model": "model-a", "effort": "high", "outcome": "succeeded", "failure_category": None},
+                {"provider": "azure", "model": "model-b", "effort": "high", "outcome": "failed", "failure_category": "quota"},
+            ],
+            "succeeded": [{"provider": "openai", "model": "model-a", "effort": "high"}],
+        }
+    ]
+    md_order = render_pr_provenance_markdown(order_payload)
+    assert "fallback after" not in md_order
+    assert "failed attempts:" in md_order
+
+
+def test_partial_roots_streaming_inflight_and_standalone_or_continued_reviews(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, _, head = _init_git_repo(repo)
+    db_path = tmp_path / "multi.db"
+    now_ms = int(time.time() * 1000)
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);
+        """
+    )
+    # 1. Dev root session + standalone reviewer root session (2 user turns => 2 distinct passes!).
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_DEV000000001', NULL, 'build', '{}', ?)", (now_ms,))
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_FREV00000002', NULL, 'reviewer', '{}', ?)", (now_ms + 100,))
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_STREAM000003', NULL, 'build', '{}', ?)", (now_ms + 200,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_d1', 'ses_DEV000000001', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 2000, "output": 500, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": now_ms, "completed": now_ms + 50},
+                }
+            ),
+            now_ms,
+        ),
+    )
+    # Pass 1 user turn + assistant turn in standalone reviewer session.
+    conn.execute("INSERT INTO session_message VALUES ('u_r1', 'ses_FREV00000002', 'user', '{}', ?)", (now_ms + 110,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_r1', 'ses_FREV00000002', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-sonnet-5.5", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 300, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": now_ms + 120, "completed": now_ms + 130},
+                }
+            ),
+            now_ms + 120,
+        ),
+    )
+    # Pass 2 user turn + assistant turn in same continued reviewer session.
+    conn.execute("INSERT INTO session_message VALUES ('u_r2', 'ses_FREV00000002', 'user', '{}', ?)", (now_ms + 150,))
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_r2', 'ses_FREV00000002', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "reviewer",
+                    "model": {"providerID": "github-copilot", "id": "claude-sonnet-5.5", "variant": "high"},
+                    "finish": "stop",
+                    "tokens": {"input": 1000, "output": 300, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": now_ms + 160, "completed": now_ms + 170},
+                }
+            ),
+            now_ms + 160,
+        ),
+    )
+    # Streaming unfinished turn WITH nonzero output tokens must NOT count as succeeded!
+    conn.execute(
+        "INSERT INTO session_message VALUES ('m_s1', 'ses_STREAM000003', 'assistant', ?, ?)",
+        (
+            json.dumps(
+                {
+                    "agent": "build",
+                    "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"},
+                    "tokens": {"input": 1000, "output": 500, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": now_ms + 210},
+                }
+            ),
+            now_ms + 210,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    # 1. Mixed present + missing root session MUST emit telemetry_status="partial".
+    mixed = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=["ses_DEV000000001", "ses_MISSING0000999"],
+        db_path=db_path,
+    )
+    assert mixed["payload"]["telemetry_status"] == "partial"
+    assert mixed["payload"]["missing_reason"] == "telemetry_unavailable"
+
+    # 2. Explicitly supplied reviewer root session => independent_fresh_session + 2 segmented passes (bounded_2pass)!
+    #    Combined with --self-reviewed => mode="mixed", 3 passes, and self-review has ZERO fabricated attempts!
+    standalone_rev = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=["ses_DEV000000001", "ses_FREV00000002"],
+        db_path=db_path,
+        self_reviewed=True,
+    )
+    ir = standalone_rev["payload"]["current"]["internal_review"]
+    assert ir["mode"] == "mixed"
+    assert ir["strategy"] == "bounded_2pass"
+    assert len(ir["passes"]) == 3
+    assert [p["independence"] for p in ir["passes"]] == [
+        "independent_fresh_session",
+        "independent_fresh_session",
+        "self_same_session",
+    ]
+    assert ir["passes"][2]["attempts"] == [] and ir["passes"][2]["succeeded"] is None
+    assert validate_pr_provenance_body(render_pr_provenance_markdown(standalone_rev["payload"]), expected_head_sha=head)["ok"]
+
+    # 3. Streaming/in-flight-only session with nonzero tok_out => missing telemetry (NOT auto_collected with empty attempts!).
+    stream_only = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=["ses_STREAM000003"],
+        db_path=db_path,
+        self_reviewed=True,
+    )
+    assert stream_only["payload"]["telemetry_status"] == "missing"
+    assert stream_only["payload"]["current"]["internal_review"]["mode"] == "self_review"
+    assert len(stream_only["payload"]["current"]["internal_review"]["passes"]) == 1
+    assert validate_pr_provenance_body(render_pr_provenance_markdown(stream_only["payload"]), expected_head_sha=head)["ok"]
+
+
+def test_strict_prior_body_unhashable_enums_and_corrupt_sqlite(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, merge_base, head = _init_git_repo(repo)
+    toolkit_bin = REPO_ROOT / "bin" / "toolkit"
+    fake_home = tmp_path / "home"
+
+    # 1. Malformed / duplicate / oversized --prior-body MUST raise ValueError (never silently reset history).
+    for bad_prior in (
+        "## Provenance\n<!-- pr-provenance:v1 {not-json} -->",
+        "## Provenance\n<!-- pr-provenance:v1 {} -->\n<!-- pr-provenance:v1 {} -->",
+        "## Provenance\n<!-- pr-provenance:v1 " + (" " * 33000) + "{} -->",
+    ):
+        with pytest.raises(ValueError, match="Invalid prior provenance"):
+            collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, prior_body=bad_prior)
+
+    # Plain prior body with NO provenance block cleanly starts with empty revisions.
+    clean_prior = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, prior_body="## Summary\nHello\n")
+    assert clean_prior["payload"]["revisions"] == []
+
+    # 2. Unhashable JSON arrays/objects in enum fields must return structured errors (zero TypeError) in API & CLI!
+    bad_enum_payload = {
+        "schema_version": 1,
+        "trust": "author_claimed",
+        "authorship_mode": ["ai_assisted"],
+        "telemetry_status": {"bad": 1},
+        "missing_reason": ["x"],
+        "current": {
+            "head_sha": head,
+            "base_ref": "main",
+            "merge_base_sha": merge_base,
+            "observed_base_sha": None,
+            "change_kind": ["initial"],
+            "recorded_at": "2026-12-21T20:00:00Z",
+            "development": [
+                {"role": ["primary_author"], "actor_type": {"x": 1}, "configured": None, "attempts": [], "succeeded": []}
+            ],
+            "internal_review": {
+                "mode": ["none"],
+                "strategy": {"s": 1},
+                "passes": [
+                    {
+                        "pass": 1,
+                        "role": ["code_reviewer"],
+                        "independence": {"i": 1},
+                        "scope": ["full_diff"],
+                        "head_sha": head,
+                        "configured": None,
+                        "attempts": [],
+                        "succeeded": None,
+                        "coverage": ["LGTM"],
+                        "blocking_findings": None,
+                    }
+                ],
+            },
+            "coarse_tokens": None,
+        },
+        "revisions": [
+            {
+                "head_sha": "0" * 40,
+                "merge_base_sha": merge_base,
+                "change_kind": ["initial"],
+                "recorded_at": "2026-12-21T19:00:00Z",
+                "dev_succeeded": [{"role": ["primary_author"], "provider": "x", "model": "y", "effort": "low"}],
+                "internal_review_mode": ["none"],
+                "internal_review_succeeded": [
+                    {
+                        "role": ["code_reviewer"],
+                        "independence": ["unknown"],
+                        "provider": "x",
+                        "model": "y",
+                        "effort": "low",
+                        "coverage": ["LGTM"],
+                    }
+                ],
+                "coarse_tokens": None,
+            }
+        ],
+    }
+    bad_enum_body = f"## Provenance\n- HEAD `{head[:7]}`\n\n<!-- pr-provenance:v1\n{json.dumps(bad_enum_payload)}\n-->\n"
+    vres = validate_pr_provenance_body(bad_enum_body)
+    assert not vres["ok"]
+    assert any("authorship_mode invalid" in e for e in vres["errors"])
+
+    bad_enum_file = tmp_path / "bad-enum.md"
+    bad_enum_file.write_text(bad_enum_body, encoding="utf-8")
+    cli_val = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "validate", "--body-file", str(bad_enum_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_val.returncode == 1
+    assert json.loads(cli_val.stdout)["ok"] is False
+
+    # 3. Corrupt / incompatible SQLite DB must degrade cleanly without traceback in API & CLI!
+    corrupt_db = tmp_path / "corrupt.db"
+    corrupt_db.write_bytes(b"NOT A SQLITE DATABASE")
+    incompat_db = tmp_path / "incompat.db"
+    c2 = sqlite3.connect(str(incompat_db))
+    c2.execute("CREATE TABLE unrelated (id TEXT)")
+    c2.commit()
+    c2.close()
+
+    for bad_db in (corrupt_db, incompat_db):
+        res_bad = collect_pr_provenance(repo=repo, base_ref="main", session_ids=["ses_ANY000000001"], db_path=bad_db)
+        assert res_bad["payload"]["telemetry_status"] == "missing"
+        assert res_bad["payload"]["missing_reason"] == "telemetry_unavailable"
+
+        cli_bad = subprocess.run(
+            [
+                sys.executable,
+                str(toolkit_bin),
+                "--home",
+                str(fake_home),
+                "provenance",
+                "collect",
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--session",
+                "ses_ANY000000001",
+                "--db",
+                str(bad_db),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(cli_bad.stdout)["provenance"]["telemetry_status"] == "missing"

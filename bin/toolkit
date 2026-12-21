@@ -26,6 +26,13 @@ from lib.toolkit.installer import (  # noqa: E402
     set_agent_model,
     uninstall_toolkit,
 )
+from lib.toolkit.provenance import (  # noqa: E402
+    append_local_provenance_ledger,
+    collect_pr_provenance,
+    render_plain_disclosure,
+    render_pr_provenance_markdown,
+    validate_pr_provenance_body,
+)
 from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
 
 
@@ -81,6 +88,62 @@ def main(argv: list[str] | None = None) -> int:
     p_tel.add_argument("--days", type=int, default=30)
     p_tel.add_argument("--db", type=Path, default=None)
 
+    p_prov = sub.add_parser(
+        "provenance",
+        help="Collect, validate, or locally record PR model & internal-review provenance (pr-provenance:v1)",
+    )
+    prov_sub = p_prov.add_subparsers(dest="prov_cmd", required=True)
+
+    def _add_collect_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--repo", type=Path, default=Path("."))
+        sp.add_argument("--base", default=None, help="Git base ref/remote-branch to resolve merge-base (e.g. main or upstream/main)")
+        sp.add_argument("--base-ref", default=None, help="Override PR target branch name serialized into current.base_ref")
+        sp.add_argument("--head", default="HEAD", help="Git commit revision to bind (default: HEAD)")
+        sp.add_argument(
+            "--session",
+            action="append",
+            default=[],
+            help="Root OpenCode session ID (repeatable; defaults to $OPENCODE_SESSION_ID)",
+        )
+        sp.add_argument("--db", type=Path, default=None, help="Override path to read-only opencode.db")
+        sp.add_argument("--manual-only", action="store_true", help="Declare a manual-only PR with no AI models")
+        sp.add_argument(
+            "--missing-telemetry",
+            default=None,
+            help="Explicit missing-telemetry reason (no_local_db, external_client, multi_machine, pre_tooling_session, telemetry_unavailable)",
+        )
+        sp.add_argument("--change-kind", default=None)
+        sp.add_argument("--review-mode", default=None)
+        sp.add_argument("--review-strategy", default=None)
+        sp.add_argument("--review-scope", default="full_diff")
+        sp.add_argument("--review-coverage", default="unconfirmed")
+        sp.add_argument("--blocking-findings", type=int, default=None)
+        sp.add_argument("--self-reviewed", action="store_true")
+        sp.add_argument("--prior-body", type=Path, default=None, help="Existing PR body file to preserve revision history")
+        sp.add_argument("--since", default=None, help="Only include session telemetry strictly after ISO-8601 UTC timestamp")
+        sp.add_argument("--review-head", default=None, help="Explicit commit SHA reviewed by local internal review passes")
+
+    p_pcol = prov_sub.add_parser("collect", help="Collect pr-provenance:v1 strictly read-only from git + opencode.db")
+    _add_collect_args(p_pcol)
+    p_pcol.add_argument("--format", choices=("json", "markdown", "plain"), default="json")
+    p_pcol.add_argument("--record-local", action="store_true", help="Also append record + exact local metrics to private 0600 ledger")
+    p_pcol.add_argument("--pr-ref", default=None, help="PR identifier for --record-local (e.g. owner/repo#42)")
+    p_pcol.add_argument("--scope", choices=("owned", "upstream_local"), default="owned")
+
+    p_pval = prov_sub.add_parser("validate", help="Validate a PR description's pr-provenance:v1 block offline")
+    p_pval.add_argument("--body-file", type=Path, required=True, help="PR body Markdown file (or '-' for stdin)")
+    p_pval.add_argument("--head", default=None, help="Expected 40-char HEAD SHA")
+    p_pval.add_argument("--base-ref", default=None, help="Expected base branch ref")
+    p_pval.add_argument("--merge-base", default=None, help="Expected 40-char merge-base SHA")
+
+    p_prec = prov_sub.add_parser(
+        "record",
+        help="Append a PR provenance record (owned or upstream contribution) to private 0600 local ledger",
+    )
+    _add_collect_args(p_prec)
+    p_prec.add_argument("--pr-ref", required=True, help="PR identifier (e.g. upstream/repo#123)")
+    p_prec.add_argument("--scope", choices=("owned", "upstream_local"), default="upstream_local")
+
     p_rb = sub.add_parser("rollback", help="Restore a previous private toolkit backup")
     p_rb.add_argument("backup_id", nargs="?", default=None)
 
@@ -130,6 +193,98 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["ok"] else 1
     elif args.cmd == "telemetry":
         res = export_readonly_telemetry(args.db, days=args.days)
+    elif args.cmd == "provenance":
+        try:
+            if args.prov_cmd == "validate":
+                body_text = (
+                    sys.stdin.read()
+                    if str(args.body_file) == "-"
+                    else args.body_file.read_text(encoding="utf-8")
+                )
+                vres = validate_pr_provenance_body(
+                    body_text,
+                    expected_head_sha=args.head,
+                    expected_base_ref=args.base_ref,
+                    expected_merge_base_sha=args.merge_base,
+                )
+                out = {
+                    "ok": vres["ok"],
+                    "present": vres["present"],
+                    "digest": vres["digest"],
+                    "errors": vres["errors"],
+                }
+                print(json.dumps(out, indent=2))
+                return 0 if vres["ok"] else 1
+            elif args.prov_cmd in ("collect", "record"):
+                prior_txt = args.prior_body.read_text(encoding="utf-8") if args.prior_body else None
+                collected = collect_pr_provenance(
+                    repo=args.repo,
+                    base_ref=args.base,
+                    base_branch_name=args.base_ref,
+                    head_rev=args.head,
+                    session_ids=args.session,
+                    db_path=args.db,
+                    paths=paths,
+                    manual_only=args.manual_only,
+                    missing_telemetry=args.missing_telemetry,
+                    change_kind=args.change_kind,
+                    review_mode=args.review_mode,
+                    review_strategy=args.review_strategy,
+                    review_scope=args.review_scope,
+                    review_coverage=args.review_coverage,
+                    blocking_findings=args.blocking_findings,
+                    self_reviewed=args.self_reviewed,
+                    prior_body=prior_txt,
+                    since_iso=args.since,
+                    review_head_rev=args.review_head,
+                )
+                # Self-validate generated output before returning or recording (fail closed).
+                rendered_md = render_pr_provenance_markdown(collected["payload"])
+                cur = collected["payload"]["current"]
+                self_check = validate_pr_provenance_body(
+                    rendered_md,
+                    expected_head_sha=cur["head_sha"],
+                    expected_base_ref=cur["base_ref"],
+                    expected_merge_base_sha=cur["merge_base_sha"],
+                )
+                if not self_check["ok"]:
+                    raise ValueError(f"Generated provenance failed self-validation: {'; '.join(self_check['errors'])}")
+                if args.prov_cmd == "record":
+                    res = append_local_provenance_ledger(
+                        paths,
+                        payload=collected["payload"],
+                        pr_ref=args.pr_ref,
+                        scope=args.scope,
+                        local_metrics=collected["local_metrics"],
+                    )
+                else:
+                    ledger_res = None
+                    if args.record_local:
+                        if not args.pr_ref:
+                            raise ValueError("--pr-ref is required when using --record-local")
+                        ledger_res = append_local_provenance_ledger(
+                            paths,
+                            payload=collected["payload"],
+                            pr_ref=args.pr_ref,
+                            scope=args.scope,
+                            local_metrics=collected["local_metrics"],
+                        )
+                    if args.format == "markdown":
+                        sys.stdout.write(rendered_md)
+                        return 0
+                    if args.format == "plain":
+                        print(render_plain_disclosure(collected["payload"]))
+                        return 0
+                    res = {
+                        "ok": True,
+                        "digest": collected["digest"],
+                        "provenance": collected["payload"],
+                        "ledger": ledger_res,
+                    }
+            else:
+                parser.error(f"Unknown provenance subcommand {args.prov_cmd}")
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.error(str(exc))
     elif args.cmd == "rollback":
         res = rollback_toolkit(paths, args.backup_id)
     elif args.cmd == "uninstall":

@@ -13,8 +13,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Run toolkit CLI, structure, security & safety guard tests
-        run: uv run --with pytest pytest -q tests/test_toolkit_cli.py tests/test_structure_and_security.py
+      - name: Run toolkit CLI, provenance, structure, security & safety guard tests
+        run: uv run --with pytest pytest -q tests/test_toolkit_cli.py tests/test_provenance.py tests/test_structure_and_security.py
       - name: Verify locked benchmark environment & adapter isolation tests
         working-directory: benchmarks
         run: uv sync --locked && uv run pytest -q ../tests/test_benchmark_isolation.py ../tests/test_gaia_persona_scorer.py
