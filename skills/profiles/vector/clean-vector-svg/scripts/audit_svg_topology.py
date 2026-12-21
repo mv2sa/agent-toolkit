@@ -1113,11 +1113,11 @@ def _quad_steps(
     mat_scale: float,
     max_err: float = 0.005,
 ) -> tuple[int, str | None]:
-    """Flatness-bounded uniform subdivision count for a quadratic Bézier (Taylor remainder; fail-closed)."""
+    """Flatness-bounded uniform subdivision count for a quadratic Bézier (err <= m_q / (4*n^2); fail-closed)."""
     m_q = math.hypot(p0[0] - 2.0 * p1[0] + p2[0], p0[1] - 2.0 * p1[1] + p2[1]) * max(mat_scale, 1e-9)
     if m_q <= max_err:
         return 12, None
-    needed = max(12, int(math.ceil(math.sqrt(m_q / (8.0 * max_err)))))
+    needed = max(12, int(math.ceil(math.sqrt(m_q / (4.0 * max_err)))))
     if needed > MAX_BEZIER_STEPS:
         return (
             MAX_BEZIER_STEPS,

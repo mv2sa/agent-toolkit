@@ -969,6 +969,31 @@ def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
     assert "curve_precision_limit" in rep_qs_zero["by_type"]
     assert rep_qs_zero["overlap_pair_count"] == 0
 
+    # 25b. Quadratic chord-error bound m_q / (4*n^2) must hold tightly on 24x24 viewBox touching tiles
+    from audit_svg_topology import _quad_steps
+
+    q_steps, q_err = _quad_steps((2.0, 12.0), (12.0, 2.0), (22.0, 12.0), 1.0, max_err=0.005)
+    assert q_err is None and q_steps >= 32  # m_q=20 => sqrt(20 / (4 * 0.005)) = 31.62 => 32
+    quad_24 = tmp_path / "quad_24.svg"
+    quad_24.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path id="q24_a" fill="#c62d1b" d="M 2 12 Q 12 2 22 12 V 2 H 2 Z"/>'
+        '<path id="q24_b" fill="#e75c2a" d="M 2 12 Q 7 7 12 7 Q 17 7 22 12 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_q24 = audit_svg(quad_24, expected_viewbox="0 0 24 24", check_overlaps=True)
+    assert rep_q24["ok"] and rep_q24["overlap_pair_count"] == 0, rep_q24["findings"]
+
+    # 25c. c5 verifier test.sh must never put agent-writable /workspace on PYTHONPATH
+    c5_test_sh = (
+        REPO_ROOT / "benchmarks" / "tasks" / "creative" / "c5-vector-mosaic-cloisonne" / "tests" / "test.sh"
+    ).read_text(encoding="utf-8")
+    assert "/workspace" not in c5_test_sh
+    assert "cd /tests" in c5_test_sh
+    assert "PYTHONPATH=/tests" in c5_test_sh
+    assert "PYTHONSAFEPATH=1" in c5_test_sh
+
     # 26. Transparent / zero-alpha fills (including CSS Color 4 slash syntax) excluded, and <style> rejected!
     transp_fill = tmp_path / "transp_fill.svg"
     transp_fill.write_text(
