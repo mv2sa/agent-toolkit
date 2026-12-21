@@ -318,6 +318,708 @@ def test_clean_vector_svg_topology_auditor_catches_real_defects(tmp_path: Path):
     ok = audit_svg(good_svg, allowed_palette={"#112233"}, expected_viewbox="0 0 100 100")
     assert ok["ok"] and ok["total_findings"] == 0
 
+    # Elliptical arc (A/a) sampling + Scour-compressed flags (01 without space) + out-of-viewBox detection
+    arc_clip = tmp_path / "arc_clip.svg"
+    arc_clip.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path d="M 50 10 A 50 50 0 0150 90 L 50 10 Z" fill="#112233"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    # Arc from (50,10) to (50,90) with r=50 bows out to x=100; with r=60, large_arc=1 it bows outside 0..100!
+    arc_out = tmp_path / "arc_out.svg"
+    arc_out.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path d="M 60 20 A 45 45 0 1160 80 Z" fill="#112233"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_arc_in = audit_svg(arc_clip, allowed_palette={"#112233"}, expected_viewbox="0 0 100 100")
+    assert rep_arc_in["ok"], f"Valid Scour-compressed arc failed: {rep_arc_in['findings']}"
+    rep_arc_out = audit_svg(arc_out, allowed_palette={"#112233"}, expected_viewbox="0 0 100 100")
+    assert not rep_arc_out["ok"] and "out_of_viewbox" in rep_arc_out["by_type"]
+
+    # Pairwise overlap & micro/isolated orphan detection (even-odd compound-hole aware!)
+    mosaic_bad = tmp_path / "mosaic_bad.svg"
+    mosaic_bad.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<g id="backdrop"><path id="disc" d="M 50 50 L 950 50 L 950 950 L 50 950 Z" fill="#000000"/></g>'
+        '<path id="tile_a" style="fill:#c62d1b" d="M 100 100 L 400 100 L 400 400 L 100 400 Z"/>'
+        '<path id="tile_b" style="fill:#e75c2a" d="M 320 150 L 620 150 L 620 450 L 320 450 Z"/>'
+        # Razor-thin sliver (40x1.5 = 60 area < 0.00012*1e6=120, yet width 4% > 1% so legacy bbox check misses it!)
+        '<path id="sliver" fill="#fbf4ea" d="M 700 200 L 740 200 L 740 201.5 L 700 201.5 Z"/>'
+        # Isolated detached small fragment far from main cluster (22x18 = 396 area < 480, > 120u from nearest)
+        '<path id="stray_iso" fill="#fbf4ea" d="M 900 900 L 922 900 L 922 918 L 900 918 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_m_bad = audit_svg(
+        mosaic_bad,
+        allowed_palette={"#000000", "#c62d1b", "#e75c2a", "#fbf4ea"},
+        expected_viewbox="0 0 1000 1000",
+        check_overlaps=True,
+        check_orphans=True,
+        ignore_overlap_ids={"backdrop"},
+    )
+    assert not rep_m_bad["ok"]
+    assert rep_m_bad["by_type"].get("overlapping_shapes") == 1
+    assert rep_m_bad["by_type"].get("orphan_micro_area") == 1
+    assert rep_m_bad["by_type"].get("orphan_isolated") == 1
+
+    # Even-odd compound hole containing an inner shape must NOT false-positive as overlapping!
+    mosaic_hole_ok = tmp_path / "mosaic_hole_ok.svg"
+    mosaic_hole_ok.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="disc" d="M 50 50 L 950 50 L 950 950 L 50 950 Z" fill="#000000"/>'
+        '<path id="outer_ring" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 200 200 L 600 200 L 600 600 L 200 600 Z M 300 300 L 300 500 L 500 500 L 500 300 Z"/>'
+        '<path id="inner_jewel" fill="#fbf4ea" d="M 340 340 L 460 340 L 460 460 L 340 460 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_hole = audit_svg(
+        mosaic_hole_ok,
+        allowed_palette={"#000000", "#c62d1b", "#fbf4ea"},
+        expected_viewbox="0 0 1000 1000",
+        check_overlaps=True,
+        check_orphans=True,
+        ignore_overlap_colors={"#000000"},
+    )
+    assert rep_hole["ok"] and rep_hole["total_findings"] == 0, rep_hole["findings"]
+
+
+def test_clean_vector_svg_auditor_hardened_edge_cases(tmp_path: Path):
+    # 1. Truncated repeated commands must terminate immediately with syntax_error (no infinite loop!)
+    for tag, d_attr in (
+        ("trunc_a", "M0 0 A10 10 0 0 1 20 0 5"),
+        ("trunc_c", "M0 0 C10 10 20 20 30 30 40 50"),
+        ("trunc_s", "M0 0 S10 10 20 20 30"),
+        ("trunc_q", "M0 0 Q10 10 20 20 30"),
+        ("trunc_l", "M0 0 L10 10 20"),
+    ):
+        p = tmp_path / f"{tag}.svg"
+        p.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="{d_attr}" fill="#112233"/></svg>',
+            encoding="utf-8",
+        )
+        r = audit_svg(p, expected_viewbox="0 0 100 100")
+        assert not r["ok"] and "syntax_error" in r["by_type"], f"{tag} failed to report syntax_error: {r}"
+
+    # 2. Exact scanline overlap catches narrow diagonal strip (~15,800 sq units) and ignores touching edges!
+    diag_ov = tmp_path / "diag_ov.svg"
+    diag_ov.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="tri_a" fill="#c62d1b" d="M 0 0 L 800 0 L 0 800 Z"/>'
+        '<path id="tri_b" fill="#e75c2a" d="M 780 0 L 800 0 L 800 800 L 0 800 L 0 780 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_diag = audit_svg(diag_ov, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_diag["ok"] and rep_diag["by_type"].get("overlapping_shapes") == 1
+    assert 15500.0 <= rep_diag["findings"][0]["overlap_area"] <= 16100.0
+
+    diag_touch = tmp_path / "diag_touch.svg"
+    diag_touch.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="tri_a" fill="#c62d1b" d="M 0 0 L 800 0 L 0 800 Z"/>'
+        '<path id="tri_b" fill="#e75c2a" d="M 800 0 L 800 800 L 0 800 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_touch = audit_svg(diag_touch, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert rep_touch["ok"] and rep_touch["overlap_pair_count"] == 0
+
+    # 3. Winding-aware fill-rule: same-winding nested squares under default nonzero stay FILLED (overlap!),
+    # whereas explicit fill-rule="evenodd" carves a genuine hole (0 overlap!).
+    same_wind_nonzero = tmp_path / "nonzero.svg"
+    same_wind_nonzero.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="ring_nz" fill="#c62d1b" '
+        'd="M 200 200 L 600 200 L 600 600 L 200 600 Z M 300 300 L 500 300 L 500 500 L 300 500 Z"/>'
+        '<path id="gem" fill="#fbf4ea" d="M 350 350 L 450 350 L 450 450 L 350 450 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_nz = audit_svg(same_wind_nonzero, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_nz["ok"] and rep_nz["by_type"].get("overlapping_shapes") == 1
+
+    same_wind_eo = tmp_path / "evenodd.svg"
+    same_wind_eo.write_text(
+        same_wind_nonzero.read_text(encoding="utf-8").replace('fill="#c62d1b"', 'fill="#c62d1b" fill-rule="evenodd"'),
+        encoding="utf-8",
+    )
+    rep_eo = audit_svg(same_wind_eo, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert rep_eo["ok"] and rep_eo["overlap_pair_count"] == 0
+
+    # 4. Inherited <g fill=...> and composed transform="..." propagation
+    inh_tr = tmp_path / "inh_tr.svg"
+    inh_tr.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<g fill="#c62d1b">'
+        '  <path id="p1" d="M 100 100 L 300 100 L 300 300 L 100 300 Z"/>'
+        '  <path id="p2" transform="translate(150, 0)" d="M 100 100 L 300 100 L 300 300 L 100 300 Z"/>'
+        "</g>"
+        '<g transform="translate(950, 0)">'
+        '  <path id="p3" fill="#e75c2a" d="M 0 100 L 100 100 L 100 200 L 0 200 Z"/>'
+        "</g>"
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_it = audit_svg(
+        inh_tr,
+        expected_viewbox="0 0 1000 1000",
+        check_overlaps=True,
+        ignore_overlap_colors={"#000000"},
+    )
+    assert not rep_it["ok"]
+    assert rep_it["by_type"].get("overlapping_shapes") == 1
+    assert rep_it["by_type"].get("out_of_viewbox") == 1
+
+    # 5. Vertex-coincident arc & Bezier crossings detected without false-positiving on tangencies
+    arc_vcross = tmp_path / "arc_vcross.svg"
+    arc_vcross.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path d="M20 50 A30 30 0 0 1 80 50 L50 60 V10 H10 V50 Z" fill="#112233"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_avc = audit_svg(arc_vcross, expected_viewbox="0 0 100 100")
+    assert not rep_avc["ok"] and "self_crossing" in rep_avc["by_type"]
+
+    cubic_vcross = tmp_path / "cubic_vcross.svg"
+    cubic_vcross.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path d="M10 50 C30 20 70 20 90 50 L50 60 V10 H10 Z" fill="#112233"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_cvc = audit_svg(cubic_vcross, expected_viewbox="0 0 100 100")
+    assert not rep_cvc["ok"] and "self_crossing" in rep_cvc["by_type"]
+
+    tangent_ok = tmp_path / "tangent_ok.svg"
+    tangent_ok.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path d="M10 10 H90 V90 H10 Z" fill="#112233"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    assert audit_svg(tangent_ok, expected_viewbox="0 0 100 100")["ok"]
+
+    # 6. Disconnected M...Z sliver attached to a big <path> is evaluated independently and caught!
+    hidden_sliver = tmp_path / "hidden_sliver.svg"
+    hidden_sliver.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="big_plus_sliver" fill="#c62d1b" '
+        'd="M 100 100 L 400 100 L 400 400 L 100 400 Z M 700 200 L 740 200 L 740 201.5 L 700 201.5 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_hs = audit_svg(hidden_sliver, expected_viewbox="0 0 1000 1000", check_orphans=True)
+    assert not rep_hs["ok"] and rep_hs["by_type"].get("orphan_micro_area") == 1
+
+    # 7. Boundary-distance orphan isolation: 20x20 tile 5u from 500x500 neighbor is NOT isolated!
+    adj_small = tmp_path / "adj_small.svg"
+    adj_small.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="big" fill="#c62d1b" d="M 100 100 L 600 100 L 600 600 L 100 600 Z"/>'
+        '<path id="small_adj" fill="#fbf4ea" d="M 605 340 L 625 340 L 625 360 L 605 360 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_adj = audit_svg(adj_small, expected_viewbox="0 0 1000 1000", check_orphans=True)
+    assert rep_adj["ok"] and rep_adj["total_findings"] == 0, rep_adj["findings"]
+
+    # 8 & 9. c5 verifier negative checks (using pytest.raises so sentinel assertions can never self-match!)
+    import importlib.util
+    import pytest
+
+    c5_test_path = REPO_ROOT / "benchmarks/tasks/creative/c5-vector-mosaic-cloisonne/tests/test_vector_mosaic.py"
+    spec = importlib.util.spec_from_file_location("c5_test_vector_mosaic", c5_test_path)
+    assert spec and spec.loader
+    c5_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(c5_mod)
+
+    draft_src = REPO_ROOT / "benchmarks/tasks/creative/c5-vector-mosaic-cloisonne/environment/repo/brand/emblem-draft.svg"
+    pal_src = REPO_ROOT / "benchmarks/tasks/creative/c5-vector-mosaic-cloisonne/environment/repo/brand/palette.json"
+    bad_pal = tmp_path / "palette.json"
+    bad_pal.write_text('{"colors": ["#000000", "#ff00ff"]}', encoding="utf-8")
+    dummy_clean = tmp_path / "clean.svg"
+    dummy_clean.write_text(draft_src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="mutated"):
+        c5_mod.validate_clean_mosaic(
+            clean=dummy_clean, draft=draft_src, palette_path=bad_pal, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # Smuggled tile inside #badge-frame must fail structural frame check (even with >=16 valid perimeter tiles!)
+    perimeter_coords = [
+        (120 + k * 140, 120) for k in range(5)
+    ] + [
+        (120 + k * 140, 820) for k in range(5)
+    ] + [
+        (120, 260 + k * 140) for k in range(3)
+    ] + [
+        (820, 260 + k * 140) for k in range(3)
+    ]
+    valid_tiles = "\n".join(
+        f'<path id="t{i}" fill="{["#7a1c1c", "#c62d1b", "#e75c2a", "#f29a58", "#fbf4ea"][i % 5]}" '
+        f'd="M {x} {y} l 80 0 l 0 80 l -80 0 Z"/>'
+        for i, (x, y) in enumerate(perimeter_coords)
+    )
+    smuggled = tmp_path / "smuggled.svg"
+    smuggled.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        '<path id="smuggled_tile" fill="#c62d1b" d="M 200 200 L 400 200 L 400 400 L 200 400 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="smuggled"):
+        c5_mod.validate_clean_mosaic(
+            clean=smuggled, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # Duplicate reserved backdrop ID outside #badge-frame must fail before backdrop exemptions apply!
+    dup_id_sliver = tmp_path / "dup_id_sliver.svg"
+    dup_id_sliver.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}'
+        '<path id="badge-disc" fill="#e75c2a" d="M 480 499 L 520 499 L 520 500.5 L 480 500.5 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="duplicate element IDs"):
+        c5_mod.validate_clean_mosaic(
+            clean=dup_id_sliver, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # Missing concentric center jewel must fail even with valid frame + 16 disjoint tiles
+    no_jewel = tmp_path / "no_jewel.svg"
+    no_jewel.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="annular center ring"):
+        c5_mod.validate_clean_mosaic(
+            clean=no_jewel, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # 10. 3-level nested even-odd island sliver inside a ring's hole must split independently & get caught!
+    nested_sliver = tmp_path / "nested_sliver.svg"
+    nested_sliver.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="ring_with_island_sliver" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 100 100 L 900 100 L 900 900 L 100 900 Z '
+        'M 200 200 L 800 200 L 800 800 L 200 800 Z '
+        'M 480 499 L 520 499 L 520 500.5 L 480 500.5 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_ns = audit_svg(nested_sliver, expected_viewbox="0 0 1000 1000", check_orphans=True)
+    assert not rep_ns["ok"] and rep_ns["by_type"].get("orphan_micro_area") == 1
+
+    # 11. Equivalent arc subdivisions (R=400, R=1000 in 2048x2048, and scale(1000)) must all report 0 overlap!
+    arc_subdiv = tmp_path / "arc_subdiv.svg"
+    arc_subdiv.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<path id="ext_semi" fill="#c62d1b" d="M 112 512 A 400 400 0 0 1 912 512 L 960 512 L 960 60 L 64 60 L 64 512 Z"/>'
+        '<path id="int_quarters" fill="#e75c2a" d="M 112 512 A 400 400 0 0 1 512 112 A 400 400 0 0 1 912 512 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_asub = audit_svg(arc_subdiv, expected_viewbox="0 0 1024 1024", check_overlaps=True)
+    assert rep_asub["ok"] and rep_asub["overlap_pair_count"] == 0, rep_asub["findings"]
+
+    arc_r1000 = tmp_path / "arc_r1000.svg"
+    arc_r1000.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2048 2048">'
+        '<path id="ext_semi" fill="#c62d1b" d="M 24 1024 A 1000 1000 0 0 1 2024 1024 L 2040 1024 L 2040 10 L 8 10 L 8 1024 Z"/>'
+        '<path id="int_quarters" fill="#e75c2a" d="M 24 1024 A 1000 1000 0 0 1 1024 24 A 1000 1000 0 0 1 2024 1024 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_r1000 = audit_svg(arc_r1000, expected_viewbox="0 0 2048 2048", check_overlaps=True)
+    assert rep_r1000["ok"] and rep_r1000["overlap_pair_count"] == 0, rep_r1000["findings"]
+
+    arc_scaled = tmp_path / "arc_scaled.svg"
+    arc_scaled.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g transform="scale(1000)">'
+        '<path id="ext_semi" fill="#c62d1b" d="M 0.112 0.512 A 0.4 0.4 0 0 1 0.912 0.512 L 0.96 0.512 L 0.96 0.06 L 0.064 0.06 L 0.064 0.512 Z"/>'
+        '<path id="int_quarters" fill="#e75c2a" d="M 0.112 0.512 A 0.4 0.4 0 0 1 0.512 0.112 A 0.4 0.4 0 0 1 0.912 0.512 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    rep_scaled = audit_svg(arc_scaled, expected_viewbox="0 0 1024 1024", check_overlaps=True)
+    assert rep_scaled["ok"] and rep_scaled["overlap_pair_count"] == 0, rep_scaled["findings"]
+
+    # 12. CSS inline declaration order & !important precedence must resolve fill accurately
+    css_order = tmp_path / "css_order.svg"
+    css_order.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="last_wins" style="fill:none;fill:#c62d1b" d="M 100 100 L 400 100 L 400 400 L 100 400 Z"/>'
+        '<path id="imp_wins" style="fill:#e75c2a !important;fill:none" d="M 300 150 L 600 150 L 600 450 L 300 450 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_css = audit_svg(css_order, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_css["ok"] and rep_css["by_type"].get("overlapping_shapes") == 1
+
+    # 13. Intersecting contours inside one evenodd <path> resolve under the whole path's fill-rule (0 self-overlap,
+    # and a separate <path> placed strictly inside the transparent shared strip also reports 0 overlap!)
+    eo_intersect = tmp_path / "eo_intersect.svg"
+    eo_intersect.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="eo_pair" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 100 100 H 500 V 500 H 100 Z M 300 100 H 700 V 500 H 300 Z"/>'
+        '<path id="in_transparent_strip" fill="#fbf4ea" d="M 330 150 H 470 V 450 H 330 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_eoi = audit_svg(eo_intersect, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert rep_eoi["ok"] and rep_eoi["overlap_pair_count"] == 0, rep_eoi["findings"]
+
+    # 13b. Internal contour crossings within one operand must appear in scanline events (60,000 sq unit overlap!)
+    internal_cross = tmp_path / "internal_cross.svg"
+    internal_cross.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="tri_pair" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 100 100 H 500 L 500 500 Z M 300 100 H 700 L 300 500 Z"/>'
+        '<path id="enclosing_box" fill="#e75c2a" d="M 50 50 H 750 V 550 H 50 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_ic = audit_svg(internal_cross, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_ic["ok"] and rep_ic["by_type"].get("overlapping_shapes") == 1
+    assert 59000.0 <= rep_ic["findings"][0]["overlap_area"] <= 61000.0
+
+    # 13c. Detached sliver inside the canceled even-odd strip of two intersecting contours must split by actual
+    # enclosing-contour parity (2 = even -> unfilled -> independent 60-unit island -> orphan_micro_area!)
+    canceled_island = tmp_path / "canceled_island.svg"
+    canceled_island.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="eo_with_sliver" fill="#c62d1b" fill-rule="evenodd" '
+        'd="M 100 100 H 500 V 500 H 100 Z M 300 100 H 700 V 500 H 300 Z '
+        'M 380 200 H 420 V 201.5 H 380 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_ci = audit_svg(canceled_island, expected_viewbox="0 0 1000 1000", check_orphans=True)
+    assert not rep_ci["ok"] and rep_ci["by_type"].get("orphan_micro_area") == 1
+
+    # 13d. Extra disconnected contour appended inside reserved #badge-outer-ring must fail frame geometry check!
+    smuggled_contour = tmp_path / "smuggled_contour.svg"
+    smuggled_contour.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" '
+        'd="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z '
+        'M 500 470 h 40 v 1.5 h -40 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="2-contour annulus"):
+        c5_mod.validate_clean_mosaic(
+            clean=smuggled_contour, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # 14. c5 verifier rejects invisible center jewel, disconnected fake center ring, and non-<path> frame drawables!
+    hidden_jewel = tmp_path / "hidden_jewel.svg"
+    hidden_jewel.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}'
+        '<path id="center-ring" opacity="0" fill="#f29a58" fill-rule="evenodd" d="M 400 400 L 624 400 L 624 624 L 400 624 Z M 440 440 L 440 584 L 584 584 L 584 440 Z"/>'
+        '<path id="center-gem" display="none" fill="#fbf4ea" d="M 460 460 L 564 460 L 564 564 L 460 564 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="annular center ring"):
+        c5_mod.validate_clean_mosaic(
+            clean=hidden_jewel, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    disconn_center = tmp_path / "disconn_center.svg"
+    disconn_center.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}'
+        '<path id="fake-ring" fill="#f29a58" fill-rule="evenodd" '
+        'd="M 400 400 L 450 400 L 450 624 L 400 624 Z M 574 400 L 624 400 L 624 624 L 574 624 Z"/>'
+        '<path id="center-gem" fill="#fbf4ea" d="M 465 465 L 559 465 L 559 559 L 465 559 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="annular center ring"):
+        c5_mod.validate_clean_mosaic(
+            clean=disconn_center, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    non_path_frame = tmp_path / "non_path_frame.svg"
+    non_path_frame.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        '<rect id="smuggled_rect" x="200" y="200" width="200" height="200" fill="#c62d1b"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="non-<path> drawables"):
+        c5_mod.validate_clean_mosaic(
+            clean=non_path_frame, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # 15. Scale-invariant arc center math under scale(100000) & exact spectral norm on shear matrix(1,0,1,1,0,0)
+    from audit_svg_topology import _mat_max_scale
+
+    assert _mat_max_scale((1.0, 0.0, 1.0, 1.0, 0.0, 0.0)) >= 1.618
+
+    tiny_scaled_arc = tmp_path / "tiny_scaled_arc.svg"
+    tiny_scaled_arc.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+        '<g transform="scale(100000)">'
+        '<path fill="#c62d1b" d="M.0004 .0005 A.001 .001 0 0 1 .0016 .0005 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    rep_tsa = audit_svg(tiny_scaled_arc, expected_viewbox="0 0 200 100")
+    assert rep_tsa["ok"] and rep_tsa["total_findings"] == 0, rep_tsa["findings"]
+
+    # 16. No silent scanline cutoff: 301-segment subdivided edge & 151-copy repeated triangle both give exact 60,000!
+    subdiv_segs = " ".join(f"L 500 {100 + k / 301.0:.6f}" for k in range(1, 302))
+    subdiv_tri = tmp_path / "subdiv_tri.svg"
+    subdiv_tri.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        f'<path id="tri_sub" fill="#c62d1b" fill-rule="evenodd" d="M 100 100 H 500 {subdiv_segs} L 500 500 Z M 300 100 H 700 L 300 500 Z"/>'
+        '<path id="box" fill="#e75c2a" d="M 50 50 H 750 V 550 H 50 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_st = audit_svg(subdiv_tri, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_st["ok"] and rep_st["by_type"].get("overlapping_shapes") == 1
+    assert 59000.0 <= rep_st["findings"][0]["overlap_area"] <= 61000.0
+
+    rep_copies = " ".join(["M 100 100 H 500 L 500 500 Z"] * 151)
+    rep_tri = tmp_path / "rep_tri.svg"
+    rep_tri.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        f'<path id="tri_rep" fill="#c62d1b" fill-rule="evenodd" d="{rep_copies} M 300 100 H 700 L 300 500 Z"/>'
+        '<path id="box" fill="#e75c2a" d="M 50 50 H 750 V 550 H 50 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_rt = audit_svg(rep_tri, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert not rep_rt["ok"] and rep_rt["by_type"].get("overlapping_shapes") == 1
+    assert 59000.0 <= rep_rt["findings"][0]["overlap_area"] <= 61000.0
+
+    # 17. Post-cancellation connected filled regions catch detached slivers produced by evenodd overlap!
+    for fname, d_expr in (
+        ("cancel_sliver_100.svg", "M 100 100 H 600 V 200 H 100 Z M 200 100 H 601 V 200 H 200 Z"),
+        ("cancel_sliver_60.svg", "M 100 100 H 500 V 500 H 100 Z M 100.15 100 H 900 V 500 H 100.15 Z"),
+    ):
+        cp = tmp_path / fname
+        cp.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+            f'<path id="p" fill="#c62d1b" fill-rule="evenodd" d="{d_expr}"/></svg>',
+            encoding="utf-8",
+        )
+        rc = audit_svg(cp, expected_viewbox="0 0 1000 1000", check_orphans=True)
+        assert not rc["ok"] and rc["by_type"].get("orphan_micro_area") == 1, f"{fname}: {rc}"
+
+    # 18. Unpainted paths (<defs> and display="none") are excluded from foreground overlap/orphan counts
+    defs_hidden = tmp_path / "defs_hidden.svg"
+    defs_hidden.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<defs><path id="def_p" fill="#c62d1b" d="M 10 10 H 60 V 60 H 10 Z"/></defs>'
+        '<g display="none"><path id="hid_p" fill="#e75c2a" d="M 10 10 H 60 V 60 H 10 Z"/></g>'
+        '<path id="vis_p" fill="#fbf4ea" d="M 40 40 H 90 V 90 H 40 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_dh = audit_svg(defs_hidden, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert rep_dh["ok"] and rep_dh["overlap_pair_count"] == 0 and rep_dh["foreground_tile_count"] == 1
+
+    # 19. Deeply nested SVG groups (1200 levels) must audit cleanly via iterative stack without RecursionError
+    deep_svg = tmp_path / "deep_1200.svg"
+    deep_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        + "<g>" * 1200
+        + '<path fill="#c62d1b" d="M 10 10 H 90 V 90 H 10 Z"/>'
+        + "</g>" * 1200
+        + "</svg>",
+        encoding="utf-8",
+    )
+    rep_deep = audit_svg(deep_svg, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert rep_deep["ok"] and rep_deep["path_count"] == 1
+
+    # 20. Child overriding inherited visibility="hidden" or fill-opacity="0" IS rendered and audited!
+    vis_override = tmp_path / "vis_override.svg"
+    vis_override.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<g visibility="hidden" fill-opacity="0">'
+        '  <path id="p1" visibility="visible" fill-opacity="1" fill="#c62d1b" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '  <path id="p2" visibility="visible" fill-opacity="1" fill="#e75c2a" d="M 40 10 H 90 V 60 H 40 Z"/>'
+        "</g></svg>",
+        encoding="utf-8",
+    )
+    rep_vo = audit_svg(vis_override, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert not rep_vo["ok"] and rep_vo["by_type"].get("overlapping_shapes") == 1 and rep_vo["foreground_tile_count"] == 2
+
+    # 21. Adjacent touching contours inside one <path> form ONE connected filled region (no false orphan!)
+    adj_same_slab = tmp_path / "adj_same_slab.svg"
+    for rule in ("nonzero", "evenodd"):
+        adj_same_slab.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+            f'<path id="p" fill="#c62d1b" fill-rule="{rule}" '
+            f'd="M 100 100 H 500 V 500 H 100 Z M 500 100 H 500.15 V 500 H 500 Z"/></svg>',
+            encoding="utf-8",
+        )
+        rep_as = audit_svg(adj_same_slab, expected_viewbox="0 0 1000 1000", check_orphans=True)
+        assert rep_as["ok"] and rep_as["foreground_tile_count"] == 1, f"{rule}: {rep_as}"
+
+    # 22. Hidden #badge-disc (display="none") must fail c5 frame visibility contract!
+    hidden_disc = tmp_path / "hidden_disc.svg"
+    hidden_disc.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="#fbf4ea" fill-rule="evenodd" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" display="none" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="visibly rendered"):
+        c5_mod.validate_clean_mosaic(
+            clean=hidden_disc, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # 23. Unfilled badge-outer-ring (fill="none") must also fail c5 frame visibility check!
+    unfilled_ring = tmp_path / "unfilled_ring.svg"
+    unfilled_ring.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+        '<g id="badge-frame">'
+        '<path id="badge-outer-ring" fill="none" d="M 80 80 L 944 80 L 944 944 L 80 944 Z M 100 100 L 100 924 L 924 924 L 924 100 Z"/>'
+        '<path id="badge-disc" fill="#000000" d="M 100 100 L 924 100 L 924 924 L 100 924 Z"/>'
+        "</g>"
+        f'<g id="mosaic-tiles">{valid_tiles}</g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="visibly rendered"):
+        c5_mod.validate_clean_mosaic(
+            clean=unfilled_ring, draft=draft_src, palette_path=pal_src, exports_dir=tmp_path, tmp_path=tmp_path
+        )
+
+    # 24. Subnormal-safe tiny arc radius correction (1e-200 and 1e-310) must not overflow and must catch y=-20 clip!
+    for tag, rad in (("tiny_rad_1e200", "1e-200"), ("tiny_rad_1e310", "1e-310")):
+        tiny_rad_arc = tmp_path / f"{tag}.svg"
+        tiny_rad_arc.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            f'<path fill="#c62d1b" d="M 10 20 A {rad} {rad} 0 0 1 90 20 Z"/>'
+            "</svg>",
+            encoding="utf-8",
+        )
+        rep_tra = audit_svg(tiny_rad_arc, expected_viewbox="0 0 100 100")
+        assert not rep_tra["ok"] and "out_of_viewbox" in rep_tra["by_type"], f"{tag}: {rep_tra}"
+
+    # 25. Equivalent quadratic Bezier subdivisions (1 Q vs 2 Qs) must report 0 artificial overlap,
+    # and extreme --min-overlap-area-ratio 0 fails closed with curve_precision_limit instead of false overlap!
+    quad_subdiv = tmp_path / "quad_subdiv.svg"
+    quad_subdiv.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+        '<path id="q_one" fill="#c62d1b" d="M 100 500 Q 500 100 900 500 V 100 H 100 Z"/>'
+        '<path id="q_two" fill="#e75c2a" d="M 100 500 Q 300 300 500 300 Q 700 300 900 500 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_qs = audit_svg(quad_subdiv, expected_viewbox="0 0 1000 1000", check_overlaps=True)
+    assert rep_qs["ok"] and rep_qs["overlap_pair_count"] == 0, rep_qs["findings"]
+
+    rep_qs_zero = audit_svg(
+        quad_subdiv, expected_viewbox="0 0 1000 1000", check_overlaps=True, min_overlap_area_ratio=0.0
+    )
+    assert not rep_qs_zero["ok"]
+    assert "curve_precision_limit" in rep_qs_zero["by_type"]
+    assert rep_qs_zero["overlap_pair_count"] == 0
+
+    # 25b. Quadratic chord-error bound m_q / (4*n^2) must hold tightly on 24x24 viewBox touching tiles
+    from audit_svg_topology import _quad_steps
+
+    q_steps, q_err = _quad_steps((2.0, 12.0), (12.0, 2.0), (22.0, 12.0), 1.0, max_err=0.005)
+    assert q_err is None and q_steps >= 32  # m_q=20 => sqrt(20 / (4 * 0.005)) = 31.62 => 32
+    quad_24 = tmp_path / "quad_24.svg"
+    quad_24.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path id="q24_a" fill="#c62d1b" d="M 2 12 Q 12 2 22 12 V 2 H 2 Z"/>'
+        '<path id="q24_b" fill="#e75c2a" d="M 2 12 Q 7 7 12 7 Q 17 7 22 12 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_q24 = audit_svg(quad_24, expected_viewbox="0 0 24 24", check_overlaps=True)
+    assert rep_q24["ok"] and rep_q24["overlap_pair_count"] == 0, rep_q24["findings"]
+
+    # 25c. c5 verifier test.sh must never put agent-writable /workspace on PYTHONPATH
+    c5_test_sh = (
+        REPO_ROOT / "benchmarks" / "tasks" / "creative" / "c5-vector-mosaic-cloisonne" / "tests" / "test.sh"
+    ).read_text(encoding="utf-8")
+    assert "/workspace" not in c5_test_sh
+    assert "cd /tests" in c5_test_sh
+    assert "PYTHONPATH=/tests" in c5_test_sh
+    assert "PYTHONSAFEPATH=1" in c5_test_sh
+
+    # 26. Transparent / zero-alpha fills (including CSS Color 4 slash syntax) excluded, and <style> rejected!
+    transp_fill = tmp_path / "transp_fill.svg"
+    transp_fill.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<path id="p_tr" fill="transparent" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_rgba0" fill="rgba(198,45,27,0)" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_css4" fill="rgba(198 45 27 / 0)" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_rgb4" fill="rgb(198 45 27 / 0%)" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        '<path id="p_vis" fill="#c62d1b" d="M 40 40 H 90 V 90 H 40 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_tf = audit_svg(transp_fill, expected_viewbox="0 0 100 100", check_overlaps=True, check_orphans=True)
+    assert rep_tf["ok"] and rep_tf["overlap_pair_count"] == 0 and rep_tf["foreground_tile_count"] == 1
+
+    style_blk = tmp_path / "style_blk.svg"
+    style_blk.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        "<style>.h{display:none}</style>"
+        '<path class="h" fill="#c62d1b" d="M 10 10 H 60 V 60 H 10 Z"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    rep_sb = audit_svg(style_blk, expected_viewbox="0 0 100 100", check_overlaps=True)
+    assert not rep_sb["ok"] and "unsupported_stylesheet" in rep_sb["by_type"]
+
 
 def test_base_and_example_configs_use_valid_v2_schema_and_policies():
     v1_forbidden_top_keys = {"agent", "snapshot", "autoupdate", "provider", "plugin"}

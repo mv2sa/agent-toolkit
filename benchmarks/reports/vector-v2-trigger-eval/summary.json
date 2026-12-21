@@ -1,0 +1,244 @@
+{
+  "timestamp": "2026-12-21T04:41:34.035917+00:00",
+  "model": "github-copilot/gpt-6.2-sol#high",
+  "nudged": false,
+  "standing_token_overhead": {
+    "none": {
+      "skill_count": 0,
+      "first_step_input_tokens": 11980,
+      "status": "pass",
+      "delta_vs_none_tokens": 0
+    },
+    "core": {
+      "skill_count": 3,
+      "first_step_input_tokens": 12282,
+      "status": "pass",
+      "delta_vs_none_tokens": 302
+    },
+    "extensions": {
+      "skill_count": 4,
+      "first_step_input_tokens": 12367,
+      "status": "pass",
+      "delta_vs_none_tokens": 387
+    },
+    "science": {
+      "skill_count": 4,
+      "first_step_input_tokens": 12386,
+      "status": "pass",
+      "delta_vs_none_tokens": 406
+    },
+    "blender": {
+      "skill_count": 4,
+      "first_step_input_tokens": 12392,
+      "status": "pass",
+      "delta_vs_none_tokens": 412
+    },
+    "vector": {
+      "skill_count": 4,
+      "first_step_input_tokens": 12408,
+      "status": "pass",
+      "delta_vs_none_tokens": 428
+    }
+  },
+  "positive_n": 5,
+  "positive_tp": 5,
+  "positive_exact_single": 5,
+  "activation_rate": 1.0,
+  "exact_single_skill_rate": 1.0,
+  "activation_wilson_95ci": [
+    0.5655,
+    1.0
+  ],
+  "negative_n": 5,
+  "negative_fp": 0,
+  "unwanted_activation_rate": 0.0,
+  "unwanted_wilson_95ci": [
+    0.0,
+    0.4345
+  ],
+  "infra_errors": 0,
+  "per_skill_recall": {
+    "clean-vector-svg": {
+      "tp": 5,
+      "exact": 5,
+      "total": 5
+    }
+  },
+  "goals": {
+    "activation_min": 0.9,
+    "unwanted_max": 0.1
+  },
+  "goals_met": true,
+  "cases": [
+    {
+      "id": "p31",
+      "kind": "positive",
+      "profile": "vector",
+      "expected": "clean-vector-svg",
+      "invoked": [
+        "clean-vector-svg"
+      ],
+      "custom_invoked": [
+        "clean-vector-svg"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12433,
+      "total_input_tokens": 121748,
+      "total_output_tokens": 460,
+      "rc": 0
+    },
+    {
+      "id": "p32",
+      "kind": "positive",
+      "profile": "vector",
+      "expected": "clean-vector-svg",
+      "invoked": [
+        "clean-vector-svg"
+      ],
+      "custom_invoked": [
+        "clean-vector-svg"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12447,
+      "total_input_tokens": 84831,
+      "total_output_tokens": 1402,
+      "rc": 0
+    },
+    {
+      "id": "p33",
+      "kind": "positive",
+      "profile": "vector",
+      "expected": "clean-vector-svg",
+      "invoked": [
+        "clean-vector-svg"
+      ],
+      "custom_invoked": [
+        "clean-vector-svg"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12432,
+      "total_input_tokens": 98284,
+      "total_output_tokens": 558,
+      "rc": 0
+    },
+    {
+      "id": "p34",
+      "kind": "positive",
+      "profile": "vector",
+      "expected": "clean-vector-svg",
+      "invoked": [
+        "clean-vector-svg"
+      ],
+      "custom_invoked": [
+        "clean-vector-svg"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12429,
+      "total_input_tokens": 138323,
+      "total_output_tokens": 657,
+      "rc": 0
+    },
+    {
+      "id": "p35",
+      "kind": "positive",
+      "profile": "vector",
+      "expected": "clean-vector-svg",
+      "invoked": [
+        "clean-vector-svg"
+      ],
+      "custom_invoked": [
+        "clean-vector-svg"
+      ],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12425,
+      "total_input_tokens": 60024,
+      "total_output_tokens": 576,
+      "rc": 0
+    },
+    {
+      "id": "n31",
+      "kind": "negative",
+      "profile": "vector",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12412,
+      "total_input_tokens": 12412,
+      "total_output_tokens": 122,
+      "rc": 0
+    },
+    {
+      "id": "n32",
+      "kind": "negative",
+      "profile": "vector",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12423,
+      "total_input_tokens": 12423,
+      "total_output_tokens": 140,
+      "rc": 0
+    },
+    {
+      "id": "n33",
+      "kind": "negative",
+      "profile": "vector",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12418,
+      "total_input_tokens": 12418,
+      "total_output_tokens": 41,
+      "rc": 0
+    },
+    {
+      "id": "n34",
+      "kind": "negative",
+      "profile": "vector",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12413,
+      "total_input_tokens": 12413,
+      "total_output_tokens": 417,
+      "rc": 0
+    },
+    {
+      "id": "n35",
+      "kind": "negative",
+      "profile": "vector",
+      "expected": null,
+      "invoked": [],
+      "custom_invoked": [],
+      "status": "pass",
+      "passed": true,
+      "exact_single_match": true,
+      "first_step_input_tokens": 12415,
+      "total_input_tokens": 37172,
+      "total_output_tokens": 284,
+      "rc": 0
+    }
+  ]
+}

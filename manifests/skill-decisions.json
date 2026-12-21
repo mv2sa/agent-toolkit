@@ -54,9 +54,9 @@
       "status": "keep",
       "scope": "profiles/vector",
       "local_path": "skills/profiles/vector/clean-vector-svg",
-      "luna_result": "c3: 2/2 ($0.010, 105s) -> 2/2 ($0.007, 62s; -30% cost, -41% faster); c4: 1/2 -> 2/2 ($0.010, 100s)",
-      "sol_result": "c3: 2/2 (120s -> 86s, -28% faster); c4: 2/2 ($0.246, 233s -> $0.201, 162s; -18% cost, -31% faster, 0 self-crossings)",
-      "rationale": "Distilled from 9 rounds of real brand-mark topology cleanup; audit_svg_topology.py catches all 9 real SVG pathologies (self-crossings, duplicate anchors, zero-length chords, unclosed fills, stray specks, duplicate shapes, out-of-viewBox, palette drift, forbidden elements) and eliminated sol-direct self-crossing authoring bugs."
+      "luna_result": "c3: 2/2 ($0.010, 105s) -> 2/2 ($0.007, 62s; -30% cost, -41% faster); c4: 1/2 -> 2/2 ($0.010, 100s); v2 16-trial hardened eval (c3+c5, 0 infra, clean #high): 4/4 ($0.012/pass, 94s) vs ctrl 2/4 ($0.022/pass, 182s; +50 pp pass, -45% $/pass, -48% faster); c5 mosaic: 0/2 -> 2/2 ($0.0115/pass, 91s vs 218s)",
+      "sol_result": "c3: 2/2 (120s -> 86s, -28% faster); c4: 2/2 ($0.246, 233s -> $0.201, 162s; -18% cost, -31% faster, 0 self-crossings); v2 16-trial hardened eval (c3+c5, 0 infra, clean #high): 4/4 ($0.150/pass, 120s) vs ctrl 3/4 ($0.250/pass, 190s; +25 pp pass, -40% $/pass, -37% faster); c5 mosaic: 1/2 ($0.462/pass, 222s) -> 2/2 ($0.173/pass, 121s); trigger eval: 5/5 TPR, 0/5 FPR",
+      "rationale": "Distilled from multi-round brand-mark topology cleanup; pure-Python audit_svg_topology.py catches interior & vertex-coincident self-crossings (cubics, quadratics, adaptive sagitta-bounded SVG elliptical A/a arcs, Scour-compressed flags), inherited <g> fills/transforms, duplicate anchors, zero-length chords, unclosed fills, stray specks, duplicate shapes, out-of-viewBox clipping, palette drift, forbidden elements, plus opt-in exact-scanline winding-aware pairwise overlaps (--check-overlaps) and 3-level island-splitting micro-area/boundary-distance orphans (--check-orphans). Lifts Luna 0/2 -> 2/2 and Sol 1/2 -> 2/2 on c5 cloisonne mosaic cleanup with 20.8x combined (40x c5) Luna-vs-Sol price arbitrage."
     },
     {
       "id": "sciencejournal-safety",
@@ -236,6 +236,13 @@
       "sol_result": "sol-direct 8/8 ($0.120/pass, 68s) beat sol-beam-codemode 8/8 ($0.125, 74s) and delegated 8/8 ($0.212, +76%)",
       "rationale": "Zero pass-rate lift or overall cost savings over plain build across 32 kernel-verified Lean 4.36 trials; drops Lean v4.33 support.",
       "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam beats sol-direct by >=20% cost/time or genuine pass-rate lift where sol-direct scores <75%."
+    },
+    {
+      "id": "inkscape-mcp",
+      "status": "rejected_default",
+      "rejected_at": "2026-12-20",
+      "rationale": "Two-dimension A/B evaluation (4 monochrome 24x24 alpha-mask extension icons + 3-variant 1024x1024 8-color cloisonne brand mark): direct SVG + audit_svg_topology.py + Inkscape CLI PNG checks won decisively on UI icons and matched complex emblem quality via curvilinear cloisonne construction. Headless inkscape-mcp 2.0.0 exhibited Python 3.12 inkex/pygobject source-build failures (requiring --python 3.14), D-Bus --app-id-tag=mcp SIGABRT crashes under parallel calls, GUI-only path_offset, silent XML fill attribute loss on path-difference (requiring CSS style='fill:...'), and trace_image leaving embedded base64 <image> plus 121,936 overlapping stacked pixels. Its only headless wins (boolean cutouts and scour_svg -23% to -28.5% byte reduction) are available via plain Inkscape CLI / scour without always-on MCP overhead.",
+      "do_not_reintroduce_unless": "Evaluated in live interactive Inkscape GUI mode (inkscape_live) and shown to deliver clear visual or turnaround gains over direct SVG + CLI scour without standing-token or reliability regressions."
     }
   ]
 }
