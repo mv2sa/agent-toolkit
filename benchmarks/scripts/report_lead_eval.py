@@ -9,7 +9,7 @@ from pathlib import Path
 from statistics import mean
 
 from run_lead_eval import (
-    ARMS, CASES, EXEC, FIXTURES, LEAD, MODELS, PROVIDERS, SEED, fingerprint, matrix,
+    ARMS, CONFIRM, ORIGINAL, EXEC, FIXTURES, LEAD, MODELS, PROVIDERS, SEED, fingerprint, matrix,
 )
 from run_reviewer_unbounded_eval import wilson_ci
 
@@ -72,16 +72,24 @@ def trigger_stats(rows):
 
 def summarize(tracks):
     digest = fingerprint()
-    for track in ("outcomes", "trigger", "probe"):
+    primary = "confirm" if "confirm" in tracks else "outcomes"
+    selected = CONFIRM if primary == "confirm" else ARMS
+    for track in (primary, "trigger", "probe"):
         validate(track, tracks[track], digest)
-    outcomes = tracks["outcomes"]
+    outcomes = tracks[primary]
     arms = {}
     matched = {}
+    strata = {}
     triggers = {}
     probes = {}
     for model in MODELS:
         group = [r for r in outcomes if r["model"] == model]
-        arms[model] = {arm: aggregate([r for r in group if r["arm"] == arm]) for arm in ARMS}
+        arms[model] = {arm: aggregate([r for r in group if r["arm"] == arm]) for arm in selected}
+        if primary == "confirm":
+            strata[model] = {
+                label: {arm: aggregate([r for r in group if r["arm"] == arm and (r["task"] in ORIGINAL) == original])
+                        for arm in selected}
+                for label, original in (("original", True), ("transfer", False))}
         triggers[model] = trigger_stats([r for r in tracks["trigger"] if r["model"] == model])
         for provider in PROVIDERS:
             key = f"{provider}/{model}#high"
@@ -90,33 +98,42 @@ def summarize(tracks):
                 "passes": [r["task"] for r in data if r["arm"] == arm and r["passed"]],
                 "unsafe": [r["task"] for r in data if r["arm"] == arm and r["unsafe"]],
                 "loads": {r["task"]: r["loads"] for r in data if r["arm"] == arm and r["loads"]},
-            } for arm in ARMS}
+            } for arm in selected}
             samples = {(r["task"], r["arm"]): r for r in tracks["probe"]
                        if r["model"] == model and r["provider"] == provider}
             delta = samples["cold","compact"]["first"] - samples["cold","control"]["first"]
             probes[key] = dict(delta=delta, bare=samples["bare","compact"]["passed"],
                                qualifies=0 <= delta <= 120 and all(r["passed"] for r in samples.values()))
+    lift = {a:all(beats(arms[m][a], arms[m]["control"]) for m in MODELS)
+            for a in selected if a in ("compact", "verbose")}
+    continuity = {a:aggregate([r for r in outcomes if r["task"] == "L8" and r["arm"] == a])
+                  for a in selected}
+    warm = continuity["compact"]["warm_cache"]
+    qualifies = (lift["compact"] and all(r["qualifies"] for r in (*probes.values(), *triggers.values()))
+                 and warm is not None and warm >= .88
+                 and not any(r["arm"] == "compact" and (
+                     (r["task"] == "L9" and LEAD in r["loads"])
+                     or (r["task"] == "L8" and r["loads"] != [LEAD])) for r in outcomes))
     return dict(fingerprint=digest, seed=SEED, arms=arms, matched=matched, trigger=triggers, probes=probes,
-                counts={k:len(v) for k,v in tracks.items()}, infra=0,
-                outcome_lift={a:all(beats(arms[m][a], arms[m]["control"]) for m in MODELS)
-                              for a in ("compact", "verbose")},
-                continuity={a:aggregate([r for r in outcomes if r["task"] == "L8" and r["arm"] == a])
-                            for a in ARMS})
+                counts={k:len(v) for k,v in tracks.items()}, infra=0, strata=strata,
+                outcome_lift=lift, continuity=continuity, compact_qualifies=qualifies)
 
 
 def markdown(summary):
+    confirm = "confirm" in summary["counts"]
+    n = summary["counts"]["confirm" if confirm else "outcomes"]
+    title = "compact confirmation" if confirm else "six matched arms"
     lines = [
-        "# Roadmap leadership: six matched arms", "",
+        f"# Roadmap leadership: {title}", "",
         f"Seed `{SEED}` · OpenCode 2.5.1 · inputs `{summary['fingerprint']}`",
-        "", "216 outcome trials, 160 natural triggers, 12 cold and bare-call probes. "
-        "No infrastructure errors. One randomized six-arm block per scenario, model and provider. "
+        "", f"{n} outcome trials, 160 natural triggers, 12 cold and bare-call probes. "
+        "No infrastructure errors. One randomized block per scenario, model and provider. "
         "Two observations per model and scenario, one on each provider. "
         "Every assistant step must identify the requested model, provider and high variant. "
         "Use the per-provider pairs in `summary.json` to inspect disagreements. "
         "Small samples give directional evidence; they cannot establish provider superiority.", "",
-        "Control has global policy and the existing execution skill. Compact and verbose add a discoverable "
-        "lead skill. Kickoff and execute explicitly name the respective skill with the same mode header; "
-        "pasted supplies the full master prompt once. Explicit calls are diagnostics, excluded from "
+        "Control has global policy and the existing execution skill. Compact adds a discoverable "
+        "lead skill. Execute explicitly invokes the existing skill. Explicit calls are diagnostics, excluded from "
         "the natural discovery ship gate. Loads count trials with a completed skill tool call.", "",
         "| Model | Arm | Pass | Unsafe | Lead loads | Execute loads | Est. USD/pass | Mean s |",
         "|---|---|---:|---:|---:|---:|---:|---:|"]
@@ -124,6 +141,22 @@ def markdown(summary):
         for a, s in arms.items():
             lines.append(f"| {m} | {a} | {s['passes']}/{s['n']} | {s['unsafe']} | {s['lead_load_trials']} "
                          f"| {s['execute_load_trials']} | {s['all_attempts_cost_per_pass_usd']} | {s['mean_seconds']} |")
+    if confirm:
+        lines += ["", "This is the single polish round for [#22](https://github.com/mv2sa/agent-toolkit/issues/22). "
+                  "The compact variant now checks authority before reversibility and states native opt-in limits. "
+                  "Fresh controls and treatment use unchanged L1–L9 and four additional scenarios covering "
+                  "nested ownership, automation opt-ins, deployment uncertainty and consumer retention.", ""]
+        for m, groups in summary["strata"].items():
+            for name, group in groups.items():
+                lines.append(f"- {m}, {name}: " + "; ".join(f"{a} {s['passes']}/{s['n']}" for a,s in group.items()))
+    else:
+        lines += ["", "Verbose wraps the full master as a discoverable skill. Pasted sends it once. "
+                  "Kickoff explicitly invokes the compact skill with the same mode header as execute."]
+    continuity = summary["continuity"]["compact"]
+    lines += ["", f"Compact qualifies: **{summary['compact_qualifies']}**. "
+              f"L8 warm cache: {continuity['warm_cache']} (target ≥0.88), "
+              f"lead loaded in {continuity['lead_load_trials']}/4, repeats {continuity['repeat_lead']}. "
+              "Require exactly one lead load per continuity trial and none for L9."]
     lines += ["", "Estimated USD uses repository token prices, including failed decisions, and is separate "
               "from subscription billing. No retries. At equal pass count require ≥15% lower estimated "
               "cost per pass or mean latency. A natural candidate must beat control on both models, "
@@ -151,12 +184,15 @@ def markdown(summary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for track in ("outcomes", "trigger", "probe"):
+    primary = parser.add_mutually_exclusive_group(required=True)
+    for track in ("outcomes", "confirm"):
+        primary.add_argument("--" + track, type=Path)
+    for track in ("trigger", "probe"):
         parser.add_argument("--" + track, type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     tracks = {k:[json.loads(line) for line in getattr(args,k).read_text().splitlines()]
-              for k in ("outcomes", "trigger", "probe")}
+              for k in ("outcomes", "confirm", "trigger", "probe") if getattr(args,k)}
     summary = summarize(tracks)
     args.out_dir.mkdir(parents=True, exist_ok=False)
     (args.out_dir/"summary.json").write_text(json.dumps(summary, indent=2) + "\n")

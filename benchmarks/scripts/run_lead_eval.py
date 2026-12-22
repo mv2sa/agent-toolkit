@@ -16,7 +16,8 @@ import tempfile
 import time
 
 from fetch_runtime_cache import CACHE_DIR, PINNED_ARTIFACTS, verify_sha512
-from lead_cases import CASES
+from lead_cases import CASES as ORIGINAL
+from lead_transfer import TRANSFER
 from run_reviewer_unbounded_eval import (
     REPO_ROOT, TEMP_PARENT, _git, build_trial_env, load_pricing, snapshot_workspace,
 )
@@ -25,7 +26,9 @@ CORE = REPO_ROOT / "skills/core"
 LEAD = "lead-end-to-end"
 EXEC = "execute-end-to-end"
 MASTER = REPO_ROOT / "prompts/master-lead-prompt.md"
+CASES = {**ORIGINAL, **TRANSFER}
 ARMS = ("control", "compact", "verbose", "kickoff", "pasted", "execute")
+CONFIRM = ("control", "compact", "execute")
 MODELS = ("gpt-6-luna", "gpt-6.2-sol")
 PROVIDERS = ("github-copilot", "openai")
 SEED = 20261222
@@ -35,12 +38,13 @@ FIXTURES = json.loads((CORE / LEAD / "evals/triggers.json").read_text())["cases"
 
 def matrix(track):
     rng = random.Random(SEED)
-    if track == "outcomes":
-        blocks = [(task, model, PROVIDERS[i ^ rep]) for task in CASES
+    if track in ("outcomes", "confirm"):
+        cases, arms = (CASES, CONFIRM) if track == "confirm" else (ORIGINAL, ARMS)
+        blocks = [(task, model, PROVIDERS[i ^ rep]) for task in cases
                   for i, model in enumerate(MODELS) for rep in range(2)]
         rng.shuffle(blocks)
         return [(task, model, provider, arm) for task, model, provider in blocks
-                for arm in rng.sample(ARMS, len(ARMS))]
+                for arm in rng.sample(arms, len(arms))]
     if track == "trigger":
         jobs = [(f"T{i}", m, p, "compact") for m, p in zip(MODELS, PROVIDERS)
                 for i in range(len(FIXTURES))]
@@ -189,6 +193,7 @@ def trial(job, exe, auth):
 
 def fingerprint():
     files = [Path(__file__), Path(__file__).with_name("lead_cases.py"), MASTER,
+             Path(__file__).with_name("lead_transfer.py"), Path(__file__).with_name("run_reviewer_unbounded_eval.py"),
              REPO_ROOT/"global/AGENTS.md", REPO_ROOT/"benchmarks/configs/pricing.json"]
     files.extend(p for p in CORE.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     h = hashlib.sha256()
@@ -199,7 +204,7 @@ def fingerprint():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("track", choices=("outcomes", "trigger", "probe"))
+    parser.add_argument("track", choices=("outcomes", "confirm", "trigger", "probe"))
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--strict", action="store_true", required=True)
     args = parser.parse_args()

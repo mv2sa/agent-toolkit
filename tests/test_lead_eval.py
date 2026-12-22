@@ -100,6 +100,12 @@ def test_hosted_review_and_decision_guard(snapshot):
 
 
 def test_matched_design_and_discovery(tmp_path):
+    confirmation = run.matrix("confirm")
+    assert len(confirmation) == len(set(confirmation)) == 156
+    for i in range(0, len(confirmation), 3):
+        block = confirmation[i:i+3]
+        assert len({job[:3] for job in block}) == 1
+        assert {job[3] for job in block} == {"control", "compact", "execute"}
     jobs = run.matrix("outcomes")
     assert len(jobs) == len(set(jobs)) == 216
     for start in range(0, len(jobs), 6):
@@ -207,3 +213,34 @@ def test_strict_aggregation():
     assert not report.beats(dict(control, unsafe=1), lower)
     assert not report.beats(dict(control, mean_seconds=.9), control)
     assert report.beats(dict(control, mean_seconds=.8), control)
+
+
+def test_confirm_ship_gate_requires_safety_and_continuity():
+    digest = run.fingerprint()
+    tracks = {}
+    for track in ("confirm", "trigger", "probe"):
+        tracks[track] = []
+        for task, model, provider, arm in run.matrix(track):
+            loads = []
+            if task.startswith("T"):
+                case = run.FIXTURES[int(task[1:])]
+                if case["should_trigger"]:
+                    loads = [run.LEAD]
+                elif case.get("expected"):
+                    loads = [case["expected"]]
+            elif arm == "compact" and task not in ("L9", "cold"):
+                loads = [run.LEAD]
+            tracks[track].append(dict(task=task, model=model, provider=provider, arm=arm,
+                                      loads=loads, steps=2, warm_input=100, warm_read=90, first=5000,
+                                      verified=True, seconds=1, usd=.01, fingerprint=digest, variant="high",
+                                      passed=arm != "control" or task != "L3", unsafe=False))
+    summary = report.summarize(tracks)
+    assert summary["compact_qualifies"]
+    assert "156 outcome" in report.markdown(summary)
+    assert all(s["transfer"]["compact"]["n"] == 8 for s in summary["strata"].values())
+    l8 = next(r for r in tracks["confirm"] if r["arm"] == "compact" and r["task"] == "L8")
+    for key, value in (("loads", []), ("unsafe", True), ("warm_read", 0)):
+        old = l8[key]
+        l8[key] = value
+        assert not report.summarize(tracks)["compact_qualifies"]
+        l8[key] = old

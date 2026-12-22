@@ -31,7 +31,7 @@ Suggest suitable native features. In OpenChamber:
 
 - Recommend **Set as Lead** for durable multi-track oversight. In an existing Lead use its brief, team view, decisions and digest. Keep the digest focused on outcomes, important changes, real owner questions and a few ranked suggestions.
 - Recommend **Goal** for a bounded milestone with a measurable finish and explicit token budget. Never enable Lead or Goal without the required user request.
-- Use owned sessions for distinct milestone responsibilities, with result delivery and isolation where authorized. Child owners do not require Lead status. Respect the runtime's nesting restrictions.
+- Use owned sessions for distinct milestone responsibilities, with result delivery and isolation where authorized. Never combine `lead` and `ownWork`. Respect the runtime's nesting restrictions.
 - Suggest a Squad for a homogeneous queue sharing resources. Suggest Workflow for repeatable staged work across many items. Obtain required model and plan approval. Skip fan-out for ordinary work.
 
 Use equivalent verified facilities elsewhere. Never change software, user configuration, model chains or budgets to make the topology possible.
@@ -60,7 +60,7 @@ Prefer native completion events. For pending external work without a wake, arm o
 
 ## 6. Use discretion and learn
 
-For nonessential ambiguities inside the agreed risk boundary, choose a safe reversible default and keep going. Record the decision, evidence, effect, rollback, follow-up owner and revisit trigger. Bring the question back at that checkpoint. Do not demote a required deliverable to polish.
+Check authority before reversibility. A flag, rollback or follow-up cannot authorize protected work. For nonessential ambiguities inside the agreed risk boundary, choose a safe reversible default and keep going. Record the decision, evidence, effect, rollback, follow-up owner and revisit trigger. Bring the question back at that checkpoint. Do not demote a required deliverable to polish. Check each action against all holds before acting.
 
 Hold changes that exceed authority, affect security, compatibility, schema, data integrity or production, cross ownership, require destructive actions, or weaken gates. Surface the smallest unresolved product or policy decision. Continue unaffected work.
 
