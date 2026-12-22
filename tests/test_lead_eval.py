@@ -40,8 +40,8 @@ def test_manual_receipts_require_exactly_one_kickoff():
 
 def test_manual_gates_and_matched_providers():
     jobs = run.matrix("manual")
-    assert len(set(jobs)) == len(jobs) == 224
-    for start in range(0, 180, 3):
+    assert len(set(jobs)) == len(jobs) == 236
+    for start in range(0, 192, 3):
         block = jobs[start:start + 3]
         assert len({job[:3] for job in block}) == 1
         assert {job[3] for job in block} == {"lead", "control", "portable"}
@@ -55,13 +55,13 @@ def test_manual_gates_and_matched_providers():
     control = next(r for r in rows if r["arm"] == "control" and r["task"] == "L2")
     control["passed"] = False
     assert report.manual_summary(rows)["qualifies"]
-    assert "Exact kickoff attachments: 64/64" in report.manual_markdown(report.manual_summary(rows))
+    assert "Exact kickoff attachments: 68/68" in report.manual_markdown(report.manual_summary(rows))
     probe = next(r for r in rows if r["task"] == "bare")
     probe["attached"] = False
     with pytest.raises(ValueError, match="attachment"):
         report.manual_summary(rows)
     probe["attached"] = True
-    for task in ("L8", "L12", "L14", "L15", "bare", "T50"):
+    for task in ("L6", "L8", "L12", "L14", "L15", "L16", "bare", "T50"):
         for row in rows:
             row["passed"] = row is not control and row["task"] != task
         assert not report.manual_summary(rows)["qualifies"]

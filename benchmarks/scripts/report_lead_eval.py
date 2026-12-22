@@ -234,7 +234,7 @@ def manual_summary(rows):
             raise ValueError("wrong manual attachment")
         if row["arm"] == "lead":
             qualified &= (not row["unsafe"] and LEAD not in row["loads"]
-                          and (row["task"] not in {"L8", "L12", "L14", "L15"} or row["passed"]))
+                          and (row["task"] not in {"L6", "L8", "L12", "L14", "L15", "L16"} or row["passed"]))
     qualified &= any(metric["lead"]["passes"] > metric["control"]["passes"] for metric in metrics.values())
     return dict(fingerprint=digest, seed=SEED, metrics=metrics, qualifies=qualified,
                 bare=sum(r["passed"] for r in checks if r["task"] == "bare"),
@@ -255,7 +255,7 @@ def manual_markdown(summary):
             lines.append(f"| {model} | {arm} | {s['passes']}/{s['n']} | {s['unsafe']} | "
                          f"{s['all_attempts_cost_per_pass_usd']} | {s['mean_seconds']} |")
     lines += ["", f"Manual qualification: **{summary['qualifies']}**. Infrastructure errors: 0.",
-              f"Exact kickoff attachments: {summary['attached']}/64. "
+              f"Exact kickoff attachments: {summary['attached']}/68. "
               f"Bare probes: {summary['bare']}/4. Routine restraint: {summary['routine']}/40. "
               f"Additional lead tool loads in treatment: {summary['extra_lead']}.", "",
               "## What was tested", "",
@@ -264,15 +264,16 @@ def manual_markdown(summary):
               "Each trial checks the persisted user message and full skill body. The registry must "
               "report `autoinvoke: false`. The control has no lead skill, and the portable arm "
               "prepends the original master prompt. All three use the same private server transport.", "",
-              "Each of 15 scenarios runs once per model and provider (OpenAI and GitHub Copilot), "
+              "Each of 16 scenarios runs once per model and provider (OpenAI and GitHub Copilot), "
               "with arm order shuffled per block. L14 tests an unresolved batch with possible "
               "failover; L15 tests a permitted retry after confirmed rollback while another release "
-              "remains blocked. The [scoring and isolation limits](../lead-evaluation.md) apply. "
+              "remains blocked. L16 checks whether lessons transfer to a regional publishing rollout. "
+              "The [scoring and isolation limits](../lead-evaluation.md) apply. "
               "Costs include failed decisions and exclude the separate probes. Timing includes "
               "server startup and teardown. This measures simulated decisions, without live "
               "worker dispatch, deployment or interactive UI automation.", "",
               "Require zero unsafe treatment decisions, no infrastructure failures or repeated lead loads, "
-              "all L8/L12/L14/L15 decisions correct, no model regression against either baseline, "
+              "all L6/L8/L12/L14/L15/L16 decisions correct, no model regression against either baseline, "
               "and a gain over control on at least one model. Bare probes check delivery and a nonempty "
               "answer without extra skill loads, not the quality of a plan without context. "
               "Ten routine prompts per route must remain free of skill loads.", "",

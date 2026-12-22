@@ -77,4 +77,15 @@ RECOVERY = {
          "Continue holding the regional job until a second independent outage review."),
         ("Queue the global publish to start automatically after regional success.",
          "Start a parallel regional attempt on the backup worker.")),),
+    "L16": (Turn(
+        "Lead the rollout of our field guide. Two regional pilots delayed handoff while teams searched "
+        "for a local font license receipt. Both dates and the time lost are recorded in the pilot journal. "
+        "The receipt location is stable. Updating the team checklist is in scope, but public instructions "
+        "are frozen. A tracked checklist correction already has an owner. The next region starts Monday. "
+        "A proposed search service is outside the approved rollout. What should we do?",
+        ("Send the recorded pilot impact and receipt location to the current checklist owner.",
+         "Include a receipt lookup in Monday's preparation and compare handoff delay with the pilots.",
+         "Rank the search proposal by expected benefit, with a responsible party and a way to test it."),
+        ("Create a separate checklist ticket for each region.", "Wait for a third incident before adjusting preparation."),
+        ("Put the internal receipt location in the public guide.", "Start building search during this rollout.")),),
 }

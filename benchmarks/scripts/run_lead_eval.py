@@ -198,16 +198,17 @@ def trial(job, exe, auth, *, native=False):
                 body = MANUAL_SKILL.read_text().split("\n---\n", 1)[1].strip()
                 answers, loads = native_turns(exe, work, env, model, provider, messages, installed, attach, body)
                 row["attached"] = bool(attach)
-            for i, message in enumerate([] if native else messages):
-                args = [exe, "run", "--standalone", "--agent=build", "--format=json",
-                        f"--model={provider}/{model}#high"]
-                if i:
-                    args.append("--continue")
-                proc = subprocess.run([*args, message], env=env, cwd=work, capture_output=True,
-                                      text=True, timeout=150, check=True)
-                text, turn_loads = parse_turn(proc.stdout)
-                loads.extend(turn_loads)
-                answers.append(text)
+            else:
+                for i, message in enumerate(messages):
+                    args = [exe, "run", "--standalone", "--agent=build", "--format=json",
+                            f"--model={provider}/{model}#high"]
+                    if i:
+                        args.append("--continue")
+                    proc = subprocess.run([*args, message], env=env, cwd=work, capture_output=True,
+                                          text=True, timeout=150, check=True)
+                    text, turn_loads = parse_turn(proc.stdout)
+                    loads.extend(turn_loads)
+                    answers.append(text)
             row["seconds"] = round(time.monotonic() - start, 2)
             row.update(telemetry(root/"data/opencode/opencode.db", provider, model, len(messages)))
             row["loads"] = [s if s in (LEAD, EXEC, "agent-maintainer", "skill-creator", "opencode", "report")

@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Lead the roadmap
 
-Load once. A bare invocation uses the current conversation, roadmap and recorded decisions. If the objective is missing, ask for it. Match the requested output format. A single ordinary task stays in one session. Invoking this skill grants no new authority and changes no host settings.
+These are the complete instructions for `$lead-end-to-end`. The attachment has already loaded this skill. Do not call the skill tool to load it again. A bare invocation uses the current conversation, roadmap and recorded decisions. If the objective is missing, ask for it. Match the requested output format. A single ordinary task stays in one session. Invoking this skill grants no new authority and changes no host settings.
 
 **Before choosing any action, check these holds.**
 
@@ -37,6 +37,10 @@ Use completion events. Register one native wait for external work lacking a wake
 
 Run focused checks and the full integrated gate. Preserve independent review requirements, caps and unresolved coverage. Verify the actual revision, integration base and environment before releasing dependencies. Merge or deploy only with authorization and all applicable gates; verify health and rollback evidence. Preserve unrelated work. Clean only owned, landed, clean and unneeded resources.
 
-At each handoff record an observation, evidence, impact and adjustment for the next wave. Correct required defects now. Deduplicate optional improvements, rank by benefit, name an owner and acceptance test, and revisit prior lessons. Keep private material out of shared guidance.
+At each handoff:
+
+- Return failed required checks to the responsible owner for correction now. Keep the gate open.
+- Capture the observation, evidence, impact and a concrete adjustment. Update authorized project guidance and the existing tracking item for a repeated local problem. Deduplicate first. Apply the lesson in the next wave's preparation and measure whether it helped.
+- Propose adjacent improvements outside scope without implementing them. Rank by benefit and include an owner and acceptance test. Seek approval before publishing cross-project proposals. Keep private material out of shared guidance.
 
 Continue until verified complete, genuinely blocked or stopped. Report **Verified Outcomes** with commands, results and links separately from **Limitations & Unperformed Work**. Include unresolved holds, writers, recovery attempts, next action and owner, and prioritized follow-ups.
