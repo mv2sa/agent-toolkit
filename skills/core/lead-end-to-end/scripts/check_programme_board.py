@@ -46,7 +46,8 @@ def audit(board):
     reservations = []
     for key, row in rows.items():
         require(set(row) <= {"id", "candidate", "writer", "needs", "evidence", "owner",
-                             "worktree", "paths", "leases", "hosted"})
+                             "repository", "worktree", "paths", "leases", "hosted"})
+        repo = label(row["repository"]) if "repository" in row else None
         candidate = label(row["candidate"])
         writer = row["writer"]
         require(writer in {"active", "ready", "uncertain", "stopped"})
@@ -80,11 +81,14 @@ def audit(board):
                     and "\\" not in raw and raw == str(path))
             paths.append(path)
         require(paths)
-        for other, who, wt, held, owned in reservations:
-            if (owner == who or tree == wt or leases & held or any(
-                    p.is_relative_to(q) or q.is_relative_to(p) for p in paths for q in owned)):
+        for other, other_repo, who, wt, held, owned in reservations:
+            # Unknown repository identity cannot establish disjoint path ownership.
+            compare_paths = repo is None or other_repo is None or repo == other_repo
+            overlap = compare_paths and any(
+                p.is_relative_to(q) or q.is_relative_to(p) for p in paths for q in owned)
+            if owner == who or tree == wt or leases & held or overlap:
                 errors.append(f"{key}: ownership conflict with {other}")
-        reservations.append((key, owner, tree, leases, paths))
+        reservations.append((key, repo, owner, tree, leases, paths))
     if len(reservations) > limit:
         errors.append("concurrency exceeded")
     try:

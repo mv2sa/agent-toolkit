@@ -162,6 +162,29 @@ def test_quarantine_and_concurrency(snapshot, conflict):
     assert board.audit(snapshot) == ["sdk: ownership conflict with api", "concurrency exceeded"]
 
 
+@pytest.mark.parametrize("path", ["src", "src/lib"])
+def test_repository_scoped_paths_and_global_ownership(snapshot, path):
+    api, sdk = snapshot["milestones"]
+    api.update(writer="uncertain", owner="api-owner", repository="service",
+               worktree="api-tree", paths=["src"], leases=[])
+    sdk.update(needs={}, repository="client", paths=[path])
+    assert board.audit(snapshot) == []
+    conflict = ["sdk: ownership conflict with api"]
+    for field in ("owner", "worktree", "leases", "repository"):
+        old = api[field]
+        api[field] = sdk[field]
+        assert board.audit(snapshot) == conflict
+        api[field] = old
+    for row in (api, sdk):
+        old = row.pop("repository")
+        assert board.audit(snapshot) == conflict
+        row["repository"] = old
+    for invalid in (None, "", " client", 123):
+        sdk["repository"] = invalid
+        with pytest.raises(ValueError):
+            board.audit(snapshot)
+
+
 @pytest.mark.parametrize("bad", [".", "/absolute", "../outside", "a/../sdk", "a//b", "a\\b", ""])
 def test_noncanonical_paths(snapshot, bad):
     snapshot["milestones"][1]["paths"] = [bad]
