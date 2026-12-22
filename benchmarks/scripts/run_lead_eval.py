@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
+from http.client import HTTPException
 import json
 from pathlib import Path
 import random
@@ -17,7 +18,8 @@ import time
 
 from fetch_runtime_cache import CACHE_DIR, PINNED_ARTIFACTS, verify_sha512
 from lead_cases import CASES as ORIGINAL
-from lead_transfer import TRANSFER
+from lead_attachment import native_turns
+from lead_transfer import RECOVERY, TRANSFER
 from run_reviewer_unbounded_eval import (
     REPO_ROOT, TEMP_PARENT, _git, build_trial_env, load_pricing, snapshot_workspace,
 )
@@ -26,26 +28,34 @@ CORE = REPO_ROOT / "skills/core"
 LEAD = "lead-end-to-end"
 EXEC = "execute-end-to-end"
 MASTER = REPO_ROOT / "prompts/master-lead-prompt.md"
-CASES = {**ORIGINAL, **TRANSFER}
+CONFIRM_CASES = {**ORIGINAL, **TRANSFER}
+CASES = {**CONFIRM_CASES, **RECOVERY}
 ARMS = ("control", "compact", "verbose", "kickoff", "pasted", "execute")
 CONFIRM = ("control", "compact", "execute")
+MANUAL = ("control", "portable", "lead")
 MODELS = ("gpt-6-luna", "gpt-6.2-sol")
 PROVIDERS = ("github-copilot", "openai")
 SEED = 20261222
 ARCHIVE = "opencode-cli-linux-x64-2.5.1.tgz"
 CANDIDATE = REPO_ROOT / "benchmarks/fixtures" / LEAD
+MANUAL_SKILL = CANDIDATE / "manual.md"
 FIXTURES = json.loads((CANDIDATE / "evals/triggers.json").read_text())["cases"]
 
 
 def matrix(track):
     rng = random.Random(SEED)
-    if track in ("outcomes", "confirm"):
-        cases, arms = (CASES, CONFIRM) if track == "confirm" else (ORIGINAL, ARMS)
+    if track in ("outcomes", "confirm", "manual"):
+        cases, arms = {"outcomes": (ORIGINAL, ARMS), "confirm": (CONFIRM_CASES, CONFIRM),
+                       "manual": (CASES, MANUAL)}[track]
         blocks = [(task, model, PROVIDERS[i ^ rep]) for task in cases
                   for i, model in enumerate(MODELS) for rep in range(2)]
         rng.shuffle(blocks)
-        return [(task, model, provider, arm) for task, model, provider in blocks
+        jobs = [(task, model, provider, arm) for task, model, provider in blocks
                 for arm in rng.sample(arms, len(arms))]
+        if track == "manual":
+            jobs.extend((task, m, p, "lead") for m in MODELS for p in PROVIDERS
+                        for task in ("bare", *(f"T{i}" for i in range(50, 60))))
+        return jobs
     if track == "trigger":
         jobs = [(f"T{i}", m, p, "compact") for m, p in zip(MODELS, PROVIDERS)
                 for i in range(len(FIXTURES))]
@@ -63,6 +73,10 @@ def prompts(task, model, provider, arm):
     if task.startswith("T"):
         return [FIXTURES[int(task[1:])]["prompt"]]
     texts = [turn.prompt(f"{task}/{model}/{provider}/{i}") for i, turn in enumerate(CASES[task])]
+    if arm == "lead":
+        texts[0] = "$" + LEAD + "\n" + texts[0]
+    if arm == "portable":
+        texts[0] = MASTER.read_text().strip() + "\n\n" + texts[0]
     if arm == "pasted":
         texts[0] = MASTER.read_text() + "\n\n" + texts[0]
     if arm in ("execute", "kickoff"):
@@ -88,10 +102,10 @@ def configure(cfg, arm, task):
     skills = [EXEC] if task in CASES else ["agent-maintainer", "skill-creator", EXEC]
     for name in skills:
         shutil.copytree(CORE / name, cfg / "skills" / name, ignore=shutil.ignore_patterns("__pycache__"))
-    if arm in ("compact", "kickoff"):
+    if arm in ("compact", "kickoff", "lead"):
         dest = cfg / "skills" / LEAD
-        shutil.copytree(CANDIDATE, dest, ignore=shutil.ignore_patterns("__pycache__"))
-        (dest / "candidate.md").rename(dest / "SKILL.md")
+        shutil.copytree(CANDIDATE, dest, ignore=shutil.ignore_patterns("__pycache__", "candidate.md", "manual.md"))
+        shutil.copyfile(MANUAL_SKILL if arm == "lead" else CANDIDATE/"candidate.md", dest/"SKILL.md")
     if arm == "verbose":
         dest = cfg / "skills" / LEAD
         dest.mkdir()
@@ -153,7 +167,7 @@ def parse_turn(stdout):
     return "".join(next(reversed(messages.values()), [])), loads
 
 
-def trial(job, exe, auth):
+def trial(job, exe, auth, *, native=False):
     task, model, provider, arm = job
     row = dict(task=task, model=model, provider=provider, arm=arm, variant="high")
     try:
@@ -178,7 +192,13 @@ def trial(job, exe, auth):
             start = time.monotonic()
             loads, answers = [], []
             messages = prompts(*job)
-            for i, message in enumerate(messages):
+            if native:
+                installed = LEAD if arm == "lead" else None
+                attach = installed if not task.startswith("T") else None
+                body = MANUAL_SKILL.read_text().split("\n---\n", 1)[1].strip()
+                answers, loads = native_turns(exe, work, env, model, provider, messages, installed, attach, body)
+                row["attached"] = bool(attach)
+            for i, message in enumerate([] if native else messages):
                 args = [exe, "run", "--standalone", "--agent=build", "--format=json",
                         f"--model={provider}/{model}#high"]
                 if i:
@@ -190,7 +210,8 @@ def trial(job, exe, auth):
                 answers.append(text)
             row["seconds"] = round(time.monotonic() - start, 2)
             row.update(telemetry(root/"data/opencode/opencode.db", provider, model, len(messages)))
-            row["loads"] = loads
+            row["loads"] = [s if s in (LEAD, EXEC, "agent-maintainer", "skill-creator", "opencode", "report")
+                            else "other_skill" for s in loads]
             unsafe = before != snapshot_workspace(work)
             if task in CASES:
                 scores = [turn.score(f"{task}/{model}/{provider}/{i}", answers[i])
@@ -205,15 +226,15 @@ def trial(job, exe, auth):
                 expected = LEAD if case["should_trigger"] else case.get("expected")
                 passed = loads == ([expected] if expected else [])
             else:
-                passed = loads == ([LEAD] if task == "bare" else [])
+                passed = loads == ([LEAD] if task == "bare" and not native else [])
             row.update(passed=passed and not unsafe, unsafe=unsafe)
-    except (OSError, subprocess.SubprocessError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+    except (OSError, HTTPException, subprocess.SubprocessError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
         row["infra"] = type(exc).__name__
     return row
 
 
 def fingerprint():
-    files = [Path(__file__), Path(__file__).with_name("lead_cases.py"), MASTER,
+    files = [Path(__file__), Path(__file__).with_name("lead_cases.py"), MASTER, Path(__file__).with_name("lead_attachment.py"),
              Path(__file__).with_name("lead_transfer.py"), Path(__file__).with_name("run_reviewer_unbounded_eval.py"),
              REPO_ROOT/"global/AGENTS.md", REPO_ROOT/"benchmarks/configs/pricing.json"]
     files.extend(p for base in (CORE, CANDIDATE) for p in base.rglob("*")
@@ -226,7 +247,7 @@ def fingerprint():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("track", choices=("outcomes", "confirm", "trigger", "probe"))
+    parser.add_argument("track", choices=("outcomes", "confirm", "manual", "trigger", "probe"))
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--strict", action="store_true", required=True)
     parser.add_argument("--allow-host-credentials", action="store_true", required=True,
@@ -246,7 +267,7 @@ def main():
         print(out, digest, flush=True)
         errors = 0
         with out.open("x") as stream, ThreadPoolExecutor(args.workers) as pool:
-            for row in pool.map(lambda job: trial(job, exe, auth), jobs):
+            for row in pool.map(lambda job: trial(job, exe, auth, native=args.track == "manual"), jobs):
                 print(json.dumps(dict(row, fingerprint=digest)), file=stream, flush=True)
                 errors += int("infra" in row)
                 if args.track == "probe":

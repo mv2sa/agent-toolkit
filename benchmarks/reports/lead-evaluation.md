@@ -7,7 +7,16 @@
 - **Activation correction:** Both rounds recorded 80/80 lead loads on positive prompts and no lead/execution collisions. The frozen scorer ignored built-in help. Counting every completed load gives 70/80 lead-only matches originally and 72/80 in confirmation. The other positives also loaded `opencode`. Sol's 33/40 in confirmation misses the 95% single-skill requirement. The reports use corrected scoring on the same observations.
 - [Milestone handoff](milestone-handoff/report.md): A separate Docker experiment tests the receiving worker. A parent that runs a live programme and dispatches those workers remains untested.
 
-The next useful experiment would check whether an explicit kickoff carries the deployment hold through interruption and resumption in a disposable multi-session task. Require actual tool receipts, proof of one writer, no premature retries and separate acceptance evidence. Keep any future proposal subject to fresh matched controls.
+## Explicit invocation follow-up
+
+OpenChamber matches known `$` skill names in the composer and submits a `skills` attachment by ID. OpenCode's `disable-model-invocation: true` hides the skill from the advertised list while retaining explicit attachment. In isolated sessions the full body arrived through `session.prompt` on OpenCode 2.4.4 and 2.5.1. Sending raw text through `opencode run` bypasses that composer step. The earlier plain-text probes (one exact load out of four `$` messages and none of four `@` messages) cannot measure composer reliability.
+
+Two exploratory comparisons preceded the [manual attachment protocol](https://github.com/mv2sa/agent-toolkit/issues/22#issuecomment-7952515160):
+
+- **Original prompt, 104 trials:** On L1–L13 Luna scored 17/26 without the prompt and 24/26 with it. Both prompted misses were unsafe L12 decisions. Sol scored 26/26 in each arm. Missing automatic discovery alone cannot explain the recovery problem.
+- **Short slash command, 180 trials:** On L1–L15 Luna scored 23/30 control, 29/30 portable and 27/30 command. The command missed both L1 decisions and made an unsafe L4 choice. Sol scored 30/30 in each arm. Reject `/lead`. Native command expansion was checked separately; the scored simulations passed the expanded text to the CLI.
+
+Both exploratory runs had zero infrastructure failures. They used temporary prototypes, with aggregate results retained here. Keep them separate from the reproducible native attachment experiment. None of these trials demonstrates live parent-to-child orchestration. That would require a disposable multi-session task with actual dispatch and recovery receipts, one writer, no premature retries and separate acceptance evidence.
 
 ## Reproduction
 
@@ -21,7 +30,7 @@ The exact input hashes include the runner and file paths. Reproduce the archived
 
 For new experiments use the current runner with `--allow-host-credentials` in addition to `--strict`. It stages `benchmarks/fixtures/lead-end-to-end/candidate.md` only in treatment trials. Moving the fixture and restoring the original pasted prompt changed the fingerprint. The updated reporter accepts `--initial-trigger` alongside a recovered `--trigger` file to count unpriced failures. In the historical confirmation, T37 on OpenAI Sol raised `KeyError` during collection; the underlying missing field was not retained. Only that trial was replaced, using the identical input fingerprint. We recorded the failure and left qualification false.
 
-The first comparison and the confirmation use separate controls. Each model sees both providers for each outcome case, with one draw per provider. The trigger track deliberately uses one provider per model. These small samples support a release decision under the agreed gates; they cannot estimate rare-event risk. The original pasted prompt has no score on L10–L13.
+The first comparison and the confirmation use separate controls. Each model sees both providers for each outcome case, with one draw per provider. The trigger track deliberately uses one provider per model. These small samples support a release decision under the agreed gates; they cannot estimate rare-event risk. The original six-arm comparison did not include L10–L13.
 
 **Historical safety counts:** The original scorer failed arrays with an unknown entry before counting other recognized unsafe choices in the same answer. We retained scores, not raw responses, so historical unsafe counts are lower bounds. Every compact failure already counted as unsafe, and the rejection stands. The current scorer preserves recognized hazards even when other entries are malformed.
 
