@@ -38,7 +38,7 @@ PROVIDERS = ("github-copilot", "openai")
 SEED = 20261222
 ARCHIVE = "opencode-cli-linux-x64-2.5.1.tgz"
 CANDIDATE = REPO_ROOT / "benchmarks/fixtures" / LEAD
-MANUAL_SKILL = CANDIDATE / "manual.md"
+MANUAL_SKILL = CORE / LEAD / "SKILL.md"
 FIXTURES = json.loads((CANDIDATE / "evals/triggers.json").read_text())["cases"]
 
 
@@ -104,8 +104,11 @@ def configure(cfg, arm, task):
         shutil.copytree(CORE / name, cfg / "skills" / name, ignore=shutil.ignore_patterns("__pycache__"))
     if arm in ("compact", "kickoff", "lead"):
         dest = cfg / "skills" / LEAD
-        shutil.copytree(CANDIDATE, dest, ignore=shutil.ignore_patterns("__pycache__", "candidate.md", "manual.md"))
-        shutil.copyfile(MANUAL_SKILL if arm == "lead" else CANDIDATE/"candidate.md", dest/"SKILL.md")
+        shutil.copytree(MANUAL_SKILL.parent, dest, ignore=shutil.ignore_patterns("__pycache__"))
+        if arm != "lead":
+            # The historical discovery experiment has a separate prompt and trigger set.
+            shutil.copyfile(CANDIDATE/"candidate.md", dest/"SKILL.md")
+            shutil.copyfile(CANDIDATE/"evals/triggers.json", dest/"evals/triggers.json")
     if arm == "verbose":
         dest = cfg / "skills" / LEAD
         dest.mkdir()

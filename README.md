@@ -2,7 +2,7 @@
 
 Most AI coding setups accumulate unmeasured prompts, overlapping skills, and extra agent layers that raise cost without improving outcomes. This toolkit treats agent configuration like production software: every specialist, skill, and model choice must beat the baseline in isolated benchmarks before shipping, and rejected ideas stay blocked in CI.
 
-Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 3 budget-capped core skills, 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
+Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
 
 ## Quick Start
 
@@ -47,6 +47,21 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit uninstall --detach-all
 ```
 
+## Lead a roadmap
+
+In OpenChamber, select **`$lead-end-to-end`** from the skill picker. A bare mention uses the current roadmap or asks for the objective. To start with a plan:
+
+```text
+$lead-end-to-end
+MODE: PLAN
+Plan the migration, SDK update and documentation in two parallel workstreams.
+Keep production deployment on hold.
+```
+
+Use `MODE: EXECUTE` for an approved roadmap. The [lead skill](skills/core/lead-end-to-end/SKILL.md) coordinates milestones and verifies handoffs. It grants no permissions and leaves Lead and Goal settings unchanged. For a single approved delivery, use `$execute-end-to-end`.
+
+The skill is installed globally with automatic discovery disabled. In clients without a skill picker, attach the skill by ID or paste the [portable prompt](prompts/master-lead-prompt.md). Sending plain `$` text to the CLI can miss the attachment. See the [benchmark results and release decision](benchmarks/reports/lead-evaluation.md#manual-skill).
+
 ## Companion Extension (OpenChamber UI)
 
 For a desktop and mobile web UI to configure default and specialist agent models and inspect `toolkit doctor` status without editing files by hand, install the companion OpenChamber extension from [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion):
@@ -58,14 +73,13 @@ For a desktop and mobile web UI to configure default and specialist agent models
 - **Strict capability-vs-orchestration boundary ([`docs/CAPABILITY_VS_ORCHESTRATION.md`](docs/CAPABILITY_VS_ORCHESTRATION.md)):** `mv2sa/agent-toolkit` is strictly a reusable, independently benchmarkable capability layer (specialists, skills, generic defaults, and evidence gates). External orchestrators own persistent identities, social relationships, project/platform rules, assignments and per-run routing, budgets, approvals, history, and outcome evaluation; harnesses translate abstract capabilities and required tools into verified, permitted implementations where capability never grants authority, absence is explicit, and alternative runtimes can implement the same contracts without Toolkit.
 - **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly with zero wrapper-writer overhead (validated across 133 baseline + 32 multi-turn Phase 4 trials).
 - **Provider-agnostic V2-native specialists (`agents/*.md`, pure V2 `permissions:`, unbounded deep reviewers, bounded recon/escalation/visual `steps:` caps):** All 5 agents (`@architect`, `@reviewer`, `@security-reviewer`, `@explorer`, `@artist`) omit hardcoded `model:` values so they automatically inherit your active OpenCode session model out of the box, and `@reviewer` / `@security-reviewer` omit fixed `steps:` caps so large milestone audits are never truncated mid-review. Override any agent's model (or optional local `steps` ceiling) in `~/.config/agent-toolkit/machine.local.jsonc` under `agents.<id>` (see `configs/examples/workstation.local.example.jsonc` for our benchmarked cross-family routing, where cross-family `@reviewer` cut review time `-33%` and cost `-25%`, and `@artist` hosts isolated `blender_*` MCP at **0 standing tokens on `build`**).
-- **Evidence-gated minimal skills (3 global core = `+296` tokens, 4 per-repo profiles = `0` global tokens):** `skill-creator`, `agent-maintainer`, and cross-harness `execute-end-to-end` globally; `openchamber-extension`, `sciencejournal-safety`, `blender-modeling`, and `clean-vector-svg` strictly via per-repo `bin/toolkit attach`. Every rejected skill and agent (`@designer`, `@scientist` + 9 skills) is permanently recorded in [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) and CI-blocked via `manifests/skill-decisions.json`.
-- **Multi-milestone roadmaps:** Paste the [portable lead prompt](prompts/master-lead-prompt.md) once with your roadmap, `MODE: PLAN` or `MODE: EXECUTE`, approvals, holds and concurrency limit. Use `PLAN` while authority is unclear. The lead coordinates dependencies and verifies handoffs; a milestone owner can use `$execute-end-to-end` for an approved delivery. The [evaluation](benchmarks/reports/lead-confirmation/report.md) ruled out installing `$lead-end-to-end` globally.
+- **Core skills:** OpenCode advertises `skill-creator`, `agent-maintainer` and `execute-end-to-end` (`+296` measured standing tokens). `lead-end-to-end` is available by explicit attachment. Install `openchamber-extension`, `sciencejournal-safety`, `blender-modeling` and `clean-vector-svg` per repository with `bin/toolkit attach`. See the [decision ledger](docs/SKILL_EVAL_LEDGER.md) and [CI manifest](manifests/skill-decisions.json).
 - **Immutable releases & safe rollback:** Releases stage read-only (`chmod a-w`) under `~/.local/share/agent-toolkit/releases/<id>/`; switching Git branches never mutates your live OpenCode setup.
 - **Hardened benchmarks (`benchmarks/`):** Unprivileged container execution (`uid=65000`), container-local runtime isolation (`/tmp/opencode-runtime/`), root-locked allowlisted aggregate collector, hard refusal of personal OAuth creds on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`) and remote datasets, fail-closed `all_attempts_cost_per_pass` scoring, and randomized interleaved paired runs.
 
 ## Offline CI & Benchmarks
 
-See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) and [`docs/SKILL_EVAL_LEDGER.md`](docs/SKILL_EVAL_LEDGER.md) for the full 1,155-evaluation empirical results (`8/8` multi-turn `path-a-delegated`, `9/9` specialists with `0/6` routine-edit false positives, `35/35` non-nudged single-skill activation / `0/35` hard-negative FPR across all 7 kept skills, `0/2 -> 2/2` on both `gpt-6-luna#high` and `gpt-6.2-sol#high` with `12×–26×` Luna-vs-Sol cost arbitrage across all proven skills, the 312-trial Gaia 7-persona reviewer evaluation proving flat institutional contract checklists beat persona prose and 7-subagent fan-out, the 40-trial dual-pass milestone review policy evaluation, and the 60-trial unbounded deep reviewer and parallel read-batching evaluation achieving `21/24` pass / `24/24` complete at `-39%` cost per pass and `0%` FP).
+See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) for the original 1,155 evaluations, including `35/35` non-nudged single-skill activations and `0/35` hard-negative false positives across seven discoverable skills. The [manual leadership confirmation](benchmarks/reports/lead-manual-confirmation/report.md) separately tested explicit attachments and routine restraint.
 
 ```bash
 # Offline deterministic CI suite (no model calls)
