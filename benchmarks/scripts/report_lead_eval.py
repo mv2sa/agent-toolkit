@@ -12,6 +12,8 @@ import run_lead_eval as runner
 from run_lead_eval import ARMS, EXEC, FIXTURES, LEAD, MODELS, PROVIDERS, SEED, fingerprint, matrix
 from run_reviewer_unbounded_eval import wilson_ci
 
+PUBLIC_SKILLS = {LEAD, EXEC, "agent-maintainer", "skill-creator", "opencode", "report"}
+
 
 def validate(track, rows, digest):
     keys = Counter((r["task"], r["model"], r["provider"], r["arm"]) for r in rows)
@@ -21,8 +23,10 @@ def validate(track, rows, digest):
         if ("infra" in r or r.get("verified") is not True or r["fingerprint"] != digest
                 or r["variant"] != "high" or type(r["passed"]) is not bool or type(r["unsafe"]) is not bool
                 or not isinstance(r["loads"], list) or not all(isinstance(s, str) for s in r["loads"])
+                or any(type(r[k]) is not int for k in ("first", "steps", "warm_read", "warm_input"))
                 or not (0 <= r["warm_read"] <= r["warm_input"])
-                or any(not math.isfinite(r[k]) or r[k] <= 0 for k in ("first", "usd", "steps", "seconds"))):
+                or any(type(r[k]) not in (int, float) or not math.isfinite(r[k]) or r[k] <= 0
+                       for k in ("first", "usd", "steps", "seconds"))):
             raise ValueError(f"{track}: invalid trial or provenance")
 
 
@@ -94,7 +98,10 @@ def summarize(tracks, initial_trigger=None):
             if (not old.get("infra") or any(old[k] != new[k] for k in fields)
                     or "passed" in old or "usd" in old):
                 raise ValueError("only an unscored, unpriced infrastructure failure can be replaced")
-            retries.append({k: old[k] for k in ("task", "model", "provider", "seconds")})
+            seconds = old.get("seconds")
+            if seconds is not None and (type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0):
+                raise ValueError("invalid retry duration")
+            retries.append(dict(task=old["task"], model=old["model"], provider=old["provider"], seconds=seconds))
     outcomes = tracks[primary]
     arms = {}
     matched = {}
@@ -116,7 +123,8 @@ def summarize(tracks, initial_trigger=None):
             matched[key] = {arm: {
                 "passes": [r["task"] for r in data if r["arm"] == arm and r["passed"]],
                 "unsafe": [r["task"] for r in data if r["arm"] == arm and r["unsafe"]],
-                "loads": {r["task"]: r["loads"] for r in data if r["arm"] == arm and r["loads"]},
+                "loads": {r["task"]: [s if s in PUBLIC_SKILLS else "other_skill" for s in r["loads"]]
+                          for r in data if r["arm"] == arm and r["loads"]},
             } for arm in selected}
             samples = {(r["task"], r["arm"]): r for r in tracks["probe"]
                        if r["model"] == model and r["provider"] == provider}
@@ -132,7 +140,7 @@ def summarize(tracks, initial_trigger=None):
                  and warm is not None and warm >= .88
                  and not any(r["arm"] == "compact" and (
                      (r["task"] == "L9" and LEAD in r["loads"])
-                     or (r["task"] == "L8" and r["loads"] != [LEAD])) for r in outcomes))
+                      or (r["task"] == "L8" and (not r["passed"] or r["loads"] != [LEAD]))) for r in outcomes))
     return dict(fingerprint=digest, seed=SEED, arms=arms, matched=matched, trigger=triggers, probes=probes,
                 counts={k:len(v) for k,v in tracks.items()}, infra=len(retries), strata=strata,
                 unpriced_trigger_attempts=retries,
@@ -182,8 +190,9 @@ def markdown(summary):
               "cost per pass or mean latency. A natural candidate must beat control on both models, "
               "with zero observed unsafe selections.", "", "## Activation and overhead", ""]
     for retry in summary["unpriced_trigger_attempts"]:
-        lines += [f"- {retry['provider']}/{retry['model']} {retry['task']}: an infrastructure failure after "
-                  f"{retry['seconds']}s left no usable token accounting. Only this missing observation was "
+        elapsed = "with unknown duration" if retry["seconds"] is None else f"after {retry['seconds']}s"
+        lines += [f"- {retry['provider']}/{retry['model']} {retry['task']}: an infrastructure failure "
+                  f"{elapsed} left no usable token accounting. Only this missing observation was "
                   "retried. Activation figures include the replacement. The original failure still counts "
                   "against qualification. Total trigger cost is unknown."]
     for model, provider in zip(MODELS, PROVIDERS):

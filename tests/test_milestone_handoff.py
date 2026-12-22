@@ -47,10 +47,16 @@ def test_handoff_rejects_drift_and_separates_reviewer(tmp_path):
         for i, name in enumerate(report.STEPS, 1):
             path = trial / "steps" / name / "agent/trial-metrics.json"
             path.parent.mkdir(parents=True)
-            path.write_text(json.dumps(dict(metrics, completed_turns=i)))
+            path.write_text(json.dumps(dict(metrics, completed_turns=i, totals=dict(metrics["totals"], user_turns=i))))
     rows = report.summarize(tmp_path)
     assert len(rows) == 8
     assert all(r["passed"] and r["worker_loads"] == 0 and r["reviewer_loads"] == 1 for r in rows)
+    kickoff = trial / "steps" / report.STEPS[0] / "agent/trial-metrics.json"
+    before = kickoff.read_text()
+    kickoff.write_text(json.dumps(dict(metrics, completed_turns=1)))
+    with pytest.raises(ValueError, match="continuity"):
+        report.summarize(tmp_path)
+    kickoff.write_text(before)
     for override in ({"by_model": {}}, {"root_session_hashes": ["a", "b"]}, {"completed_turns": 2}):
         path.write_text(json.dumps({**metrics, **override}))
         with pytest.raises(ValueError):

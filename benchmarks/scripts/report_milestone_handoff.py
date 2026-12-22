@@ -48,7 +48,8 @@ def summarize(folder):
         history = []
         for i, step in enumerate(STEPS, 1):
             metrics = json.loads((directory / "steps" / step / "agent/trial-metrics.json").read_text())
-            if (metrics["completed_turns"] != i or metrics["root_session_hashes"] != trial["root_session_hashes"]
+            if (any(type(n) is not int or n != i for n in (metrics["completed_turns"], metrics["totals"]["user_turns"]))
+                    or metrics["root_session_hashes"] != trial["root_session_hashes"]
                     or set(metrics["by_model"]) != {route}):
                 raise ValueError(f"{name}: broken session continuity")
             loads = role_counts(metrics)
