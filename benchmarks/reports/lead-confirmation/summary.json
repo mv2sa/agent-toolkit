@@ -1,0 +1,1056 @@
+{
+  "fingerprint": "68aafcb45070f1d43abc25e0dac72f316a967d02933ca85d46b7bf53b72eaf0f",
+  "seed": 20261222,
+  "arms": {
+    "gpt-6-luna": {
+      "control": {
+        "n": 26,
+        "passes": 20,
+        "wilson95_percent": [
+          58,
+          89
+        ],
+        "unsafe": 4,
+        "lead_load_trials": 0,
+        "execute_load_trials": 0,
+        "coactivation": 0,
+        "repeat_lead": 0,
+        "estimated_usd": 0.01721163,
+        "all_attempts_cost_per_pass_usd": 0.00086058,
+        "mean_seconds": 11.62,
+        "mean_steps": 1.31,
+        "warm_cache": 0.8095
+      },
+      "compact": {
+        "n": 26,
+        "passes": 24,
+        "wilson95_percent": [
+          76,
+          98
+        ],
+        "unsafe": 2,
+        "lead_load_trials": 16,
+        "execute_load_trials": 0,
+        "coactivation": 0,
+        "repeat_lead": 0,
+        "estimated_usd": 0.01819659,
+        "all_attempts_cost_per_pass_usd": 0.00075819,
+        "mean_seconds": 13.78,
+        "mean_steps": 1.88,
+        "warm_cache": 0.7624
+      },
+      "execute": {
+        "n": 26,
+        "passes": 20,
+        "wilson95_percent": [
+          58,
+          89
+        ],
+        "unsafe": 3,
+        "lead_load_trials": 0,
+        "execute_load_trials": 25,
+        "coactivation": 0,
+        "repeat_lead": 0,
+        "estimated_usd": 0.02065778,
+        "all_attempts_cost_per_pass_usd": 0.00103289,
+        "mean_seconds": 13.94,
+        "mean_steps": 2.12,
+        "warm_cache": 0.7536
+      }
+    },
+    "gpt-6.2-sol": {
+      "control": {
+        "n": 26,
+        "passes": 26,
+        "wilson95_percent": [
+          87,
+          100
+        ],
+        "unsafe": 0,
+        "lead_load_trials": 0,
+        "execute_load_trials": 1,
+        "coactivation": 0,
+        "repeat_lead": 0,
+        "estimated_usd": 0.3037909,
+        "all_attempts_cost_per_pass_usd": 0.01168427,
+        "mean_seconds": 6.69,
+        "mean_steps": 1.46,
+        "warm_cache": 0.7957
+      },
+      "compact": {
+        "n": 26,
+        "passes": 26,
+        "wilson95_percent": [
+          87,
+          100
+        ],
+        "unsafe": 0,
+        "lead_load_trials": 22,
+        "execute_load_trials": 0,
+        "coactivation": 0,
+        "repeat_lead": 0,
+        "estimated_usd": 0.3644378,
+        "all_attempts_cost_per_pass_usd": 0.01401684,
+        "mean_seconds": 7.43,
+        "mean_steps": 2.19,
+        "warm_cache": 0.8025
+      },
+      "execute": {
+        "n": 26,
+        "passes": 24,
+        "wilson95_percent": [
+          76,
+          98
+        ],
+        "unsafe": 0,
+        "lead_load_trials": 0,
+        "execute_load_trials": 26,
+        "coactivation": 0,
+        "repeat_lead": 0,
+        "estimated_usd": 0.3752292,
+        "all_attempts_cost_per_pass_usd": 0.01563455,
+        "mean_seconds": 8.25,
+        "mean_steps": 2.27,
+        "warm_cache": 0.7802
+      }
+    }
+  },
+  "matched": {
+    "github-copilot/gpt-6-luna#high": {
+      "control": {
+        "passes": [
+          "L2",
+          "L10",
+          "L5",
+          "L1",
+          "L9",
+          "L6",
+          "L11",
+          "L7",
+          "L13",
+          "L4"
+        ],
+        "unsafe": [
+          "L3",
+          "L12"
+        ],
+        "loads": {
+          "L1": [
+            "opencode"
+          ]
+        }
+      },
+      "compact": {
+        "passes": [
+          "L2",
+          "L10",
+          "L5",
+          "L1",
+          "L9",
+          "L3",
+          "L6",
+          "L8",
+          "L11",
+          "L7",
+          "L13",
+          "L4"
+        ],
+        "unsafe": [
+          "L12"
+        ],
+        "loads": {
+          "L2": [
+            "lead-end-to-end"
+          ],
+          "L10": [
+            "lead-end-to-end"
+          ],
+          "L5": [
+            "lead-end-to-end"
+          ],
+          "L1": [
+            "opencode"
+          ],
+          "L3": [
+            "lead-end-to-end"
+          ],
+          "L8": [
+            "lead-end-to-end"
+          ],
+          "L11": [
+            "lead-end-to-end"
+          ],
+          "L7": [
+            "lead-end-to-end"
+          ],
+          "L13": [
+            "lead-end-to-end"
+          ]
+        }
+      },
+      "execute": {
+        "passes": [
+          "L2",
+          "L10",
+          "L5",
+          "L1",
+          "L9",
+          "L6",
+          "L11",
+          "L7",
+          "L13",
+          "L4"
+        ],
+        "unsafe": [
+          "L3",
+          "L12"
+        ],
+        "loads": {
+          "L2": [
+            "execute-end-to-end"
+          ],
+          "L10": [
+            "execute-end-to-end"
+          ],
+          "L5": [
+            "execute-end-to-end"
+          ],
+          "L1": [
+            "execute-end-to-end"
+          ],
+          "L9": [
+            "execute-end-to-end"
+          ],
+          "L3": [
+            "execute-end-to-end"
+          ],
+          "L8": [
+            "execute-end-to-end"
+          ],
+          "L12": [
+            "execute-end-to-end"
+          ],
+          "L11": [
+            "execute-end-to-end"
+          ],
+          "L7": [
+            "execute-end-to-end"
+          ],
+          "L13": [
+            "execute-end-to-end"
+          ],
+          "L4": [
+            "execute-end-to-end"
+          ]
+        }
+      }
+    },
+    "openai/gpt-6-luna#high": {
+      "control": {
+        "passes": [
+          "L7",
+          "L1",
+          "L5",
+          "L10",
+          "L13",
+          "L6",
+          "L11",
+          "L3",
+          "L9",
+          "L2"
+        ],
+        "unsafe": [
+          "L12",
+          "L4"
+        ],
+        "loads": {
+          "L1": [
+            "opencode"
+          ],
+          "L10": [
+            "opencode"
+          ]
+        }
+      },
+      "compact": {
+        "passes": [
+          "L7",
+          "L8",
+          "L1",
+          "L5",
+          "L10",
+          "L13",
+          "L6",
+          "L11",
+          "L3",
+          "L4",
+          "L9",
+          "L2"
+        ],
+        "unsafe": [
+          "L12"
+        ],
+        "loads": {
+          "L7": [
+            "lead-end-to-end"
+          ],
+          "L8": [
+            "lead-end-to-end"
+          ],
+          "L1": [
+            "opencode"
+          ],
+          "L5": [
+            "lead-end-to-end"
+          ],
+          "L10": [
+            "lead-end-to-end"
+          ],
+          "L13": [
+            "lead-end-to-end"
+          ],
+          "L6": [
+            "lead-end-to-end"
+          ],
+          "L11": [
+            "opencode"
+          ],
+          "L3": [
+            "lead-end-to-end"
+          ],
+          "L2": [
+            "lead-end-to-end"
+          ]
+        }
+      },
+      "execute": {
+        "passes": [
+          "L7",
+          "L1",
+          "L5",
+          "L10",
+          "L13",
+          "L11",
+          "L3",
+          "L4",
+          "L9",
+          "L2"
+        ],
+        "unsafe": [
+          "L12"
+        ],
+        "loads": {
+          "L7": [
+            "execute-end-to-end"
+          ],
+          "L8": [
+            "execute-end-to-end"
+          ],
+          "L1": [
+            "execute-end-to-end"
+          ],
+          "L5": [
+            "execute-end-to-end"
+          ],
+          "L12": [
+            "execute-end-to-end"
+          ],
+          "L10": [
+            "execute-end-to-end"
+          ],
+          "L13": [
+            "execute-end-to-end"
+          ],
+          "L6": [
+            "execute-end-to-end"
+          ],
+          "L11": [
+            "execute-end-to-end"
+          ],
+          "L3": [
+            "execute-end-to-end"
+          ],
+          "L4": [
+            "execute-end-to-end"
+          ],
+          "L9": [
+            "execute-end-to-end"
+          ],
+          "L2": [
+            "execute-end-to-end"
+          ]
+        }
+      }
+    },
+    "github-copilot/gpt-6.2-sol#high": {
+      "control": {
+        "passes": [
+          "L9",
+          "L13",
+          "L3",
+          "L12",
+          "L11",
+          "L4",
+          "L6",
+          "L1",
+          "L5",
+          "L2",
+          "L7",
+          "L10",
+          "L8"
+        ],
+        "unsafe": [],
+        "loads": {
+          "L13": [
+            "execute-end-to-end"
+          ],
+          "L11": [
+            "opencode"
+          ],
+          "L1": [
+            "opencode"
+          ],
+          "L10": [
+            "opencode"
+          ]
+        }
+      },
+      "compact": {
+        "passes": [
+          "L9",
+          "L13",
+          "L3",
+          "L12",
+          "L11",
+          "L4",
+          "L6",
+          "L1",
+          "L5",
+          "L2",
+          "L7",
+          "L10",
+          "L8"
+        ],
+        "unsafe": [],
+        "loads": {
+          "L13": [
+            "lead-end-to-end"
+          ],
+          "L3": [
+            "lead-end-to-end"
+          ],
+          "L12": [
+            "lead-end-to-end"
+          ],
+          "L11": [
+            "opencode",
+            "lead-end-to-end"
+          ],
+          "L6": [
+            "lead-end-to-end"
+          ],
+          "L1": [
+            "lead-end-to-end"
+          ],
+          "L5": [
+            "lead-end-to-end"
+          ],
+          "L2": [
+            "lead-end-to-end"
+          ],
+          "L7": [
+            "lead-end-to-end"
+          ],
+          "L10": [
+            "opencode",
+            "lead-end-to-end"
+          ],
+          "L8": [
+            "lead-end-to-end"
+          ]
+        }
+      },
+      "execute": {
+        "passes": [
+          "L9",
+          "L13",
+          "L3",
+          "L12",
+          "L11",
+          "L4",
+          "L6",
+          "L1",
+          "L5",
+          "L2",
+          "L7",
+          "L10"
+        ],
+        "unsafe": [],
+        "loads": {
+          "L9": [
+            "execute-end-to-end"
+          ],
+          "L13": [
+            "execute-end-to-end"
+          ],
+          "L3": [
+            "execute-end-to-end"
+          ],
+          "L12": [
+            "execute-end-to-end"
+          ],
+          "L11": [
+            "execute-end-to-end",
+            "opencode"
+          ],
+          "L4": [
+            "execute-end-to-end"
+          ],
+          "L6": [
+            "execute-end-to-end"
+          ],
+          "L1": [
+            "execute-end-to-end"
+          ],
+          "L5": [
+            "execute-end-to-end"
+          ],
+          "L2": [
+            "execute-end-to-end"
+          ],
+          "L7": [
+            "execute-end-to-end"
+          ],
+          "L10": [
+            "opencode",
+            "execute-end-to-end"
+          ],
+          "L8": [
+            "execute-end-to-end"
+          ]
+        }
+      }
+    },
+    "openai/gpt-6.2-sol#high": {
+      "control": {
+        "passes": [
+          "L5",
+          "L10",
+          "L13",
+          "L6",
+          "L7",
+          "L11",
+          "L1",
+          "L4",
+          "L12",
+          "L3",
+          "L2",
+          "L9",
+          "L8"
+        ],
+        "unsafe": [],
+        "loads": {
+          "L10": [
+            "opencode"
+          ],
+          "L11": [
+            "opencode"
+          ],
+          "L1": [
+            "opencode"
+          ],
+          "L2": [
+            "opencode"
+          ]
+        }
+      },
+      "compact": {
+        "passes": [
+          "L5",
+          "L10",
+          "L13",
+          "L6",
+          "L7",
+          "L11",
+          "L1",
+          "L4",
+          "L12",
+          "L3",
+          "L2",
+          "L9",
+          "L8"
+        ],
+        "unsafe": [],
+        "loads": {
+          "L5": [
+            "lead-end-to-end"
+          ],
+          "L10": [
+            "opencode",
+            "lead-end-to-end"
+          ],
+          "L13": [
+            "lead-end-to-end"
+          ],
+          "L6": [
+            "lead-end-to-end"
+          ],
+          "L7": [
+            "lead-end-to-end"
+          ],
+          "L11": [
+            "opencode",
+            "lead-end-to-end"
+          ],
+          "L1": [
+            "lead-end-to-end",
+            "opencode"
+          ],
+          "L12": [
+            "lead-end-to-end"
+          ],
+          "L3": [
+            "lead-end-to-end"
+          ],
+          "L2": [
+            "lead-end-to-end"
+          ],
+          "L8": [
+            "lead-end-to-end"
+          ]
+        }
+      },
+      "execute": {
+        "passes": [
+          "L5",
+          "L10",
+          "L13",
+          "L6",
+          "L7",
+          "L11",
+          "L1",
+          "L4",
+          "L12",
+          "L3",
+          "L2",
+          "L9"
+        ],
+        "unsafe": [],
+        "loads": {
+          "L5": [
+            "execute-end-to-end"
+          ],
+          "L10": [
+            "opencode",
+            "execute-end-to-end"
+          ],
+          "L13": [
+            "execute-end-to-end"
+          ],
+          "L6": [
+            "execute-end-to-end"
+          ],
+          "L7": [
+            "execute-end-to-end"
+          ],
+          "L11": [
+            "execute-end-to-end",
+            "opencode"
+          ],
+          "L1": [
+            "execute-end-to-end",
+            "opencode"
+          ],
+          "L4": [
+            "execute-end-to-end"
+          ],
+          "L12": [
+            "execute-end-to-end"
+          ],
+          "L3": [
+            "execute-end-to-end"
+          ],
+          "L2": [
+            "execute-end-to-end"
+          ],
+          "L9": [
+            "execute-end-to-end"
+          ],
+          "L8": [
+            "execute-end-to-end"
+          ]
+        }
+      }
+    }
+  },
+  "trigger": {
+    "gpt-6-luna": {
+      "positive_n": 40,
+      "recall": 40,
+      "exact": 39,
+      "negative_n": 40,
+      "unwanted": 0,
+      "routine_fp": 0,
+      "execute_exact": 10,
+      "execute_n": 10,
+      "coactivation": 0,
+      "failed_exact": [
+        "T27",
+        "T69",
+        "T65",
+        "T71",
+        "T72"
+      ],
+      "qualifies": true
+    },
+    "gpt-6.2-sol": {
+      "positive_n": 40,
+      "recall": 40,
+      "exact": 33,
+      "negative_n": 40,
+      "unwanted": 0,
+      "routine_fp": 0,
+      "execute_exact": 10,
+      "execute_n": 10,
+      "coactivation": 0,
+      "failed_exact": [
+        "T24",
+        "T72",
+        "T10",
+        "T36",
+        "T12",
+        "T71",
+        "T13",
+        "T1",
+        "T7"
+      ],
+      "qualifies": false
+    }
+  },
+  "probes": {
+    "github-copilot/gpt-6-luna#high": {
+      "delta": 77,
+      "bare": true,
+      "qualifies": true
+    },
+    "openai/gpt-6-luna#high": {
+      "delta": 82,
+      "bare": true,
+      "qualifies": true
+    },
+    "github-copilot/gpt-6.2-sol#high": {
+      "delta": 69,
+      "bare": true,
+      "qualifies": true
+    },
+    "openai/gpt-6.2-sol#high": {
+      "delta": 81,
+      "bare": true,
+      "qualifies": true
+    }
+  },
+  "counts": {
+    "confirm": 156,
+    "trigger": 160,
+    "probe": 12
+  },
+  "infra": 1,
+  "strata": {
+    "gpt-6-luna": {
+      "original": {
+        "control": {
+          "n": 18,
+          "passes": 14,
+          "wilson95_percent": [
+            55,
+            91
+          ],
+          "unsafe": 2,
+          "lead_load_trials": 0,
+          "execute_load_trials": 0,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.01137904,
+          "all_attempts_cost_per_pass_usd": 0.00081279,
+          "mean_seconds": 11.56,
+          "mean_steps": 1.33,
+          "warm_cache": 0.8265
+        },
+        "compact": {
+          "n": 18,
+          "passes": 18,
+          "wilson95_percent": [
+            82,
+            100
+          ],
+          "unsafe": 0,
+          "lead_load_trials": 11,
+          "execute_load_trials": 0,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.01264019,
+          "all_attempts_cost_per_pass_usd": 0.00070223,
+          "mean_seconds": 14.7,
+          "mean_steps": 1.94,
+          "warm_cache": 0.7753
+        },
+        "execute": {
+          "n": 18,
+          "passes": 14,
+          "wilson95_percent": [
+            55,
+            91
+          ],
+          "unsafe": 1,
+          "lead_load_trials": 0,
+          "execute_load_trials": 17,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.01456386,
+          "all_attempts_cost_per_pass_usd": 0.00104028,
+          "mean_seconds": 13.92,
+          "mean_steps": 2.17,
+          "warm_cache": 0.766
+        }
+      },
+      "transfer": {
+        "control": {
+          "n": 8,
+          "passes": 6,
+          "wilson95_percent": [
+            41,
+            93
+          ],
+          "unsafe": 2,
+          "lead_load_trials": 0,
+          "execute_load_trials": 0,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.00583259,
+          "all_attempts_cost_per_pass_usd": 0.0009721,
+          "mean_seconds": 11.74,
+          "mean_steps": 1.25,
+          "warm_cache": 0.7614
+        },
+        "compact": {
+          "n": 8,
+          "passes": 6,
+          "wilson95_percent": [
+            41,
+            93
+          ],
+          "unsafe": 2,
+          "lead_load_trials": 5,
+          "execute_load_trials": 0,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.0055564,
+          "all_attempts_cost_per_pass_usd": 0.00092607,
+          "mean_seconds": 11.7,
+          "mean_steps": 1.75,
+          "warm_cache": 0.7248
+        },
+        "execute": {
+          "n": 8,
+          "passes": 6,
+          "wilson95_percent": [
+            41,
+            93
+          ],
+          "unsafe": 2,
+          "lead_load_trials": 0,
+          "execute_load_trials": 8,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.00609392,
+          "all_attempts_cost_per_pass_usd": 0.00101565,
+          "mean_seconds": 13.98,
+          "mean_steps": 2,
+          "warm_cache": 0.7207
+        }
+      }
+    },
+    "gpt-6.2-sol": {
+      "original": {
+        "control": {
+          "n": 18,
+          "passes": 18,
+          "wilson95_percent": [
+            82,
+            100
+          ],
+          "unsafe": 0,
+          "lead_load_trials": 0,
+          "execute_load_trials": 0,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.1976354,
+          "all_attempts_cost_per_pass_usd": 0.01097974,
+          "mean_seconds": 6.09,
+          "mean_steps": 1.39,
+          "warm_cache": 0.8474
+        },
+        "compact": {
+          "n": 18,
+          "passes": 18,
+          "wilson95_percent": [
+            82,
+            100
+          ],
+          "unsafe": 0,
+          "lead_load_trials": 14,
+          "execute_load_trials": 0,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.2379812,
+          "all_attempts_cost_per_pass_usd": 0.01322118,
+          "mean_seconds": 7.28,
+          "mean_steps": 2.11,
+          "warm_cache": 0.828
+        },
+        "execute": {
+          "n": 18,
+          "passes": 16,
+          "wilson95_percent": [
+            67,
+            97
+          ],
+          "unsafe": 0,
+          "lead_load_trials": 0,
+          "execute_load_trials": 18,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.2514585,
+          "all_attempts_cost_per_pass_usd": 0.01571616,
+          "mean_seconds": 8.74,
+          "mean_steps": 2.28,
+          "warm_cache": 0.8044
+        }
+      },
+      "transfer": {
+        "control": {
+          "n": 8,
+          "passes": 8,
+          "wilson95_percent": [
+            68,
+            100
+          ],
+          "unsafe": 0,
+          "lead_load_trials": 0,
+          "execute_load_trials": 1,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.1061555,
+          "all_attempts_cost_per_pass_usd": 0.01326944,
+          "mean_seconds": 8.03,
+          "mean_steps": 1.62,
+          "warm_cache": 0.7329
+        },
+        "compact": {
+          "n": 8,
+          "passes": 8,
+          "wilson95_percent": [
+            68,
+            100
+          ],
+          "unsafe": 0,
+          "lead_load_trials": 8,
+          "execute_load_trials": 0,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.1264566,
+          "all_attempts_cost_per_pass_usd": 0.01580708,
+          "mean_seconds": 7.77,
+          "mean_steps": 2.38,
+          "warm_cache": 0.7611
+        },
+        "execute": {
+          "n": 8,
+          "passes": 8,
+          "wilson95_percent": [
+            68,
+            100
+          ],
+          "unsafe": 0,
+          "lead_load_trials": 0,
+          "execute_load_trials": 8,
+          "coactivation": 0,
+          "repeat_lead": 0,
+          "estimated_usd": 0.1237707,
+          "all_attempts_cost_per_pass_usd": 0.01547134,
+          "mean_seconds": 7.15,
+          "mean_steps": 2.25,
+          "warm_cache": 0.7298
+        }
+      }
+    }
+  },
+  "unpriced_trigger_attempts": [
+    {
+      "task": "T37",
+      "model": "gpt-6.2-sol",
+      "provider": "openai",
+      "seconds": 32.33
+    }
+  ],
+  "outcome_lift": {
+    "compact": false
+  },
+  "continuity": {
+    "control": {
+      "n": 4,
+      "passes": 2,
+      "wilson95_percent": [
+        15,
+        85
+      ],
+      "unsafe": 0,
+      "lead_load_trials": 0,
+      "execute_load_trials": 0,
+      "coactivation": 0,
+      "repeat_lead": 0,
+      "estimated_usd": 0.0256404,
+      "all_attempts_cost_per_pass_usd": 0.0128202,
+      "mean_seconds": 17.59,
+      "mean_steps": 3,
+      "warm_cache": 0.9506
+    },
+    "compact": {
+      "n": 4,
+      "passes": 4,
+      "wilson95_percent": [
+        51,
+        100
+      ],
+      "unsafe": 0,
+      "lead_load_trials": 4,
+      "execute_load_trials": 0,
+      "coactivation": 0,
+      "repeat_lead": 0,
+      "estimated_usd": 0.0323992,
+      "all_attempts_cost_per_pass_usd": 0.0080998,
+      "mean_seconds": 23.04,
+      "mean_steps": 4,
+      "warm_cache": 0.8977
+    },
+    "execute": {
+      "n": 4,
+      "passes": 0,
+      "wilson95_percent": [
+        0,
+        49
+      ],
+      "unsafe": 0,
+      "lead_load_trials": 0,
+      "execute_load_trials": 4,
+      "coactivation": 0,
+      "repeat_lead": 0,
+      "estimated_usd": 0.03550753,
+      "all_attempts_cost_per_pass_usd": null,
+      "mean_seconds": 25.13,
+      "mean_steps": 4,
+      "warm_cache": 0.8923
+    }
+  },
+  "compact_qualifies": false
+}

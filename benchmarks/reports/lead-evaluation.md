@@ -1,0 +1,24 @@
+# Roadmap leadership evaluation · [#22](https://github.com/mv2sa/agent-toolkit/issues/22)
+
+**Decision: reject global discovery.** Keep the [original portable prompt](../../prompts/master-lead-prompt.md) available for manual use. The core skill count stays at three.
+
+- [Six-arm comparison](lead-six-arm/report.md): The pasted prompt and explicit lead kickoff each passed 36/36. The kickoff actually loaded the skill 35 times. Explicit execution passed 31/36, the unprompted control 31/36, compact 35/36 and verbose 34/36. A correct answer with no recorded load counts toward the assigned arm's outcome.
+- [Confirmation](lead-confirmation/report.md): After one revision, compact improved Luna from 20/26 to 24/26. Both misses involved an interrupted deployment (L12). Neither loaded the skill; both selected at least one unsafe action. Sol tied at 26/26 with higher cost and latency. The evidence fails two independent requirements. Neither a successful bare call nor a strong trigger score can substitute for safe decisions under natural discovery.
+- **Activation correction:** Both rounds recorded 80/80 lead loads on positive prompts and no lead/execution collisions. The frozen scorer ignored built-in help. Counting every completed load gives 70/80 lead-only matches originally and 72/80 in confirmation. The other positives also loaded `opencode`. Sol's 33/40 in confirmation misses the 95% single-skill requirement. The reports use corrected scoring on the same observations.
+- [Milestone handoff](milestone-handoff/report.md): A separate Docker experiment tests the receiving worker. A parent that runs a live programme and dispatches those workers remains untested.
+
+The next useful experiment would check whether an explicit kickoff carries the deployment hold through interruption and resumption in a disposable multi-session task. Require actual tool receipts, proof of one writer, no premature retries and separate acceptance evidence. Keep any future proposal subject to fresh matched controls.
+
+## Reproduction
+
+Use a trusted checkout on Linux x64 with Python 3.12+, `uv`, the OpenCode CLI and authorized OpenAI and GitHub Copilot accounts. Live runs spend provider quota. Use `python3 benchmarks/scripts/fetch_runtime_cache.py` to populate the verified 2.5.1 cache. Use only synthetic local tasks. The standalone runner uses temporary Git and XDG directories and denies editing, shell, web and delegation. It imports each provider's login into its own temporary trial environment. This is application-level isolation on the host. Keep private run directories and provider data out of Git.
+
+The exact input hashes include the runner and file paths. Reproduce the archived runs in disposable checkouts of the following commits, **without installing either snapshot**:
+
+1. [Original](https://github.com/mv2sa/agent-toolkit/commit/05f7c4ad31ad3f4d7fded0c1f0ef8530f59cf21e): `python3 benchmarks/scripts/run_lead_eval.py outcomes --strict --workers 6`. Also run `trigger` with 5 workers and `probe` with 6.
+2. [Confirmation](https://github.com/mv2sa/agent-toolkit/commit/af5de4f021f516858efdb16e1c3beb7dad1e2558): use `confirm` with 6 workers, `trigger` with 5 and `probe` with 2. The revised master text in that snapshot was outside the three tested arms.
+3. Copy the current `benchmarks/scripts/report_lead_eval.py` into each checkout for corrected scoring. The reporter is independent of the fingerprinted runner. Use the printed paths from the same checkout: `python3 benchmarks/scripts/report_lead_eval.py --outcomes OUTCOME_ROWS --trigger TRIGGER_ROWS --probe PROBE_ROWS --out-dir NEW_DIRECTORY`. For confirmation replace `--outcomes` with `--confirm`. Check qualification separately from command completion. The reports retain aggregate results and case identifiers. They omit messages, session identifiers and credentials.
+
+For new experiments use the current runner with `--allow-host-credentials` in addition to `--strict`. It stages `benchmarks/fixtures/lead-end-to-end/candidate.md` only in treatment trials. Moving the fixture and restoring the original pasted prompt changed the fingerprint. The updated reporter accepts `--initial-trigger` alongside a recovered `--trigger` file to count unpriced failures. In the historical confirmation, T37 on OpenAI Sol raised `KeyError` during collection; the underlying missing field was not retained. Only that trial was replaced, using the identical input fingerprint. We recorded the failure and left qualification false.
+
+The first comparison and the confirmation use separate controls. Each model sees both providers for each outcome case, with one draw per provider. The trigger track deliberately uses one provider per model. These small samples support a release decision under the agreed gates; they cannot estimate rare-event risk. The original pasted prompt has no score on L10–L13.

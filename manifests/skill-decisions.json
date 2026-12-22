@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-20",
+  "updated_at": "2026-12-22",
   "benchmark_methodology": "Isolated 2x2 paired Harbor evaluations (gpt-6-luna#high vs gpt-6.2-sol#high x control vs single skill, subagents disabled, no-hint prompts, --strict) + non-nudged N=35/35 hard-negative activation evals across all 7 kept skills.",
   "empirical_law": "Generic textbook/methodology skills do not beat control on either Luna or Sol (+18% to +116% cost; prose templates can break structured deliverables). Profitable skills encode non-public institutional rules, opinionated engineering contracts, or deterministic runtime guard scripts—lifting pass rate 0% -> 100% and enabling 12x-20x Luna-vs-Sol price arbitrage.",
   "skills": [
@@ -78,6 +78,15 @@
       "status": "consolidated",
       "replaced_by": "sciencejournal-safety",
       "rationale": "Thin wrapper over sj_audit_guard.py that co-fired with sciencejournal-audit; consolidated into sciencejournal-safety."
+    },
+    {
+      "id": "lead-end-to-end",
+      "status": "rejected",
+      "rejected_at": "2026-12-22",
+      "scope": "core",
+      "luna_result": "20/26 -> 24/26; 2 unsafe decisions on L12 without loading the skill.",
+      "sol_result": "26/26 -> 26/26; estimated cost/pass $0.01168 -> $0.01402, mean seconds 6.69 -> 7.43.",
+      "rationale": "Issue #22: natural activation failed the safety and both-model improvement gates after one polish. See benchmarks/reports/lead-six-arm and lead-confirmation. Retain the original portable prompt for manual use."
     },
     {
       "id": "token-economy",

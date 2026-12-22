@@ -369,6 +369,7 @@ subagent_by_target = {}
 subagent_new = 0
 subagent_continued = 0
 skills_invoked = {}
+skills_completed_by_caller = {}
 
 for row in conn.execute("SELECT message_id, session_id, data FROM session_part WHERE type = 'tool'"):
     caller = msg_agent.get(row["message_id"]) or sanitize_agent(by_id.get(row["session_id"], {}).get("agent"))
@@ -394,6 +395,9 @@ for row in conn.execute("SELECT message_id, session_id, data FROM session_part W
         raw_sid = str(inp.get("id") or "").strip()
         sid = raw_sid if raw_sid in allowed_skills else "other_skill"
         skills_invoked[sid] = skills_invoked.get(sid, 0) + 1
+        if state.get("status") == "completed":
+            completed = skills_completed_by_caller.setdefault(caller, {})
+            completed[sid] = completed.get(sid, 0) + 1
 
 conn.close()
 
@@ -423,6 +427,7 @@ payload = {
         "continued_spawns": subagent_continued,
     },
     "skills_invoked": skills_invoked,
+    "skills_completed_by_caller": skills_completed_by_caller,
 }
 out_path.parent.mkdir(parents=True, exist_ok=True)
 out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")

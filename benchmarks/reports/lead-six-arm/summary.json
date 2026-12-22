@@ -1019,7 +1019,7 @@
     "gpt-6-luna": {
       "positive_n": 40,
       "recall": 40,
-      "exact": 40,
+      "exact": 36,
       "negative_n": 40,
       "unwanted": 0,
       "routine_fp": 0,
@@ -1027,6 +1027,14 @@
       "execute_n": 10,
       "coactivation": 0,
       "failed_exact": [
+        "T28",
+        "T17",
+        "T78",
+        "T65",
+        "T71",
+        "T10",
+        "T72",
+        "T11",
         "T48"
       ],
       "qualifies": false
@@ -1034,15 +1042,25 @@
     "gpt-6.2-sol": {
       "positive_n": 40,
       "recall": 40,
-      "exact": 40,
+      "exact": 34,
       "negative_n": 40,
       "unwanted": 0,
       "routine_fp": 0,
       "execute_exact": 10,
       "execute_n": 10,
       "coactivation": 0,
-      "failed_exact": [],
-      "qualifies": true
+      "failed_exact": [
+        "T19",
+        "T72",
+        "T65",
+        "T23",
+        "T10",
+        "T36",
+        "T12",
+        "T71",
+        "T7"
+      ],
+      "qualifies": false
     }
   },
   "probes": {
@@ -1073,6 +1091,8 @@
     "probe": 12
   },
   "infra": 0,
+  "strata": {},
+  "unpriced_trigger_attempts": [],
   "outcome_lift": {
     "compact": false,
     "verbose": false
@@ -1186,5 +1206,6 @@
       "mean_steps": 4,
       "warm_cache": 0.8918
     }
-  }
+  },
+  "compact_qualifies": false
 }

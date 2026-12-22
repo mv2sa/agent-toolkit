@@ -100,11 +100,9 @@ def test_immutable_install_branch_isolation_and_rollback(tmp_path: Path):
     # Doctor passes on clean install
     doc = run_doctor(paths, check_opencode_cli=False)
     assert doc["ok"], doc["issues"]
-    for name in ("execute-end-to-end", "lead-end-to-end"):
-        link = paths.opencode_config_dir / "skills" / name
-        assert link.is_symlink()
-        assert link.resolve() == (rel_dir / "skills/core" / name).resolve()
-        assert name in doc["info"]["effective_skills"]
+    assert "execute-end-to-end" in doc["info"]["effective_skills"]
+    assert "lead-end-to-end" not in doc["info"]["effective_skills"]
+    assert not (paths.opencode_config_dir / "skills/lead-end-to-end").is_symlink()
     assert (rel_dir / "prompts/master-lead-prompt.md").is_file()
 
     # Drift detection blocks silent overwrite on render without --force

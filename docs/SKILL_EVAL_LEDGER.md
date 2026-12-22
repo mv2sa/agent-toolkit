@@ -33,8 +33,11 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 
 ## Permanently Rejected Skills (Do Not Re-Add Without New Control-Beating Evidence)
 
+See [roadmap leadership results and reproduction instructions](../benchmarks/reports/lead-evaluation.md) for the distinction between discovery, explicit kickoff and standalone milestone delivery.
+
 | Skill | Upstream / Origin | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Rejected |
 | --- | --- | --- | --- | --- |
+| `lead-end-to-end` | [#22](https://github.com/mv2sa/agent-toolkit/issues/22) | `20/26 -> 24/26`, 2 unsafe | `26/26 -> 26/26`, +20% cost/pass, +11% mean time | [Six arms](../benchmarks/reports/lead-six-arm/report.md) and [one revision](../benchmarks/reports/lead-confirmation/report.md). Luna missed the skill on both interrupted-deployment cases and selected unsafe actions. Sol gained no efficiency. The [manually pasted prompt](../prompts/master-lead-prompt.md) passed 36/36 original simulations; the four new scenarios did not test it. |
 | `peer-review` | `K-Dense-AI` | `2/2 -> 0/2` (**broken**) | `2/2 -> 1/2` (`+116%` cost) | Actively harmful — 317-line prose template hijacked user's `review.json` contract in 3/4 runs. |
 | `statistical-analysis` | `K-Dense-AI` | Tied | Tied (`$0.055 -> $0.111`, `+102%` cost, `+60%` slower) | Control already ran assumption checks, Kruskal-Wallis, Fisher's exact, and Exact sign test. |
 | `scientific-critical-thinking` | `K-Dense-AI` | `2/2` (`$0.004 -> $0.004`) | `2/2` (`$0.075 -> $0.112`, `+49%` cost) | Both models caught >=7/8 planted flaws + exact `16.1%` Bayes PPV without 3,300+ lines of markdown. |

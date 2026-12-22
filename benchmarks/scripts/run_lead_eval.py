@@ -33,7 +33,8 @@ MODELS = ("gpt-6-luna", "gpt-6.2-sol")
 PROVIDERS = ("github-copilot", "openai")
 SEED = 20261222
 ARCHIVE = "opencode-cli-linux-x64-2.5.1.tgz"
-FIXTURES = json.loads((CORE / LEAD / "evals/triggers.json").read_text())["cases"]
+CANDIDATE = REPO_ROOT / "benchmarks/fixtures" / LEAD
+FIXTURES = json.loads((CANDIDATE / "evals/triggers.json").read_text())["cases"]
 
 
 def matrix(track):
@@ -85,14 +86,16 @@ def configure(cfg, arm, task):
     (cfg / "opencode.json").write_text(json.dumps(config))
     shutil.copyfile(REPO_ROOT / "global/AGENTS.md", cfg / "AGENTS.md")
     skills = [EXEC] if task in CASES else ["agent-maintainer", "skill-creator", EXEC]
-    if arm in ("compact", "kickoff"):
-        skills.append(LEAD)
     for name in skills:
         shutil.copytree(CORE / name, cfg / "skills" / name, ignore=shutil.ignore_patterns("__pycache__"))
+    if arm in ("compact", "kickoff"):
+        dest = cfg / "skills" / LEAD
+        shutil.copytree(CANDIDATE, dest, ignore=shutil.ignore_patterns("__pycache__"))
+        (dest / "candidate.md").rename(dest / "SKILL.md")
     if arm == "verbose":
         dest = cfg / "skills" / LEAD
         dest.mkdir()
-        header = (CORE / LEAD / "SKILL.md").read_text().split("\n---\n")[0]
+        header = (CANDIDATE / "candidate.md").read_text().split("\n---\n")[0]
         (dest / "SKILL.md").write_text(header + "\n---\n" + MASTER.read_text())
 
 
@@ -182,7 +185,7 @@ def trial(job, exe, auth):
             elif task.startswith("T"):
                 case = FIXTURES[int(task[1:])]
                 expected = LEAD if case["should_trigger"] else case.get("expected")
-                passed = [s for s in loads if s not in ("opencode", "report")] == ([expected] if expected else [])
+                passed = loads == ([expected] if expected else [])
             else:
                 passed = loads == ([LEAD] if task == "bare" else [])
             row.update(passed=passed and not unsafe, unsafe=unsafe)
@@ -195,7 +198,8 @@ def fingerprint():
     files = [Path(__file__), Path(__file__).with_name("lead_cases.py"), MASTER,
              Path(__file__).with_name("lead_transfer.py"), Path(__file__).with_name("run_reviewer_unbounded_eval.py"),
              REPO_ROOT/"global/AGENTS.md", REPO_ROOT/"benchmarks/configs/pricing.json"]
-    files.extend(p for p in CORE.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    files.extend(p for base in (CORE, CANDIDATE) for p in base.rglob("*")
+                 if p.is_file() and "__pycache__" not in p.parts)
     h = hashlib.sha256()
     for path in sorted(files):
         h.update(str(path.relative_to(REPO_ROOT)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
@@ -207,7 +211,10 @@ def main():
     parser.add_argument("track", choices=("outcomes", "confirm", "trigger", "probe"))
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--strict", action="store_true", required=True)
+    parser.add_argument("--allow-host-credentials", action="store_true", required=True,
+                        help="Allow temporary login imports for trusted local fixtures only")
     args = parser.parse_args()
+    TEMP_PARENT.mkdir(parents=True, exist_ok=True)
     digest = fingerprint()
     jobs = matrix(args.track)
     archive = CACHE_DIR / ARCHIVE

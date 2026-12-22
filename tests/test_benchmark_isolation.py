@@ -345,6 +345,11 @@ def test_collector_allowlists_block_canary_smuggling_from_db(tmp_path: Path):
         "INSERT INTO session_part VALUES ('m1', 's1', 'tool', ?)",
         (json.dumps({"tool": "skill", "state": {"input": {"id": canary}}}),),
     )
+    for status in ("completed", "error"):
+        conn.execute(
+            "INSERT INTO session_part VALUES ('m1', 's1', 'tool', ?)",
+            (json.dumps({"tool": "skill", "state": {"status": status, "input": {"id": canary}}}),),
+        )
     conn.commit()
     conn.close()
 
@@ -362,7 +367,8 @@ def test_collector_allowlists_block_canary_smuggling_from_db(tmp_path: Path):
     parsed = json.loads(text)
     assert "other_agent" in parsed["by_agent"]
     assert "other_agent" in parsed["subagents"]["by_target"]
-    assert "other_skill" in parsed["skills_invoked"]
+    assert parsed["skills_invoked"] == {"other_skill": 3}
+    assert parsed["skills_completed_by_caller"] == {"other_agent": {"other_skill": 1}}
     assert any(m.startswith("unpriced:") for m in parsed["unpriced_models"])
 
 

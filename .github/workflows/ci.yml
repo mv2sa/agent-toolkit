@@ -17,4 +17,7 @@ jobs:
         run: uv run --with pytest pytest -q tests/test_toolkit_cli.py tests/test_provenance.py tests/test_structure_and_security.py
       - name: Verify locked benchmark environment & adapter isolation tests
         working-directory: benchmarks
-        run: uv sync --locked && uv run pytest -q ../tests/test_benchmark_isolation.py ../tests/test_gaia_persona_scorer.py
+        run: |
+          uv sync --locked
+          uv run pytest -q ../tests/test_benchmark_isolation.py ../tests/test_gaia_persona_scorer.py \
+            ../tests/test_lead_eval.py ../tests/test_milestone_handoff.py

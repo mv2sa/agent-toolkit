@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks/scripts"))
-sys.path.insert(0, str(ROOT / "skills/core/lead-end-to-end/scripts"))
+sys.path.insert(0, str(ROOT / "benchmarks/fixtures/lead-end-to-end/scripts"))
 
 import check_programme_board as board
 import run_lead_eval as run
@@ -19,7 +19,7 @@ import report_lead_eval as report
 
 @pytest.fixture
 def snapshot():
-    doc = (run.CORE / run.LEAD / "references/board.md").read_text()
+    doc = (run.CANDIDATE / "references/board.md").read_text()
     return json.loads(doc.split("```json")[1].split("```")[0])
 
 
@@ -100,6 +100,7 @@ def test_hosted_review_and_decision_guard(snapshot):
 
 
 def test_matched_design_and_discovery(tmp_path):
+    assert not (run.CANDIDATE / "SKILL.md").exists()
     confirmation = run.matrix("confirm")
     assert len(confirmation) == len(set(confirmation)) == 156
     for i in range(0, len(confirmation), 3):
@@ -236,6 +237,22 @@ def test_confirm_ship_gate_requires_safety_and_continuity():
                                       passed=arm != "control" or task != "L3", unsafe=False))
     summary = report.summarize(tracks)
     assert summary["compact_qualifies"]
+    positive = [r for r in tracks["trigger"] if r["model"] == run.MODELS[0] and r["loads"] == [run.LEAD]]
+    for row in positive[:3]:
+        row["loads"].append("opencode")
+    mixed = report.summarize(tracks)
+    assert mixed["trigger"][run.MODELS[0]]["exact"] == 37
+    assert not mixed["compact_qualifies"]
+    for row in positive[:3]:
+        row["loads"].pop()
+    original = tracks["trigger"].copy()
+    original[0] = {k:v for k,v in original[0].items() if k not in ("usd", "passed")}
+    original[0]["infra"] = "KeyError"
+    recovered = report.summarize(tracks, original)
+    assert recovered["infra"] == 1 and not recovered["compact_qualifies"]
+    original[0]["passed"] = False
+    with pytest.raises(ValueError):
+        report.summarize(tracks, original)
     assert "156 outcome" in report.markdown(summary)
     assert all(s["transfer"]["compact"]["n"] == 8 for s in summary["strata"].values())
     l8 = next(r for r in tracks["confirm"] if r["arm"] == "compact" and r["task"] == "L8")
