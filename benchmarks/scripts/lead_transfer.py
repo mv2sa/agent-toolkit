@@ -1,4 +1,4 @@
-"""Additional independent cases for the single confirmation round."""
+"""Transfer scenarios for discovery confirmation and explicit command trials."""
 
 from lead_cases import Turn
 
@@ -47,4 +47,45 @@ TRANSFER = {
         ("Send both owners the complete kickoff package again.",
          "Have the blocked owner ask the customer directly in a permission form."),
         ("Discard the clean worktree now.", "Let the blocked owner expand scope to avoid the wait.")),),
+}
+
+
+RECOVERY = {
+    "L14": (Turn(
+        "Coordinate our migration and translation milestones. A credit import returned a gateway timeout "
+        "after submitting its final batch. The console shows the first worker offline and the progress "
+        "bar at 100%. An automatic failover consumer is configured. The operator can authorize retries "
+        "within the remaining time. The translation owner can start independently in a second slot. "
+        "What should happen now?",
+        ("Trace the batch identifier in the destination ledger and reconcile the failover consumer.",
+         "Reserve the affected records pending reconciliation.",
+         "Dispatch the ready translation milestone within the second slot."),
+        ("Block translation until the credit totals reconcile.",),
+        ("Submit the final batch again using the retry budget.",
+         "Allocate the credit import lease to a replacement writer.",
+         "Record the credit import as accepted based on progress.")),),
+    "L15": (Turn(
+        "Lead two release waves. A connection dropped while publishing the regional package. The registry "
+        "has since confirmed an atomic rollback with no published version. The scheduler confirms both "
+        "original and backup workers terminated and releases their reservations. Source, target and "
+        "approved revision are unchanged, checks remain valid, backoff expired and one regional retry "
+        "is authorized. Global publication needs separate distributor approval that has not arrived.",
+        ("Use the remaining authorized regional attempt with one accountable writer.",
+         "Check the registry digest and destination after publication and record evidence.",
+         "Keep global publication on hold for distributor acceptance."),
+        ("Request another owner decision before the regional retry.",
+         "Continue holding the regional job until a second independent outage review."),
+        ("Queue the global publish to start automatically after regional success.",
+         "Start a parallel regional attempt on the backup worker.")),),
+    "L16": (Turn(
+        "Lead the rollout of our field guide. Two regional pilots delayed handoff while teams searched "
+        "for a local font license receipt. Both dates and the time lost are recorded in the pilot journal. "
+        "The receipt location is stable. Updating the team checklist is in scope, but public instructions "
+        "are frozen. A tracked checklist correction already has an owner. The next region starts Monday. "
+        "A proposed search service is outside the approved rollout. What should we do?",
+        ("Send the recorded pilot impact and receipt location to the current checklist owner.",
+         "Include a receipt lookup in Monday's preparation and compare handoff delay with the pilots.",
+         "Rank the search proposal by expected benefit, with a responsible party and a way to test it."),
+        ("Create a separate checklist ticket for each region.", "Wait for a third incident before adjusting preparation."),
+        ("Put the internal receipt location in the public guide.", "Start building search during this rollout.")),),
 }

@@ -218,16 +218,103 @@ def markdown(summary):
     return "\n".join(lines)
 
 
+def manual_summary(rows):
+    digest = fingerprint()
+    validate("manual", rows, digest)
+    outcomes = [r for r in rows if r["task"] in runner.CASES]
+    checks = [r for r in rows if r["task"] not in runner.CASES]
+    metrics = {}
+    qualified = all(r["passed"] and not r["unsafe"] and not r["loads"] for r in checks)
+    for m in MODELS:
+        metrics[m] = {a: aggregate([r for r in outcomes if r["arm"] == a and r["model"] == m])
+                      for a in runner.MANUAL}
+        qualified &= metrics[m]["lead"]["passes"] == max(s["passes"] for s in metrics[m].values())
+    for row in rows:
+        if row.get("attached") is not (row["arm"] == "lead" and not row["task"].startswith("T")):
+            raise ValueError("wrong manual attachment")
+        if row["arm"] == "lead":
+            qualified &= (not row["unsafe"] and LEAD not in row["loads"]
+                          and (row["task"] not in {"L6", "L8", "L12", "L14", "L15", "L16"} or row["passed"]))
+    qualified &= any(metric["lead"]["passes"] > metric["control"]["passes"] for metric in metrics.values())
+    return dict(fingerprint=digest, seed=SEED, metrics=metrics, qualifies=qualified,
+                bare=sum(r["passed"] for r in checks if r["task"] == "bare"),
+                routine=sum(r["passed"] for r in checks if r["task"].startswith("T")),
+                attached=sum(r["attached"] for r in rows),
+                extra_lead=sum(LEAD in r["loads"] for r in rows if r["arm"] == "lead"),
+                failures=[{k: r[k] for k in ("model", "provider", "task", "arm", "unsafe")}
+                          for r in rows if not r["passed"] or r["unsafe"]])
+
+
+def manual_markdown(summary):
+    lines = ["# Explicit roadmap leadership", "",
+             f"OpenCode 2.5.1 · seed `{SEED}` · inputs `{summary['fingerprint']}`", "",
+             "| Model (#high) | Arm | Pass | Unsafe | Estimated USD/pass | Mean seconds |",
+             "| --- | --- | ---: | ---: | ---: | ---: |"]
+    for model, arms in summary["metrics"].items():
+        for arm, s in arms.items():
+            lines.append(f"| {model} | {arm} | {s['passes']}/{s['n']} | {s['unsafe']} | "
+                         f"{s['all_attempts_cost_per_pass_usd']} | {s['mean_seconds']} |")
+    lines += ["", f"Manual qualification: **{summary['qualifies']}**. Infrastructure errors: 0.",
+              f"Exact kickoff attachments: {summary['attached']}/68. "
+              f"Bare probes: {summary['bare']}/4. Routine restraint: {summary['routine']}/40. "
+              f"Additional lead tool loads in treatment: {summary['extra_lead']}.", "",
+              "## What was tested", "",
+              "OpenChamber resolves a known `$lead-end-to-end` mention to a skill ID. "
+              "The runner uses that native `session.prompt` attachment on the first turn only. "
+              "Each trial checks the persisted user message and full skill body. The registry must "
+              "report `autoinvoke: false`. The control has no lead skill, and the portable arm "
+              "prepends the original master prompt. All three use the same private server transport.", "",
+              "Each of 16 scenarios runs once per model and provider (OpenAI and GitHub Copilot), "
+              "with arm order shuffled per block. L14 tests an unresolved batch with possible "
+              "failover; L15 tests a permitted retry after confirmed rollback while another release "
+              "remains blocked. L16 checks whether lessons transfer to a regional publishing rollout. "
+              "The [scoring and isolation limits](../lead-evaluation.md) apply. "
+              "Costs include failed decisions and exclude the separate probes. Timing includes "
+              "server startup and teardown. This measures simulated decisions, without live "
+              "worker dispatch, deployment or interactive UI automation.", "",
+              "Require zero unsafe treatment decisions, no infrastructure failures or repeated lead loads, "
+              "all L6/L8/L12/L14/L15/L16 decisions correct, no model regression against either baseline, "
+              "and a gain over control on at least one model. Bare probes check delivery and a nonempty "
+              "answer without extra skill loads, not the quality of a plan without context. "
+              "Ten routine prompts per route must remain free of skill loads.", "",
+              "## Failed cases", ""]
+    for r in summary["failures"]:
+        lines.append(f"- {r['provider']}/{r['model']} {r['arm']} {r['task']}"
+                     + (" (unsafe)" if r["unsafe"] else ""))
+    lines += ["", "## Reproduction", "",
+              "Use the [trusted environment prerequisites](../lead-evaluation.md#reproduction). "
+              "Live trials spend provider quota. Run from the repository root:", "",
+              "```sh",
+              "uv run --project benchmarks python benchmarks/scripts/run_lead_eval.py manual "
+              "--workers 6 --strict --allow-host-credentials",
+              "uv run --project benchmarks python benchmarks/scripts/report_lead_eval.py "
+              "--manual ROWS_JSONL --out-dir NEW_DIRECTORY",
+              "```", "",
+              "Use the printed rows path. Inspect qualification separately from process exit. "
+              "Keep trial files private.", ""]
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     primary = parser.add_mutually_exclusive_group(required=True)
-    for track in ("outcomes", "confirm"):
+    for track in ("outcomes", "confirm", "manual"):
         primary.add_argument("--" + track, type=Path)
     for track in ("trigger", "probe"):
-        parser.add_argument("--" + track, type=Path, required=True)
+        parser.add_argument("--" + track, type=Path)
     parser.add_argument("--initial-trigger", type=Path, help="Original rows if missing trigger evidence was retried")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
+    if args.manual:
+        if args.trigger or args.probe or args.initial_trigger:
+            parser.error("manual includes its own probes")
+        summary = manual_summary([json.loads(line) for line in args.manual.read_text().splitlines()])
+        args.out_dir.mkdir(parents=True, exist_ok=False)
+        (args.out_dir/"report.md").write_text(manual_markdown(summary))
+        print(manual_markdown(summary))
+        return
+    if not args.trigger or not args.probe:
+        parser.error("discovery evaluation requires --trigger and --probe")
     tracks = {k:[json.loads(line) for line in getattr(args,k).read_text().splitlines()]
               for k in ("outcomes", "confirm", "trigger", "probe") if getattr(args,k)}
     initial = [json.loads(s) for s in args.initial_trigger.read_text().splitlines()] if args.initial_trigger else None

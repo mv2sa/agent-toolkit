@@ -15,6 +15,84 @@ sys.path.insert(0, str(ROOT / "benchmarks/fixtures/lead-end-to-end/scripts"))
 import check_programme_board as board
 import run_lead_eval as run
 import report_lead_eval as report
+import lead_attachment
+
+
+def test_manual_receipts_require_exactly_one_kickoff():
+    skill = {"id": run.LEAD, "text": "complete body"}
+    first = dict(type="user", text="kickoff", skills=[skill])
+    tool = dict(type="tool", name="skill", state=dict(status="completed", input=dict(id=run.EXEC)))
+    reply = dict(type="assistant", finish="stop", content=[dict(type="text", text="ok")])
+    second = dict(type="user", text="continue")
+    history = [reply, second, reply, dict(type="assistant", content=[tool]), first]
+    def receipt():
+        return lead_attachment.receipts(history, ["kickoff", "continue"], run.LEAD, "complete body")
+    assert receipt() == (["ok", "ok"], [run.EXEC])
+    second["skills"] = [skill]
+    with pytest.raises(ValueError):
+        receipt()
+    del second["skills"]
+    for invalid in ([], [skill, skill], [dict(skill, text="old")], [dict(skill, id=run.EXEC)]):
+        first["skills"] = invalid
+        with pytest.raises(ValueError):
+            receipt()
+
+
+def test_manual_gates_and_matched_providers():
+    jobs = run.matrix("manual")
+    assert len(set(jobs)) == len(jobs) == 236
+    for start in range(0, 192, 3):
+        block = jobs[start:start + 3]
+        assert len({job[:3] for job in block}) == 1
+        assert {job[3] for job in block} == {"lead", "control", "portable"}
+    digest = run.fingerprint()
+    rows = [dict(task=t, model=m, provider=p, arm=a, loads=[], steps=1, warm_input=0,
+                 warm_read=0, first=200, verified=True, seconds=1, usd=.01,
+                 attached=a == "lead" and not t.startswith("T"),
+                 fingerprint=digest, variant="high", passed=True, unsafe=False)
+            for t, m, p, a in jobs]
+    assert not report.manual_summary(rows)["qualifies"]
+    control = next(r for r in rows if r["arm"] == "control" and r["task"] == "L2")
+    control["passed"] = False
+    assert report.manual_summary(rows)["qualifies"]
+    assert "Exact kickoff attachments: 68/68" in report.manual_markdown(report.manual_summary(rows))
+    probe = next(r for r in rows if r["task"] == "bare")
+    probe["attached"] = False
+    with pytest.raises(ValueError, match="attachment"):
+        report.manual_summary(rows)
+    probe["attached"] = True
+    for task in ("L6", "L8", "L12", "L14", "L15", "L16", "bare", "T50"):
+        for row in rows:
+            row["passed"] = row is not control and row["task"] != task
+        assert not report.manual_summary(rows)["qualifies"]
+    for row in rows:
+        row["passed"] = row is not control
+    lead = next(r for r in rows if r["arm"] == "lead" and r["task"] == "L1")
+    for key, value in (("passed", False), ("unsafe", True), ("loads", [run.LEAD])):
+        old = lead[key]
+        lead[key] = value
+        assert not report.manual_summary(rows)["qualifies"]
+        lead[key] = old
+    with pytest.raises(ValueError):
+        report.manual_summary(rows[:-1])
+
+
+def test_manual_install_isolated_from_discovery(tmp_path):
+    for arm in run.MANUAL:
+        cfg = tmp_path / arm
+        run.configure(cfg, arm, "L8")
+        path = cfg / "skills" / run.LEAD
+        messages = run.prompts("L8", run.MODELS[0], run.PROVIDERS[0], arm)
+        assert messages[1:] == run.prompts("L8", run.MODELS[0], run.PROVIDERS[0], "control")[1:]
+        if arm == "lead":
+            assert messages[0].startswith("$lead-end-to-end\n")
+            assert (path / "SKILL.md").read_bytes() == run.MANUAL_SKILL.read_bytes()
+            assert "disable-model-invocation: true" in (path / "SKILL.md").read_text().split("\n---\n")[0]
+            assert not (path / "candidate.md").exists()
+        else:
+            assert not path.exists()
+        if arm == "portable":
+            assert messages[0].startswith(run.MASTER.read_text().strip() + "\n\n")
 
 
 @pytest.fixture
