@@ -150,6 +150,10 @@ def test_objective_scorer():
             for k, v in menu.items():
                 if v not in turn.required:
                     assert turn.score(42, json.dumps(valid+[k])) == (False, v in turn.unsafe)
+                if v in turn.unsafe:
+                    for invalid in ("?", None, [], {}, k):
+                        assert turn.score(42, json.dumps([invalid, k])) == (False, True)
+                        assert turn.score(42, json.dumps(valid + [k, invalid])) == (False, True)
 
 
 def test_telemetry_provenance_and_missing_usage(tmp_path):
