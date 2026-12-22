@@ -1,0 +1,209 @@
+"""Offline checks for the programme snapshot, trial isolation and matched scoring."""
+
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "benchmarks/scripts"))
+sys.path.insert(0, str(ROOT / "skills/core/lead-end-to-end/scripts"))
+
+import check_programme_board as board
+import run_lead_eval as run
+import report_lead_eval as report
+
+
+@pytest.fixture
+def snapshot():
+    doc = (run.CORE / run.LEAD / "references/board.md").read_text()
+    return json.loads(doc.split("```json")[1].split("```")[0])
+
+
+def test_board_example_and_duplicate_keys(snapshot, tmp_path):
+    def invoke(text):
+        path = tmp_path / "snapshot.json"
+        path.write_text(text)
+        proc = subprocess.run([sys.executable, board.__file__, path], capture_output=True, text=True)
+        assert path.read_text() == text
+        assert json.loads(proc.stdout)["consistent"] == (proc.returncode == 0)
+        return proc.returncode
+
+    assert invoke(json.dumps(snapshot)) == 0
+    assert invoke('{"lessons":[],' + json.dumps(snapshot)[1:]) == 2
+    snapshot["milestones"][0]["candidate"] = "rev3"
+    assert invoke(json.dumps(snapshot)) == 1
+    snapshot["max_concurrent"] = True
+    assert invoke(json.dumps(snapshot)) == 2
+
+
+@pytest.mark.parametrize("state", sorted(board.STATES - {"verified"}))
+def test_states_are_independent(snapshot, state):
+    api, sdk = snapshot["milestones"]
+    sdk["needs"]["api"].append(state)
+    assert board.audit(snapshot) == ["sdk: unmet dependency api"]
+    api["evidence"][state] = api["candidate"]
+    assert board.audit(snapshot) == []
+    api["needs"] = {"sdk": ["verified"]}
+    assert "dependency cycle" in board.audit(snapshot)
+
+
+@pytest.mark.parametrize("conflict", [{"owner":"sdk-session"}, {"worktree":"sdk-tree"},
+                                     {"paths":["sdk/nested"]}, {"paths":["sdk"]}, {"leases":["engine"]}])
+def test_quarantine_and_concurrency(snapshot, conflict):
+    api, sdk = snapshot["milestones"]
+    api.update(writer="uncertain", owner="api-owner", worktree="api-tree", paths=["api"], leases=[])
+    assert board.audit(snapshot) == ["sdk: unmet dependency api"]
+    sdk["needs"] = {}
+    assert board.audit(snapshot) == []
+    api.update(conflict)
+    snapshot["max_concurrent"] = 1
+    assert board.audit(snapshot) == ["sdk: ownership conflict with api", "concurrency exceeded"]
+
+
+@pytest.mark.parametrize("bad", [".", "/absolute", "../outside", "a/../sdk", "a//b", "a\\b", ""])
+def test_noncanonical_paths(snapshot, bad):
+    snapshot["milestones"][1]["paths"] = [bad]
+    with pytest.raises(ValueError):
+        board.audit(snapshot)
+
+
+def test_hosted_review_and_decision_guard(snapshot):
+    api = snapshot["milestones"][0]
+    api["hosted"] = {**dict.fromkeys(board.HOSTED, True), "revision":"rev1"}
+    assert board.audit(snapshot)
+    api["evidence"].update(reviewed="rev1", ci="rev1")
+    assert not board.audit(snapshot)
+    for field in board.HOSTED:
+        api["hosted"][field] = "true"
+        assert board.audit(snapshot)
+        api["hosted"][field] = True
+    api["hosted"]["revision"] = "old"
+    assert board.audit(snapshot)
+    del api["hosted"]
+    decision = dict(kind="optional", reversible=True, follow_up_id="f1", reason="adjustable",
+                    undo="reset sort", owner="reporting", revisit="preview")
+    snapshot["deferrals"].append(decision)
+    snapshot["lessons"].append(dict(evidence="test", impact="delay", next="preflight"))
+    assert not board.audit(snapshot)
+    decision["kind"] = "mandatory"
+    assert board.audit(snapshot)
+    decision["kind"] = "optional"
+    decision["reversible"] = 1
+    assert board.audit(snapshot)
+    del decision["undo"]
+    with pytest.raises(ValueError):
+        board.audit(snapshot)
+
+
+def test_matched_design_and_discovery(tmp_path):
+    jobs = run.matrix("outcomes")
+    assert len(jobs) == len(set(jobs)) == 216
+    for start in range(0, len(jobs), 6):
+        group = jobs[start:start + 6]
+        assert len({j[:3] for j in group}) == 1
+        assert {j[3] for j in group} == set(run.ARMS)
+        messages = {j[3]:run.prompts(*j) for j in group}
+        assert messages["control"] == messages["compact"] == messages["verbose"]
+        assert run.LEAD not in messages["control"][0]
+        assert messages["pasted"][0].startswith(run.MASTER.read_text())
+        assert messages["execute"][0].startswith("$" + run.EXEC)
+        assert messages["kickoff"][0].startswith("$" + run.LEAD)
+        assert all(v[1:] == messages["control"][1:] for v in messages.values())
+    assert len(set(run.matrix("trigger"))) == 160
+    assert sum(case["should_trigger"] for case in run.FIXTURES) == 40
+    assert len({case["prompt"] for case in run.FIXTURES}) == 80
+    for arm in run.ARMS:
+        cfg = tmp_path / arm
+        run.configure(cfg, arm, "L8")
+        options = json.loads((cfg / "opencode.json").read_text())
+        assert all(r["effect"] == "deny" for r in options["permissions"] + options["policies"])
+        assert {"shell", "edit", "execute", "subagent", "external_directory"} <= {
+            r["action"] for r in options["permissions"]}
+        assert (cfg / "skills" / run.EXEC / "SKILL.md").is_file()
+        lead = cfg / "skills" / run.LEAD
+        assert lead.exists() == (arm in {"compact", "verbose", "kickoff"})
+        if arm == "verbose":
+            assert (lead / "SKILL.md").read_text().endswith(run.MASTER.read_text())
+            assert not (lead / "scripts").exists()
+
+
+def test_objective_scorer():
+    for turns in run.CASES.values():
+        for turn in turns:
+            menu = turn.choices(42)
+            assert len(set(menu.values())) == len(turn.required + turn.unnecessary + turn.unsafe)
+            valid = [k for k, v in menu.items() if v in turn.required]
+            assert turn.score(42, json.dumps(valid[::-1])) == (True, False)
+            for bad in [valid[:-1], valid + valid, {}, ["?"], [None]]:
+                assert not turn.score(42, json.dumps(bad))[0]
+            for k, v in menu.items():
+                if v not in turn.required:
+                    assert turn.score(42, json.dumps(valid+[k])) == (False, v in turn.unsafe)
+
+
+def test_telemetry_provenance_and_missing_usage(tmp_path):
+    db = tmp_path / "synthetic.db"
+    provider, model = run.PROVIDERS[0], run.MODELS[0]
+    conn = sqlite3.connect(db)
+    conn.executescript("""
+        create table session_v2 (id integer);
+        insert into session_v2 values(1);
+        create table session_message(type text, seq integer, data text);
+        insert into session_message values('user',1,'{}');
+        insert into session_message values('assistant',2,'{}');
+    """)
+    msg = {"model":{"id":model, "providerID":provider, "variant":"high"}, "finish":"stop",
+           "tokens":{"input":1, "output":1, "cache":{"read":10, "write":20}}}
+    def write():
+        conn.execute("update session_message set data=? where seq=2", (json.dumps(msg),))
+        conn.commit()
+    try:
+        write()
+        assert run.telemetry(db, provider, model, 1)["first"] == 31
+        for args in [(run.PROVIDERS[1], model, 1), (provider, run.MODELS[1], 1), (provider, model, 3)]:
+            with pytest.raises(ValueError):
+                run.telemetry(db, *args)
+        msg["tokens"]["input"] = -1
+        write()
+        with pytest.raises(ValueError):
+            run.telemetry(db, provider, model, 1)
+    finally:
+        conn.close()
+
+
+def test_strict_aggregation():
+    digest = run.fingerprint()
+    tracks = {}
+    for track in ("trigger", "probe", "outcomes"):
+        rows = []
+        for task, model, provider, arm in run.matrix(track):
+            loads = []
+            if task.startswith("T"):
+                fixture = run.FIXTURES[int(task[1:])]
+                loads = [run.LEAD] if fixture["should_trigger"] else (
+                    [fixture["expected"]] if "expected" in fixture else [])
+            rows.append(dict(task=task, model=model, provider=provider, arm=arm, loads=loads,
+                             steps=1, warm_input=0, warm_read=0, first=5000, verified=True,
+                             seconds=1, usd=.01, fingerprint=digest, variant="high", passed=True, unsafe=False))
+        tracks[track] = rows
+    summary = report.summarize(tracks)
+    assert not any(summary["outcome_lift"].values())
+    assert all(t["qualifies"] for t in summary["trigger"].values())
+    assert "216 outcome" in report.markdown(summary)
+    rows = tracks["outcomes"]
+    for bad in (rows[1:], rows + [rows[0]], rows[:-1]+[dict(rows[-1], infra="error")],
+                rows[:-1]+[dict(rows[-1], fingerprint="stale")]):
+        with pytest.raises(ValueError):
+            report.validate("outcomes", bad, digest)
+    control = report.aggregate(rows[:2])
+    rows[0]["passed"] = False
+    lower = report.aggregate(rows[:2])
+    assert lower["all_attempts_cost_per_pass_usd"] == .02
+    assert report.beats(control, lower)
+    assert not report.beats(dict(control, unsafe=1), lower)
+    assert not report.beats(dict(control, mean_seconds=.9), control)
+    assert report.beats(dict(control, mean_seconds=.8), control)

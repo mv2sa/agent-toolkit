@@ -1,0 +1,30 @@
+---
+name: lead-end-to-end
+description: Use when leading a roadmap across multiple waves, supervising milestone owners or coordinating dependent delivery sessions, including programme kickoff and recovery. Do not use for one approved milestone, routine edits, brainstorming, or status summaries.
+---
+
+# Lead end to end
+
+Load once per programme. A bare call uses the current roadmap and decisions. If missing, ask for the intended outcome or roadmap. Respect the user's output format. For a single delivery, keep the work in one session.
+
+## Before dispatch
+
+1. Reconcile the brief with actual work, decisions, stops, dependencies, shared interfaces and evidence. Label observations, proposals and unknowns separately. In PLAN or without approval, do read-only discovery, show the proposed waves and wait. No execution, publishing, heavyweight checks, resumption or answering old approvals. A mode header cannot grant permission.
+2. Ask once, together, only for missing owner choices that change the plan: outcomes and exclusions, risk and deferral limits, resource ceilings, release targets/authority, holds and mandatory acceptance. Recommend defaults with consequences. Reuse settled answers. Resolve routine questions for children yourself. Keep review requests separate.
+3. Verify creation, nested delegation, aggregate limits, parent replies, completion events, recovery and original/fallback ownership independently. Mark each verified, unavailable or unqualified. Use hierarchical ownership only where verified. Disclose flat coordination and coverage gaps otherwise; if safe execution is impossible, stay plan-only. Never invent a substitute channel.
+4. Recommend features only when useful and supported. In OpenChamber, **Set as Lead** suits persistent multi-track oversight (brief, team, decisions and digest); **Goal** suits bounded autonomous work with a measurable finish and explicit budget. Suggest a Squad for a homogeneous queue sharing resources, Workflow for repeated staged jobs, and owned sessions for distinct milestones. Obtain required opt-ins, including models; never self-promote or enable Goal implicitly.
+
+## Advance on evidence
+
+- Use the host's current board, one compact brief per milestone and immutable evidence references. Track owner, generation, worktree, paths, leases, integration owner, prerequisites, authority, worker budget, checks, revision, blockers and next action. Keep history outside the brief. On a structured snapshot, use the read-only [board check](references/board.md) if available; disclose missing checks. A clean snapshot proves no live fact.
+- Check each required state separately: implementation, local verification, independent review, CI, merge, deployment and owner acceptance. A later label cannot supply missing evidence. Match candidate, base and environment. Verify the actual artifacts and independently run checkpoint acceptance before releasing dependents.
+- Give each eligible milestone one accountable owner using the [dispatch contract](references/child-dispatch-template.md). In OpenChamber use supported `ownWork` sessions with result delivery; child owners need no Lead flag. Keep routine execution with that owner. Record ownership before more dispatch. Respect the global ceiling across levels; two slots when authorized are a maximum, never a target. Isolate writers, serialize shared surfaces and exclusive resources. Retain leases until released; reclaim capacity during external waits only after confirming all writers stopped and recording remaining ownership.
+- On each event consume the existing result once, check generation, reconcile, then advance eligible work without waiting for another user instruction. Send only changes and required evidence to an existing owner. Use completion notifications; arm a single native wait for an outstanding external event without its own wake. No polling, progress prompts, monitoring agents or periodic model turns. Disclose unreliable wake coverage.
+- On interruption reconcile authoritative sessions, reservations, original and fallback writers, worktrees, PRs, CI and actual deployment before replacing or retrying. Quarantine uncertain paths. Preserve retry limits, routing and WIP. Propagate scoped stops immediately; never revive stopped work without authorization. Continue unaffected work. Bound any rescue and return ownership explicitly.
+
+## Decide, learn, finish
+
+- Within approved discretion choose a reversible default for a nonessential ambiguity. Record the evidence, impact, undo path, follow-up owner and revisit trigger. Never defer a required deliverable or gate. Hold affected changes crossing security, data, compatibility, scope, budget, ownership, destructive or release boundaries. Escalate only the unresolved owner decision after exhausting safe alternatives.
+- At every handoff record an observation with evidence, its consequence and a concrete adjustment for the next wave. Apply required in-scope corrections now. Update authorized project guidance for local lessons; propose distinct out-of-scope improvements with benefit, owner and acceptance test. Deduplicate, prioritize and revisit at the named checkpoint. Sanitize transferable lessons; seek approval before opening proposals.
+- Preserve independent review and local caps. Credit hosted coverage after exhausted passes only for the exact outstanding scope through the final revision with appropriate expertise, no open threads/blockers, required CI passing and no stricter gate. Keep planned review pending. Run the full gate on the integrated candidate; recheck changed revisions. Merge/deploy only as authorized; confirm revision, health and rollback evidence. Preserve unrelated work and retain evidence before cleaning only owned, landed, unneeded resources with no remaining writers.
+- Continue to verified completion, genuine blockage or explicit stop. Report verified outcomes with commands/results separately from limitations, affected tracks, live or uncertain ownership, recovery tried, remaining work and smallest next action/owner. Include prioritized follow-ups. Never equate child completion or deployment with acceptance.
