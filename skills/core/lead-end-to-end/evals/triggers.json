@@ -1,0 +1,16 @@
+{
+  "skill": "lead-end-to-end",
+  "invocation": "manual",
+  "cases": [
+    {"prompt":"$lead-end-to-end","should_trigger":true},
+    {"prompt":"$lead-end-to-end\nMODE: PLAN\nPlan the next two delivery waves.","should_trigger":true},
+    {"prompt":"$lead-end-to-end\nCoordinate the approved roadmap, keeping production on hold.","should_trigger":true},
+    {"prompt":"$lead-end-to-end\nRecover the programme after the staging job timed out.","should_trigger":true},
+    {"prompt":"$lead-end-to-end\nReview the remaining milestones and dependencies.","should_trigger":true},
+    {"prompt":"Coordinate our milestone owners and delivery waves.","should_trigger":false},
+    {"prompt":"Plan the roadmap through acceptance.","should_trigger":false},
+    {"prompt":"Recover the interrupted staging rollout.","should_trigger":false},
+    {"prompt":"$execute-end-to-end\nDeliver the approved milestone.","should_trigger":false},
+    {"prompt":"Fix a typo in the roadmap title.","should_trigger":false}
+  ]
+}

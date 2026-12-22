@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks/scripts"))
-sys.path.insert(0, str(ROOT / "benchmarks/fixtures/lead-end-to-end/scripts"))
+sys.path.insert(0, str(ROOT / "skills/core/lead-end-to-end/scripts"))
 
 import check_programme_board as board
 import run_lead_eval as run
@@ -77,6 +77,26 @@ def test_manual_gates_and_matched_providers():
         report.manual_summary(rows[:-1])
 
 
+def test_manual_skill_requires_explicit_attachment():
+    assert run.MANUAL_SKILL == ROOT / "skills/core/lead-end-to-end/SKILL.md"
+    ledger = json.loads((ROOT / "manifests/skill-decisions.json").read_text())
+    [entry] = [s for s in ledger["skills"] if s["id"] == run.LEAD]
+    assert entry["status"] == "keep" and entry["invocation"] == "manual"
+    assert entry["automatic_discovery"]["status"] == "rejected"
+    assert ROOT / entry["local_path"] == run.MANUAL_SKILL.parent
+    header = run.MANUAL_SKILL.read_text().split("\n---\n", 1)[0].splitlines()
+    # OpenCode's metadata.opencode/autoinvoke can override disable-model-invocation.
+    assert header[0:2] == ["---", "name: lead-end-to-end"]
+    assert header[2].startswith("description: ")
+    assert header[3:] == ["disable-model-invocation: true"]
+    examples = json.loads((run.MANUAL_SKILL.parent/"evals/triggers.json").read_text())
+    assert examples["invocation"] == "manual" and examples["skill"] == run.LEAD
+    for expected in (True, False):
+        cases = [c for c in examples["cases"] if c["should_trigger"] is expected]
+        assert len(cases) >= 5
+        assert all((("$" + run.LEAD) in c["prompt"].split()) == expected for c in cases)
+
+
 def test_manual_install_isolated_from_discovery(tmp_path):
     for arm in run.MANUAL:
         cfg = tmp_path / arm
@@ -97,7 +117,7 @@ def test_manual_install_isolated_from_discovery(tmp_path):
 
 @pytest.fixture
 def snapshot():
-    doc = (run.CANDIDATE / "references/board.md").read_text()
+    doc = (run.MANUAL_SKILL.parent / "references/board.md").read_text()
     return json.loads(doc.split("```json")[1].split("```")[0])
 
 
@@ -140,6 +160,29 @@ def test_quarantine_and_concurrency(snapshot, conflict):
     api.update(conflict)
     snapshot["max_concurrent"] = 1
     assert board.audit(snapshot) == ["sdk: ownership conflict with api", "concurrency exceeded"]
+
+
+@pytest.mark.parametrize("path", ["src", "src/lib"])
+def test_repository_scoped_paths_and_global_ownership(snapshot, path):
+    api, sdk = snapshot["milestones"]
+    api.update(writer="uncertain", owner="api-owner", repository="service",
+               worktree="api-tree", paths=["src"], leases=[])
+    sdk.update(needs={}, repository="client", paths=[path])
+    assert board.audit(snapshot) == []
+    conflict = ["sdk: ownership conflict with api"]
+    for field in ("owner", "worktree", "leases", "repository"):
+        old = api[field]
+        api[field] = sdk[field]
+        assert board.audit(snapshot) == conflict
+        api[field] = old
+    for row in (api, sdk):
+        old = row.pop("repository")
+        assert board.audit(snapshot) == conflict
+        row["repository"] = old
+    for invalid in (None, "", " client", 123):
+        sdk["repository"] = invalid
+        with pytest.raises(ValueError):
+            board.audit(snapshot)
 
 
 @pytest.mark.parametrize("bad", [".", "/absolute", "../outside", "a/../sdk", "a//b", "a\\b", ""])
@@ -211,6 +254,9 @@ def test_matched_design_and_discovery(tmp_path):
         assert (cfg / "skills" / run.EXEC / "SKILL.md").is_file()
         lead = cfg / "skills" / run.LEAD
         assert lead.exists() == (arm in {"compact", "verbose", "kickoff"})
+        if arm in {"compact", "kickoff"}:
+            assert (lead / "SKILL.md").read_bytes() == (run.CANDIDATE / "candidate.md").read_bytes()
+            assert json.loads((lead / "evals/triggers.json").read_text())["cases"] == run.FIXTURES
         if arm == "verbose":
             assert (lead / "SKILL.md").read_text().endswith(run.MASTER.read_text())
             assert not (lead / "scripts").exists()

@@ -101,8 +101,13 @@ def test_immutable_install_branch_isolation_and_rollback(tmp_path: Path):
     doc = run_doctor(paths, check_opencode_cli=False)
     assert doc["ok"], doc["issues"]
     assert "execute-end-to-end" in doc["info"]["effective_skills"]
-    assert "lead-end-to-end" not in doc["info"]["effective_skills"]
-    assert not (paths.opencode_config_dir / "skills/lead-end-to-end").is_symlink()
+    assert "lead-end-to-end" in doc["info"]["effective_skills"]
+    lead = paths.opencode_config_dir / "skills/lead-end-to-end"
+    assert lead.is_symlink() and lead.resolve(strict=True) == rel_dir / "skills/core/lead-end-to-end"
+    assert (lead / "SKILL.md").read_bytes() == (REPO_ROOT / "skills/core/lead-end-to-end/SKILL.md").read_bytes()
+    assert (lead / "scripts/check_programme_board.py").is_file()
+    assert (lead / "references/child-dispatch-template.md").is_file()
+    assert not (lead / "candidate.md").exists()
     assert (rel_dir / "prompts/master-lead-prompt.md").is_file()
 
     # Drift detection blocks silent overwrite on render without --force
@@ -115,6 +120,7 @@ def test_immutable_install_branch_isolation_and_rollback(tmp_path: Path):
     # Rollback restores original symlink target faithfully & preserves unrelated service-prod.json
     rb = rollback_toolkit(paths, res["backup_id"])
     assert rb["rolled_back_to"] == res["backup_id"]
+    assert not lead.is_symlink() and not lead.exists()
     assert (paths.opencode_config_dir / "AGENTS.md").is_symlink()
     assert os.readlink(paths.opencode_config_dir / "AGENTS.md") == str(orig_target)
     assert json.loads(cfg_path.read_text(encoding="utf-8")) == {"legacy": True}

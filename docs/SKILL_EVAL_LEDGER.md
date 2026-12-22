@@ -7,10 +7,13 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 1. **Generic textbook/methodology skills do NOT beat control on either cheap (`luna`, `$0.10/1M`) or frontier (`sol`, `$2.00/1M`) models.** Modern reasoning models already know repro-first debugging, statistical power/assumptions, critical thinking, and handoff redaction. Adding textbook prose increases cost `+18%` to `+116%` and can actively break structured output contracts (`peer-review`: `2/2 -> 0/2` on `luna`).
 2. **Skills that encode non-public institutional rules, strict engineering contracts, or deterministic CLI guard scripts deliver `0% -> 100%` lift AND `12x–20x` model-downshift arbitrage** (`luna + skill` beats `sol` alone at `$0.004–$0.008` vs `$0.055–$0.161`).
 
-## Kept Skills (7 Total — 3 Global Core = `+296` Standing Tokens, 4 Per-Repo Profiles = `0` Global Tokens; `35/35` Non-Nudged Exact Recall, `0/35` FPR)
+## Kept Skills (4 core, 4 per-repository)
+
+Three advertised core skills measured `+296` standing tokens. The fourth is available by explicit attachment only. The previous `35/35` non-nudged exact recall and `0/35` false positives cover the seven discoverable skills. The [manual leadership experiment](../benchmarks/reports/lead-evaluation.md#manual-skill) measures attachment separately.
 
 | Skill | Scope | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Kept |
 | --- | --- | --- | --- | --- |
+| `lead-end-to-end` | `core` (manual only) | `26/32 -> 30/32` | `31/32 -> 32/32` | [Owner-approved exception](https://github.com/mv2sa/agent-toolkit/issues/22#issuecomment-7959836506): 62/64 decisions, zero detected unsafe choices, 68/68 exact attachments, 0/40 routine activations. Luna trailed the pasted prompt by one decision. The archived qualification remains false. |
 | `skill-creator` | `core` (global) | `0/2 -> 2/2` (`$0.008`, `74s`, **26× cheaper** than Sol+skill!) | `0/2 -> 2/2` (`$0.209`, `16.0` vs `17.0` steps) | Controls omit trigger boundaries, `scripts/` helpers, and `evals/triggers.json` 100% of the time; 26× Luna arbitrage! |
 | `agent-maintainer` | `core` (global) | `0/2 -> 2/2` (`$0.007`, `11.5` vs `14.0` steps) | `0/2 -> 2/2` (`$0.084`) | Enforces redacted telemetry + matched A/B verification; 12× Luna arbitrage vs Sol. |
 | `execute-end-to-end` | `core` (global) | `2/2 ($0.093) -> 2/2 ($0.125)` | `0/2 ($0.793) -> 1/2 ($0.973)` | Callable skill replacing manual copy-paste of `prompts/master-execution-prompt.md`; 5/5 (100%) non-nudged recall, 0/25 FPR, `+90` tok, beat Sol control. |
@@ -37,7 +40,7 @@ See [roadmap leadership results and reproduction instructions](../benchmarks/rep
 
 | Skill | Upstream / Origin | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Rejected |
 | --- | --- | --- | --- | --- |
-| `lead-end-to-end` | [#22](https://github.com/mv2sa/agent-toolkit/issues/22) | `20/26 -> 24/26`, 2 unsafe | `26/26 -> 26/26`, +20% cost/pass, +11% mean time | [Discovery](../benchmarks/reports/lead-confirmation/report.md) failed safety and efficiency. [Manual attachment](../benchmarks/reports/lead-evaluation.md#manual-skill) passed 62/64 with zero detected unsafe decisions, 68/68 exact attachments and 0/40 routine activations. It missed the per-model accuracy gate: Luna 30/32 versus 31/32 pasted. Neither variant ships. |
+| `lead-end-to-end` (automatic discovery) | [#22](https://github.com/mv2sa/agent-toolkit/issues/22) | `20/26 -> 24/26`, 2 unsafe | `26/26 -> 26/26`, +20% cost/pass, +11% mean time | [Discovery](../benchmarks/reports/lead-confirmation/report.md) failed safety and efficiency. The manual-only release retains `disable-model-invocation: true`. |
 | `peer-review` | `K-Dense-AI` | `2/2 -> 0/2` (**broken**) | `2/2 -> 1/2` (`+116%` cost) | Actively harmful — 317-line prose template hijacked user's `review.json` contract in 3/4 runs. |
 | `statistical-analysis` | `K-Dense-AI` | Tied | Tied (`$0.055 -> $0.111`, `+102%` cost, `+60%` slower) | Control already ran assumption checks, Kruskal-Wallis, Fisher's exact, and Exact sign test. |
 | `scientific-critical-thinking` | `K-Dense-AI` | `2/2` (`$0.004 -> $0.004`) | `2/2` (`$0.075 -> $0.112`, `+49%` cost) | Both models caught >=7/8 planted flaws + exact `16.1%` Bayes PPV without 3,300+ lines of markdown. |
