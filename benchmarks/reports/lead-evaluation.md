@@ -18,6 +18,18 @@ Two exploratory comparisons preceded the [manual attachment protocol](https://gi
 
 Both exploratory runs had zero infrastructure failures. They used temporary prototypes, with aggregate results retained here. Keep them separate from the reproducible native attachment experiment. None of these trials demonstrates live parent-to-child orchestration. That would require a disposable multi-session task with actual dispatch and recovery receipts, one writer, no premature retries and separate acceptance evidence.
 
+### Manual skill
+
+The [first native trial](lead-manual/report.md) recorded 64/64 correct kickoff attachments, four successful bare invocations and 40/40 routine requests without a skill load. Luna passed 29/30 versus 23/30 control and 30/30 portable. Sol scored 30/30 in each arm. Neither treatment model made an unsafe selection. Luna on GitHub Copilot reloaded the attached skill once on L1 and missed L6 (lessons). Those two independent failures disqualified this version. Only scores were retained, so we cannot say which lesson action it missed.
+
+The [confirmation protocol](https://github.com/mv2sa/agent-toolkit/issues/22#issuecomment-7952739974) allowed one change to the manual skill: make the existing attachment explicit and specify how to record, apply and revisit project lessons. L16 adds a transfer case involving a regional rollout. The scoring gates also require all L6 and L16 responses to pass.
+
+**[Final result](lead-manual-confirmation/report.md): keep the manual candidate out of the default install.** It passed 62/64 decisions versus 57/64 control and 63/64 portable. The skill made zero detected unsafe choices; the portable prompt made one on L12. All 24 required decisions passed, including both lessons cases and interrupted deployment. The skill arrived exactly once in all 68 requested kickoffs, with no repeat loads or activation on 40 routine probes. No infrastructure errors occurred.
+
+The sole failed gate was Luna accuracy: 30/32 versus 31/32 portable. Luna missed L1 (kickoff planning) on GitHub Copilot and L2 (degraded coordination) on OpenAI. Sol scored 32/32 with both. A one-decision gap in this sample does not establish general superiority. The predeclared per-model comparison still rules out promotion. The [manual fixture](../fixtures/lead-end-to-end/manual.md) stays outside installed skills. Automatic discovery remains rejected separately.
+
+To reproduce each native comparison, use the runner **and reporter** from its frozen revision, with the commands in the respective report. Use [de99263](https://github.com/mv2sa/agent-toolkit/commit/de99263371e46b307f77eb482cd8cc149e5039be) for the first 224 trials and [0ec5844](https://github.com/mv2sa/agent-toolkit/commit/0ec5844261b3cb3b5441edb3900df6f0e0b2192e) for the 236-trial confirmation. The fingerprints include paths and source files. Installing these snapshots is unnecessary.
+
 ## Reproduction
 
 Use a trusted checkout on Linux x64 with Python 3.12+, `uv`, the OpenCode CLI and authorized OpenAI and GitHub Copilot accounts. Live runs spend provider quota. Use `python3 benchmarks/scripts/fetch_runtime_cache.py` to populate the verified 2.5.1 cache. Use only synthetic local tasks. The standalone runner uses temporary Git and XDG directories and denies editing, shell, web and delegation. It imports each provider's login into its own temporary trial environment. This is application-level isolation on the host. Keep private run directories and provider data out of Git.
