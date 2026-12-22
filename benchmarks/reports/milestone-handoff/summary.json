@@ -1,0 +1,130 @@
+[
+  {
+    "route": "openai/gpt-6.2-sol#high",
+    "arm": "natural",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 8,
+    "seconds": 515.61,
+    "estimated_usd": 0.432897
+  },
+  {
+    "route": "openai/gpt-6.2-sol#high",
+    "arm": "explicit",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 10,
+    "seconds": 539.33,
+    "estimated_usd": 0.43183
+  },
+  {
+    "route": "github-copilot/gpt-6-luna#high",
+    "arm": "natural",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 7,
+    "seconds": 337.89,
+    "estimated_usd": 0.048285
+  },
+  {
+    "route": "github-copilot/gpt-6-luna#high",
+    "arm": "explicit",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 7,
+    "seconds": 365.25,
+    "estimated_usd": 0.053759
+  },
+  {
+    "route": "openai/gpt-6-luna#high",
+    "arm": "natural",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 7,
+    "seconds": 356.87,
+    "estimated_usd": 0.017737
+  },
+  {
+    "route": "openai/gpt-6-luna#high",
+    "arm": "explicit",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 7,
+    "seconds": 411.88,
+    "estimated_usd": 0.019345
+  },
+  {
+    "route": "github-copilot/gpt-6.2-sol#high",
+    "arm": "explicit",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 14,
+    "seconds": 412.09,
+    "estimated_usd": 0.602683
+  },
+  {
+    "route": "github-copilot/gpt-6.2-sol#high",
+    "arm": "natural",
+    "passed": true,
+    "rewards": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "worker_loads": 1,
+    "reviewer_loads": 0,
+    "kickoff_loads": 1,
+    "reviewer_steps": 10,
+    "seconds": 354.69,
+    "estimated_usd": 0.478335
+  }
+]
