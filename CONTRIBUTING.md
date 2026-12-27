@@ -49,6 +49,8 @@ During normal work in any repository, an agent session may notice a recurring cr
 
 ## Required Acceptance & Benchmark Gates
 
+Before designing or running a gate evaluation, apply [Keeping Benchmark Tests Simple and Valid](#keeping-benchmark-tests-simple-and-valid).
+
 ### New Skills
 1. **Approved GitHub Issue** using `.github/ISSUE_TEMPLATE/new-skill-proposal.yml` with explicit success criteria and benchmark targets.
 2. **Placement discipline:** Default to per-repo `skills/profiles/<domain>/` (`0` global standing tokens). Global `skills/core/` is capped at `<=5` total and requires clear cross-repo justification.
@@ -65,3 +67,13 @@ During normal work in any repository, an agent session may notice a recurring cr
    - Must beat current `path-a-delegated` (and `path-a-direct`) on pass rate OR reduce `all_attempts_cost_per_pass_usd` / latency at equal pass rate.
    - Must pass false-positive restraint (**0 unnecessary spawns** on `s2-clean-diff-fp`) and maintain `>=88%` warm prompt-cache hit rate.
    - Where model routing differs from `build`, run a prompt-vs-model factorial check so model upgrades are not misattributed to prompts.
+
+## Keeping Benchmark Tests Simple and Valid
+
+Keep benchmark harnesses small enough to debug quickly without weakening experimental rigor:
+
+1. **Start with the smallest test:** Use existing tools and the smallest test that can answer the question.
+2. **Justify added infrastructure:** Add infrastructure only when you can name the specific risk it controls or the validity requirement it meets.
+3. **Pause and simplify when setup dominates:** If setup takes more work than testing the hypothesis, pause and simplify. Keep privacy safeguards, spending limits, and required experimental controls intact.
+
+**Stage-specific setup checks:** Before an expensive run, pass one synthetic case through the real setup steps without calling a model. Do not share one error message across multiple checks; report only the failed stage and a safe reason—for example, `fixture validation: missing expected field`—without exposing secrets, credentials, or local paths. This checks setup only and does not count as benchmark evidence.
