@@ -182,7 +182,14 @@ def inspect_delivery_state(repo: Path) -> dict:
             errors.append(toplevel_err or "git rev-parse --show-toplevel returned empty path")
             can_scan = False
         else:
-            scan_root = Path(os.fsdecode(raw_toplevel)).resolve()
+            candidate = Path(os.fsdecode(raw_toplevel))
+            if not candidate.is_absolute():
+                errors.append(
+                    f"git rev-parse --show-toplevel returned non-absolute path: {_json_safe(raw_toplevel)}"
+                )
+                can_scan = False
+            else:
+                scan_root = candidate
 
     secret_hits: list[str] = []
     scan_targets = list(dict.fromkeys([*changed_raw, *untracked_raw]))
