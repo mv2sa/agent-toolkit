@@ -682,9 +682,142 @@ def test_attach_detach_and_doctor_support_git_worktrees_and_bind_mount_aliases(t
     doc_alias = run_doctor(paths, repo=main_repo, check_opencode_cli=False)
     assert doc_alias["ok"], doc_alias["issues"]
 
+    # Deleting the managed link inside the bind-mount-aliased repo must still be caught without mutating attachments.json
+    alias_link = main_repo / ".opencode" / "skills" / "openchamber-extension"
+    alias_target = os.readlink(alias_link)
+    att_before_alias_check = paths.attachments_file.read_bytes()
+    alias_link.unlink()
+    doc_alias_missing = run_doctor(paths, repo=main_repo, check_opencode_cli=False)
+    assert not doc_alias_missing["ok"]
+    assert any("Missing attached skill symlink" in i for i in doc_alias_missing["issues"])
+    assert paths.attachments_file.read_bytes() == att_before_alias_check
+    os.symlink(alias_target, alias_link)
+    assert run_doctor(paths, repo=main_repo, check_opencode_cli=False)["ok"]
+
     det_alias = detach_profile(paths, main_repo)
     assert ".opencode/skills/openchamber-extension" in det_alias["removed"]
     assert json.loads(paths.attachments_file.read_text(encoding="utf-8")) == {}
+
+
+def test_doctor_reports_stale_repo_attachments_and_managed_skill_link_drift(tmp_path: Path):
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    install_toolkit(src_repo, paths, ref="v0.1.0")
+    cli = REPO_ROOT / "bin" / "toolkit"
+
+    repo_a = tmp_path / "repo-a"
+    repo_a.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo_a, check=True)
+    attach_profile(paths, repo_a, "science")
+
+    repo_b = tmp_path / "repo-b"
+    repo_b.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo_b, check=True)
+    attach_profile(paths, repo_b, "vector")
+
+    # Healthy attachments pass globally, with --repo, and via CLI `doctor --skip-cli`
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+    assert run_doctor(paths, repo=repo_a, check_opencode_cli=False)["ok"]
+    assert run_doctor(paths, repo=repo_b, check_opencode_cli=False)["ok"]
+    p_ok = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "doctor", "--skip-cli"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_ok.returncode == 0, p_ok.stdout + p_ok.stderr
+
+    att_snapshot = paths.attachments_file.read_bytes()
+    link_a = repo_a / ".opencode" / "skills" / "sciencejournal-safety"
+    expected_target_a = os.readlink(link_a)
+
+    # 1. Deleted managed skill symlink fails both global and --repo doctor without mutating files or attachments.json
+    link_a.unlink()
+    d_global_missing = run_doctor(paths, check_opencode_cli=False)
+    assert not d_global_missing["ok"]
+    assert any("Missing attached skill symlink" in i and "sciencejournal-safety" in i for i in d_global_missing["issues"])
+    d_repo_missing = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
+    assert not d_repo_missing["ok"]
+    assert any("Missing attached skill symlink" in i and "sciencejournal-safety" in i for i in d_repo_missing["issues"])
+    assert not link_a.exists() and not link_a.is_symlink()
+    assert paths.attachments_file.read_bytes() == att_snapshot
+
+    p_fail = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "doctor", "--skip-cli"],
+        capture_output=True,
+        text=True,
+    )
+    assert p_fail.returncode == 1
+    fail_payload = json.loads(p_fail.stdout)
+    assert fail_payload["ok"] is False
+    assert set(fail_payload.keys()) == {"ok", "issues", "warnings", "info"}
+
+    # 2. Replaced managed skill path (regular directory instead of symlink) fails doctor without mutating it
+    link_a.mkdir()
+    (link_a / "SKILL.md").write_text("# replaced\n", encoding="utf-8")
+    d_replaced = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
+    assert not d_replaced["ok"]
+    assert any("replaced" in i and "sciencejournal-safety" in i for i in d_replaced["issues"])
+    assert link_a.is_dir() and not link_a.is_symlink()
+    assert paths.attachments_file.read_bytes() == att_snapshot
+    shutil.rmtree(link_a)
+
+    # 3. Retargeted (redirected) symlink pointing to another existing directory fails doctor without mutating it
+    alt_dir = tmp_path / "alt-skill-dir"
+    alt_dir.mkdir()
+    os.symlink(str(alt_dir), str(link_a))
+    d_retargeted = run_doctor(paths, check_opencode_cli=False)
+    assert not d_retargeted["ok"]
+    assert any("target drift" in i and "sciencejournal-safety" in i for i in d_retargeted["issues"])
+    assert os.readlink(link_a) == str(alt_dir)
+    assert paths.attachments_file.read_bytes() == att_snapshot
+    link_a.unlink()
+
+    # 4. Broken symlink pointing to a nonexistent target fails doctor without mutating it
+    broken_target = tmp_path / "does-not-exist"
+    os.symlink(str(broken_target), str(link_a))
+    d_broken = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
+    assert not d_broken["ok"]
+    assert any("Broken attached skill symlink" in i and "sciencejournal-safety" in i for i in d_broken["issues"])
+    assert link_a.is_symlink() and os.readlink(link_a) == str(broken_target)
+    assert paths.attachments_file.read_bytes() == att_snapshot
+    link_a.unlink()
+
+    # 5. Symlinked parent directory inside attached repo fails doctor without mutating files or attachments.json
+    outside_skills = tmp_path / "outside-skills"
+    outside_skills.mkdir()
+    os.symlink(expected_target_a, str(outside_skills / "sciencejournal-safety"))
+    skills_parent = repo_a / ".opencode" / "skills"
+    shutil.rmtree(skills_parent)
+    os.symlink(str(outside_skills), str(skills_parent))
+    d_sym_parent = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
+    assert not d_sym_parent["ok"]
+    assert any("symlinked parent directory" in i for i in d_sym_parent["issues"])
+    assert skills_parent.is_symlink()
+    assert paths.attachments_file.read_bytes() == att_snapshot
+    skills_parent.unlink()
+    skills_parent.mkdir(parents=True)
+
+    # 6. Restoring the healthy symlink restores clean doctor pass
+    os.symlink(expected_target_a, str(link_a))
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+    assert run_doctor(paths, repo=repo_a, check_opencode_cli=False)["ok"]
+
+    # 7. Moved repo fails global doctor without mutating attachments.json or moved repo
+    moved_b = tmp_path / "repo-b-moved"
+    repo_b.rename(moved_b)
+    d_moved = run_doctor(paths, check_opencode_cli=False)
+    assert not d_moved["ok"]
+    assert any("missing" in i.lower() and str(repo_b.resolve()) in i for i in d_moved["issues"])
+    assert moved_b.is_dir()
+    assert paths.attachments_file.read_bytes() == att_snapshot
+
+    # 8. Deleted repo also fails doctor without mutating attachments.json
+    shutil.rmtree(moved_b)
+    d_deleted = run_doctor(paths, check_opencode_cli=False)
+    assert not d_deleted["ok"]
+    assert any("missing" in i.lower() and str(repo_b.resolve()) in i for i in d_deleted["issues"])
+    assert paths.attachments_file.read_bytes() == att_snapshot
 
 
 def test_uninstall_detach_all_and_remaining_attachments_notice(tmp_path: Path):

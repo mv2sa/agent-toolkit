@@ -43,6 +43,117 @@ def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> 
     return dict(found)
 
 
+def _validate_attached_rel_path(check_root: Path, rel_posix: str) -> str | None:
+    """Validate that an attached managed path stays inside check_root without symlinked parents."""
+    if "\x00" in rel_posix:
+        return f"unsafe relative path {rel_posix!r}"
+    rel = Path(rel_posix)
+    if not rel.parts or rel.is_absolute() or ".." in rel.parts:
+        return f"unsafe relative path {rel_posix!r}"
+    cur = check_root
+    for part in rel.parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            return f"symlinked parent directory {cur}"
+    parent = (check_root / rel).parent
+    if parent.exists():
+        try:
+            if not parent.resolve().is_relative_to(check_root.resolve()):
+                return f"parent escapes repository boundary: {parent.resolve()}"
+        except OSError as exc:
+            return f"unresolvable parent directory {parent}: {exc}"
+    return None
+
+
+def _check_repo_attachments(
+    attachments: Any,
+    issues: list[str],
+    *,
+    repo: Path | None,
+    att_key: str | None,
+) -> None:
+    """Verify recorded repo attachments and managed skill symlinks without modifying any state."""
+    if not isinstance(attachments, dict):
+        issues.append("attachments.json is malformed (expected a JSON object).")
+        return
+
+    for repo_key, rec in sorted(attachments.items()):
+        if not isinstance(repo_key, str) or not repo_key or "\x00" in repo_key or not Path(repo_key).is_absolute():
+            issues.append(f"Malformed attachment key in attachments.json: {repo_key!r}")
+            continue
+        if not isinstance(rec, dict):
+            issues.append(f"Malformed attachment record for {repo_key} in attachments.json.")
+            continue
+        raw_profiles = rec.get("profiles")
+        if raw_profiles is not None and (
+            not isinstance(raw_profiles, list) or not all(isinstance(p, str) for p in raw_profiles)
+        ):
+            issues.append(f"Malformed profiles list for attached repo {repo_key}.")
+
+        # Preserve bind-mount alias handling: when --repo matches repo_key via (st_dev, st_ino),
+        # inspect the live caller-supplied repo path rather than the aliased path string.
+        check_root = repo.resolve() if (repo is not None and repo_key == att_key) else Path(repo_key)
+        if not check_root.exists():
+            issues.append(f"Attached repo path is missing (moved or deleted): {repo_key}")
+            continue
+        if not check_root.is_dir():
+            issues.append(f"Attached repo path is not a directory: {repo_key}")
+            continue
+
+        managed_paths = rec.get("managed_paths")
+        if not isinstance(managed_paths, dict):
+            issues.append(f"Malformed managed_paths for attached repo {repo_key}.")
+            continue
+
+        for rel_posix, meta in sorted(managed_paths.items()):
+            if not isinstance(rel_posix, str) or not isinstance(meta, dict):
+                issues.append(
+                    f"Malformed managed path entry in attached repo {repo_key}: {rel_posix!r}"
+                )
+                continue
+            expected_target = meta.get("target")
+            if not isinstance(expected_target, str) or not expected_target:
+                issues.append(
+                    f"Missing expected symlink target in attachments.json for {repo_key}:{rel_posix}"
+                )
+                continue
+
+            path_err = _validate_attached_rel_path(check_root, rel_posix)
+            if path_err is not None:
+                issues.append(f"Invalid attached skill path in {repo_key} ({rel_posix}): {path_err}")
+                continue
+
+            link = check_root / rel_posix
+            if not link.is_symlink():
+                if os.path.lexists(link):
+                    issues.append(
+                        f"Attached skill path was replaced (expected symlink) in {repo_key}: "
+                        f"{rel_posix} ({link})"
+                    )
+                else:
+                    issues.append(
+                        f"Missing attached skill symlink in {repo_key}: {rel_posix} ({link})"
+                    )
+                continue
+
+            try:
+                actual = os.readlink(link)
+            except OSError as exc:
+                issues.append(
+                    f"Could not read attached skill symlink in {repo_key}: {rel_posix} ({exc})"
+                )
+                continue
+            if actual != expected_target:
+                issues.append(
+                    f"Attached skill symlink target drift in {repo_key} on {rel_posix}: "
+                    f"{actual} != {expected_target}"
+                )
+            if not link.exists():
+                issues.append(
+                    f"Broken attached skill symlink in {repo_key}: {rel_posix} ({link} -> {actual})"
+                )
+
+
 def run_doctor(
     paths: ToolkitPaths,
     *,
@@ -150,10 +261,21 @@ def run_doctor(
             if child.name in domain_skill_names:
                 issues.append(f"Domain-profile skill leaked into global skills dir: {child.name}")
 
-    attachments = _load_json(paths.attachments_file, {})
-    if repo is not None:
+    try:
+        attachments = _load_json(paths.attachments_file, {})
+    except Exception as exc:
+        issues.append(f"attachments.json is not valid JSON: {redact_text(str(exc))}")
+        attachments = {}
+    att_key: str | None = None
+    if isinstance(attachments, dict) and repo is not None:
         att_key = find_attachment_key(attachments, repo)
-        attached_profiles = set((attachments.get(att_key) or {}).get("profiles") or []) if att_key else set()
+        att_rec = attachments.get(att_key) if att_key else None
+        raw_profiles = att_rec.get("profiles") if isinstance(att_rec, dict) else None
+        attached_profiles = (
+            {p for p in raw_profiles if isinstance(p, str)}
+            if isinstance(raw_profiles, list)
+            else set()
+        )
         allowed_domain: set[str] = set()
         for prof in attached_profiles:
             pdir = profiles_dir / prof
@@ -162,6 +284,8 @@ def run_doctor(
         leaked = (set(effective_skills.keys()) & domain_skill_names) - allowed_domain
         if leaked:
             issues.append(f"Domain skill(s) leaked into repo {repo}: {sorted(leaked)}")
+
+    _check_repo_attachments(attachments, issues, repo=repo, att_key=att_key)
 
     # 6. Optional live OpenCode CLI agent & config verification (redacted)
     if check_opencode_cli:
