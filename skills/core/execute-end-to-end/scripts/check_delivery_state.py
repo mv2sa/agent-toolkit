@@ -35,7 +35,7 @@ def _resolve_git_executable(env: dict[str, str] | None) -> str | None:
     found = shutil.which("git", path=search_path)
     if found is None:
         return None
-    return os.fsdecode(Path(found).resolve())
+    return os.path.abspath(found)
 
 
 def _run_git(
@@ -384,13 +384,29 @@ def inspect_delivery_state(repo: Path) -> dict:
                     f"failed to open GIT_WORK_TREE {_json_safe(os.fsencode(wt_path_init))}: {exc}"
                 )
 
+        raw_toplevel = b""
+        raw_git_dir = b""
         toplevel, toplevel_err = _run_git(
             repo,
-            ["rev-parse", "--show-toplevel"],
+            ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
             cwd_fd=initial_fd,
         )
         if toplevel_err is None and toplevel is not None:
-            raw_toplevel = _strip_git_line_ending(toplevel.stdout)
+            rev_body = _strip_git_line_ending(toplevel.stdout)
+            rev_parts = rev_body.split(b"\n")
+            if len(rev_parts) == 2 and rev_parts[0] and rev_parts[1]:
+                raw_toplevel, raw_git_dir = rev_parts[0], rev_parts[1]
+            else:
+                # Embedded newline in path (e.g. `repo\n`): query toplevel alone to preserve bytes.
+                solo_top, toplevel_err = _run_git(
+                    repo,
+                    ["rev-parse", "--show-toplevel"],
+                    cwd_fd=initial_fd,
+                )
+                if toplevel_err is None and solo_top is not None:
+                    raw_toplevel = _strip_git_line_ending(solo_top.stdout)
+
+        if toplevel_err is None:
             if not raw_toplevel:
                 toplevel_err = "git rev-parse --show-toplevel returned empty path"
             else:
@@ -436,21 +452,27 @@ def inspect_delivery_state(repo: Path) -> dict:
                     "cannot bind worktree to retained directory descriptor on this platform"
                 )
             elif hasattr(os, "fchdir"):
-                git_dir_proc, git_dir_err = _run_git(
-                    repo,
-                    ["rev-parse", "--absolute-git-dir"],
-                    cwd_fd=initial_fd,
-                )
-                raw_git_dir = (
-                    _strip_git_line_ending(git_dir_proc.stdout)
-                    if git_dir_proc is not None
-                    else b""
-                )
-                if git_dir_err is not None or not raw_git_dir:
-                    root_binding_err = (
-                        git_dir_err or "git rev-parse --absolute-git-dir returned empty path"
+                if not raw_git_dir:
+                    gd_env: dict[str, str] | None = None
+                    env_git_dir = os.environ.get("GIT_DIR")
+                    if env_git_dir and not Path(env_git_dir).is_absolute():
+                        gd_env = {**os.environ, "GIT_DIR": os.fsdecode(repo / env_git_dir)}
+                    git_dir_proc, git_dir_err = _run_git(
+                        repo,
+                        ["rev-parse", "--absolute-git-dir"],
+                        cwd_fd=root_fd,
+                        env=gd_env,
                     )
-                else:
+                    raw_git_dir = (
+                        _strip_git_line_ending(git_dir_proc.stdout)
+                        if git_dir_proc is not None
+                        else b""
+                    )
+                    if git_dir_err is not None or not raw_git_dir:
+                        root_binding_err = (
+                            git_dir_err or "git rev-parse --absolute-git-dir returned empty path"
+                        )
+                if root_binding_err is None:
                     pinned_env = dict(os.environ)
                     pinned_env["GIT_DIR"] = os.fsdecode(raw_git_dir)
                     pinned_env["GIT_WORK_TREE"] = "."

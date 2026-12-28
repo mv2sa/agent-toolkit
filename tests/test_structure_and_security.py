@@ -2120,6 +2120,103 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert sub_sar_res["errors"] == []
     assert "secret.txt" in sub_sar_res["secret_hits"]
 
+    # 3f. Versioned-target symlink `git -> git-2.53.0` on PATH must preserve the `git` basename
+    # (not dereference to `git-2.53.0`, which Git rejects with `cannot handle 2.53.0 as a builtin`).
+    if os.name != "nt":
+        import shutil as _shutil
+
+        real_git_bin = _shutil.which("git")
+        assert real_git_bin is not None
+        ver_bin_dir = tmp_path / "ver-git-bin"
+        ver_bin_dir.mkdir()
+        versioned_git = ver_bin_dir / "git-2.53.0"
+        _shutil.copy2(real_git_bin, versioned_git)
+        symlink_git = ver_bin_dir / "git"
+        symlink_git.symlink_to(versioned_git)
+
+        ver_repo = tmp_path / "ver-git-repo"
+        _init_disposable_repo(ver_repo)
+        ver_env = _clean_git_env(
+            ceiling=tmp_path,
+            extra={"PATH": f"{ver_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+        )
+        ver_proc = subprocess.run(
+            [sys.executable, str(script), str(ver_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=ver_env,
+        )
+        assert ver_proc.returncode == 0, ver_proc.stdout + ver_proc.stderr
+        ver_data = json.loads(ver_proc.stdout)
+        assert ver_data["ok"] is True
+        assert ver_data["errors"] == []
+
+    # 3g. Atomic rev-parse discovery (single rev-parse on ordinary paths) + swap-and-restore around
+    # `--absolute-git-dir` on embedded-newline fallback path: moving `sub` into repo B (whose index
+    # matches A's secret file) during `--absolute-git-dir` and restoring it must NOT hide A's secret.
+    atomic_repo = tmp_path / "atomic-revparse-repo"
+    _init_disposable_repo(atomic_repo)
+    atomic_sub = atomic_repo / "sub"
+    atomic_sub.mkdir()
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run_git_atomic = check_delivery_state._run_git
+    revparse_calls: list[list[str]] = []
+
+    def count_revparse(repo_arg: Path, args: list[str], *a, **kw):
+        if args and args[0] == "rev-parse":
+            revparse_calls.append(list(args))
+        return real_run_git_atomic(repo_arg, args, *a, **kw)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", count_revparse)
+    atomic_res = check_delivery_state.inspect_delivery_state(atomic_sub)
+    monkeypatch.undo()
+    assert atomic_res["ok"] is True
+    assert len(revparse_calls) == 1
+
+    if os.name != "nt":
+        nl_repo_a = tmp_path / "nl-sar-a\n"
+        _init_disposable_repo(nl_repo_a)
+        nl_sub_a = nl_repo_a / "sub"
+        nl_sub_a.mkdir()
+        (nl_repo_a / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+
+        nl_repo_b = tmp_path / "nl-sar-b"
+        _init_disposable_repo(nl_repo_b)
+        (nl_repo_b / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        _git(nl_repo_b, "add", "secret.txt")
+        _git(nl_repo_b, "commit", "-m", "commit matching secret")
+
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        real_run_git_nl = check_delivery_state._run_git
+        nl_swapped = False
+
+        def swap_during_abs_git_dir(repo_arg: Path, args: list[str], *a, **kw):
+            nonlocal nl_swapped
+            if not nl_swapped and args == ["rev-parse", "--absolute-git-dir"]:
+                nl_swapped = True
+                moved_sub = nl_repo_b / "sub"
+                nl_sub_a.rename(moved_sub)
+                try:
+                    return real_run_git_nl(repo_arg, args, *a, **kw)
+                finally:
+                    moved_sub.rename(nl_sub_a)
+            return real_run_git_nl(repo_arg, args, *a, **kw)
+
+        monkeypatch.setattr(check_delivery_state, "_run_git", swap_during_abs_git_dir)
+        nl_res = check_delivery_state.inspect_delivery_state(nl_sub_a)
+        monkeypatch.undo()
+        assert nl_swapped is True
+        assert nl_res["ok"] is False
+        assert nl_res["errors"] == []
+        assert "secret.txt" in nl_res["secret_hits"]
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"
