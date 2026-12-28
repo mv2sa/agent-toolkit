@@ -1715,6 +1715,40 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert revparse_swap_res["secret_hits"] == []
     assert any("failed to open worktree root" in err for err in revparse_swap_res["errors"])
 
+    # 1c-ter. Ancestor directory of `scan_root` swapped to a symlink after `rev-parse`:
+    # component-by-component O_NOFOLLOW traversal must fail closed and never scan outside.
+    anc_parent = tmp_path / "anc-parent"
+    anc_repo = anc_parent / "repo"
+    _init_disposable_repo(anc_repo)
+    (anc_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    outside_anc = tmp_path / "outside-anc"
+    (outside_anc / "repo").mkdir(parents=True)
+    (outside_anc / "repo" / "secret.txt").write_text("harmless\n", encoding="utf-8")
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run_git_anc = check_delivery_state._run_git
+    anc_swapped = False
+    moved_anc_parent = tmp_path / "moved-anc-parent"
+
+    def swap_ancestor_after_revparse(repo_arg: Path, args: list[str]):
+        nonlocal anc_swapped
+        res = real_run_git_anc(repo_arg, args)
+        if not anc_swapped and args and args[0] == "rev-parse":
+            anc_swapped = True
+            anc_parent.rename(moved_anc_parent)
+            anc_parent.symlink_to(outside_anc)
+        return res
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", swap_ancestor_after_revparse)
+    anc_swap_res = check_delivery_state.inspect_delivery_state(anc_repo)
+    monkeypatch.undo()
+    assert anc_swapped is True
+    assert anc_swap_res["ok"] is False
+    assert anc_swap_res["secret_hits"] == []
+    assert any("failed to open worktree root" in err for err in anc_swap_res["errors"])
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"

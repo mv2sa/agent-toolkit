@@ -73,11 +73,37 @@ def _parse_porcelain_z(output: bytes) -> tuple[list[bytes], list[bytes]]:
 
 
 def _open_scan_root(scan_root: Path) -> tuple[int | None, str | None]:
-    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_flag = getattr(os, "O_DIRECTORY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_flags = os.O_RDONLY | dir_flag
+    traverse_base = getattr(os, "O_PATH", os.O_RDONLY) | dir_flag
+    root_label = _json_safe(os.fsencode(scan_root))
+
+    if os.name == "nt" or not scan_root.is_absolute():
+        try:
+            return os.open(scan_root, dir_flags | nofollow), None
+        except OSError as exc:
+            return None, f"failed to open worktree root {root_label}: {exc}"
+
+    parts = scan_root.parts[1:]
+    if ".." in parts:
+        return None, f"failed to open worktree root {root_label}: unexpected '..' component"
+
     try:
-        return os.open(scan_root, dir_flags), None
+        cur_fd = os.open(scan_root.anchor, traverse_base if parts else dir_flags)
     except OSError as exc:
-        return None, f"failed to open worktree root {_json_safe(os.fsencode(scan_root))}: {exc}"
+        return None, f"failed to open worktree root {root_label}: {exc}"
+
+    try:
+        for idx, part in enumerate(parts):
+            flags = (dir_flags | nofollow) if idx == len(parts) - 1 else (traverse_base | nofollow)
+            next_fd = os.open(part, flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return cur_fd, None
+    except OSError as exc:
+        os.close(cur_fd)
+        return None, f"failed to open worktree root {root_label}: {exc}"
 
 
 def _scan_file_for_secret(root_fd: int, rel_raw: bytes) -> tuple[bool, str | None]:
