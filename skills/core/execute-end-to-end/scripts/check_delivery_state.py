@@ -34,9 +34,9 @@ def _run_git(
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
     use_fd = cwd_fd is not None and hasattr(os, "fchdir")
     if use_fd:
-        cmd = ["git", "--no-optional-locks", "--no-advice", *args]
+        cmd = ["git", "--no-optional-locks", *args]
     else:
-        cmd = ["git", "--no-optional-locks", "--no-advice", "-C", os.fsdecode(repo), *args]
+        cmd = ["git", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
     run_kwargs: dict = {
         "capture_output": True,
         "text": False,
