@@ -1196,12 +1196,13 @@ def test_post_pass2_hosted_review_policy_parity_and_safeguards():
     required_clauses = (
         "preserve pass 1 independent review",
         "local invocation caps",
+        "`<=2` total calls routine / `<=4` total calls milestone across both passes",
         "verifiable independent hosted review",
-        "exact final revision",
+        "every uncovered path through the exact final revision",
         "required scope and expertise",
-        "zero unresolved blockers",
+        "zero unresolved blockers or open threads",
         "passing required ci",
-        "stricter project gate",
+        "no stricter project gate or mandatory human, specialist, or owner decision remaining",
         "generic green status",
         "author self-review",
         "stale approvals",
@@ -1211,8 +1212,14 @@ def test_post_pass2_hosted_review_policy_parity_and_safeguards():
         "planned pr",
         "without manufacturing an owner approval request",
         "explicitly pending",
-        "never claim the gate passed",
-        "owner-only product or policy decisions",
+    )
+    fallback = (
+        "never claim the gate passed. Otherwise leave the gate uncleared and report `INCOMPLETE` "
+        "with the exact revision, uncovered paths and missing independent review "
+        "(`@reviewer` for code, `@security-reviewer` for security). "
+        "A cap or coverage gap alone never warrants extra local calls, human, specialist or manual escalation, "
+        "or requests for reviewer identity, owner approval or a waiver. "
+        "Honor separately mandated human, specialist and owner gates, including owner-only product or policy decisions."
     )
     forbidden_specifics = re.compile(r"\b(gaia|pr\s*#?93|wave\s*2|marcos)\b", re.IGNORECASE)
 
@@ -1222,6 +1229,8 @@ def test_post_pass2_hosted_review_policy_parity_and_safeguards():
         assert "hand them to a human without clearing the gate" not in low, (
             f"{path.relative_to(REPO_ROOT)} still contains the old unconditional human-handoff sentence"
         )
+        assert "leave the gate uncleared for independent human/specialist review" not in low, path
+        assert text.count(fallback) == 1, path
         for clause in required_clauses:
             assert clause in low, f"{path.relative_to(REPO_ROOT)} missing required hosted-review safeguard: {clause!r}"
         m = forbidden_specifics.search(text)
