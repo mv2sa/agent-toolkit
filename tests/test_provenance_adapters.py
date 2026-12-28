@@ -1,0 +1,712 @@
+"""Offline unit, security & privacy tests for pluggable read-only external-client telemetry adapters."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+import lib.toolkit.provenance_adapters as adapters_mod  # noqa: E402
+from lib.toolkit.installer import ToolkitPaths  # noqa: E402
+from lib.toolkit.provenance import (  # noqa: E402
+    EXTERNAL_TELEMETRY_ADAPTERS,
+    CodexRolloutAdapter,
+    ExternalTelemetryAdapter,
+    append_local_provenance_ledger,
+    collect_pr_provenance,
+    default_local_ledger_path,
+    parse_external_session_spec,
+    parse_model_ref,
+    render_plain_disclosure,
+    render_pr_provenance_markdown,
+    render_upstream_models_markdown,
+    validate_pr_provenance_body,
+)
+from tests.test_provenance import _init_git_repo, _make_readonly_opencode_db  # noqa: E402
+
+
+def _clean_env(**overrides: str) -> dict[str, str]:
+    env = dict(os.environ)
+    for var in (
+        "OPENCODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_HOME",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "T3CODE_THREAD_ID",
+        "T3CODE_HOME",
+    ):
+        env.pop(var, None)
+    env.update(overrides)
+    return env
+
+
+def _write_jsonl(path: Path, records: list[dict | str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(r if isinstance(r, str) else json.dumps(r, separators=(",", ":")) for r in records) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _turn_events(
+    tid: str,
+    minute: int,
+    *,
+    model: str = "gpt-6.3-astra",
+    effort: str | None = "high",
+    usage: object = ...,
+    includes_reas: bool = True,
+    outcome: str = "complete",
+    error_info: object = None,
+) -> list[dict]:
+    ts = lambda sec: f"2026-12-28T10:{minute:02d}:{sec:02d}.000Z"
+    out: list[dict] = [
+        {"timestamp": ts(1), "type": "event_msg", "payload": {"type": "task_started", "turn_id": tid}},
+        {
+            "timestamp": ts(1),
+            "type": "turn_context",
+            "payload": {"turn_id": tid, "model": model, **({"effort": effort} if effort else {})},
+        },
+    ]
+    if error_info is not None:
+        out.append(
+            {
+                "timestamp": ts(2),
+                "type": "event_msg",
+                "payload": {"type": "error", "turn_id": tid, "codex_error_info": error_info, "message": "RAW_ERR"},
+            }
+        )
+    if usage is not ...:
+        out.append(
+            {
+                "timestamp": ts(3),
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": usage, "last_usage_includes_reasoning": includes_reas},
+                },
+            }
+        )
+    if outcome == "complete":
+        out.append({"timestamp": ts(4), "type": "event_msg", "payload": {"type": "task_complete", "turn_id": tid}})
+    elif outcome == "aborted":
+        out.append({"timestamp": ts(4), "type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": tid}})
+    return out
+
+
+def _make_codex_store(codex_home: Path) -> dict[str, str]:
+    ids = {
+        "root": "019a0000-0000-7000-8000-000000000001",
+        "rev": "019a0000-0000-7000-8000-000000000002",
+        "sec": "019a0000-0000-7000-8000-000000000003",
+        "res": "019a0000-0000-7000-8000-000000000004",
+        "cmp": "019a0000-0000-7000-8000-000000000005",
+        "standalone_rev": "019a0000-0000-7000-8000-000000000006",
+        "notok": "019a0000-0000-7000-8000-000000000007",
+        "secret": "gho_" + "SYNTHETICCODEXSECRETTOKEN99",
+        "priv_path": "/home/" + "alice/codex-private-repo",
+    }
+    day = codex_home / "sessions" / "2026" / "12" / "28"
+    _write_jsonl(
+        day / f"rollout-2026-12-28T10-00-00-{ids['root']}.jsonl",
+        [
+            {
+                "timestamp": "2026-12-28T10:00:00.000Z",
+                "type": "session_meta",
+                "payload": {
+                    "id": ids["root"],
+                    "timestamp": "2026-12-28T10:00:00.000Z",
+                    "cwd": ids["priv_path"],
+                    "source": "cli",
+                    "model_provider": "openai",
+                    "base_instructions": {"text": f"PRIVATE_BASE {ids['secret']}"},
+                },
+            },
+            {
+                "timestamp": "2026-12-28T10:00:01.000Z",
+                "type": "response_item",
+                "payload": {"type": "message", "content": [{"type": "input_text", "text": f"PROMPT {ids['priv_path']}"}]},
+            },
+            *_turn_events(
+                "t1",
+                0,
+                model="gpt-6.2-sol",
+                effort="high",
+                error_info="rate_limit_exceeded",
+                usage={"input_tokens": 12000, "cached_input_tokens": 4000, "output_tokens": 1800, "reasoning_output_tokens": 600},
+            ),
+            *_turn_events(
+                "t2",
+                1,
+                model="gpt-6.3-astra",
+                effort="xhigh",
+                includes_reas=False,
+                usage={
+                    "input_tokens": 17000,
+                    "cached_input_tokens": 7000,
+                    "cache_write_input_tokens": 1000,
+                    "output_tokens": 2800,
+                    "reasoning_output_tokens": 1100,
+                },
+            ),
+            *_turn_events("t3", 2, model="gpt-6.3-astra", effort="xhigh", outcome="aborted"),
+            *_turn_events("t4-inflight", 3, model="gpt-inflight-never-emit", effort="low", outcome="inflight"),
+        ],
+    )
+    _write_jsonl(
+        day / f"rollout-2026-12-28T10-03-00-{ids['rev']}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:03:00Z", "type": "session_meta", "payload": {"id": ids["rev"], "parent_thread_id": ids["root"], "source": {"subagent": "review"}, "model_provider": "openai"}},
+            *_turn_events("r1", 3, model="gpt-6.3-astra", effort="high", usage={"input_tokens": 3000, "cached_input_tokens": 1000, "output_tokens": 400, "reasoning_output_tokens": 100}),
+        ],
+    )
+    _write_jsonl(
+        day / f"rollout-2026-12-28T10-04-00-{ids['sec']}.jsonl",
+        [
+            {
+                "timestamp": "2026-12-28T10:04:00Z",
+                "type": "session_meta",
+                "payload": {
+                    "id": ids["sec"],
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": ids["root"], "agent_role": "security-reviewer"}}},
+                    "model_provider": "openai",
+                },
+            },
+            *_turn_events("s1", 4, model="gpt-6.2-sol", effort="max", usage={"input_tokens": 2000, "output_tokens": 300, "reasoning_output_tokens": 50}),
+        ],
+    )
+    _write_jsonl(
+        day / f"rollout-2026-12-28T10-04-30-{ids['res']}.jsonl",
+        [
+            {
+                "timestamp": "2026-12-28T10:04:30Z",
+                "type": "session_meta",
+                "payload": {
+                    "id": ids["res"],
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": ids["root"], "agent_role": "researcher"}}},
+                    "model_provider": "openai",
+                },
+            },
+            *_turn_events("e1", 4, model="gpt-6.2-astra", effort="low", usage={"input_tokens": 1000, "output_tokens": 200}),
+        ],
+    )
+    _write_jsonl(
+        day / f"rollout-2026-12-28T10-05-00-{ids['cmp']}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:05:00Z", "type": "session_meta", "payload": {"id": ids["cmp"], "parent_thread_id": ids["root"], "source": {"subagent": "compact"}, "model_provider": "openai"}},
+            *_turn_events("c1", 5, model="gpt-compact-ignore", effort="low"),
+        ],
+    )
+    _write_jsonl(
+        codex_home / "archived_sessions" / f"rollout-2026-12-28T11-00-00-{ids['standalone_rev']}.jsonl",
+        [
+            {"timestamp": "2026-12-28T11:00:00Z", "type": "session_meta", "payload": {"id": ids["standalone_rev"], "source": "cli", "model_provider": "openai"}},
+            *_turn_events("fr1", 10, model="gpt-6.3-astra", effort="high"),
+        ],
+    )
+    _write_jsonl(
+        day / f"rollout-2026-12-28T11-10-00-{ids['notok']}.jsonl",
+        [
+            {"timestamp": "2026-12-28T11:10:00Z", "type": "session_meta", "payload": {"id": ids["notok"], "source": "cli", "model_provider": "openai"}},
+            *_turn_events("nt1", 11, model="gpt-6.2-sol", effort="high"),
+        ],
+    )
+    return ids
+
+
+def test_codex_adapter_turns_subagents_tokens_readonly_and_watermark(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, merge_base, head1 = _init_git_repo(repo)
+    codex_home = tmp_path / "codex_home"
+    ids = _make_codex_store(codex_home)
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    toolkit_bin = REPO_ROOT / "bin" / "toolkit"
+
+    # Strictly read-only store (0555/0444) proves CodexRolloutAdapter never writes.
+    day = codex_home / "sessions" / "2026" / "12" / "28"
+    for f in day.iterdir():
+        os.chmod(f, 0o444)
+    os.chmod(day, 0o555)
+    try:
+        res = collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            external_sessions=[f"codex:{ids['root']}"],
+            external_stores={"codex": codex_home},
+        )
+    finally:
+        os.chmod(day, 0o755)
+        for f in day.iterdir():
+            os.chmod(f, 0o644)
+
+    payload = res["payload"]
+    assert payload["telemetry_status"] == "auto_collected"
+    dev_by_role = {d["role"]: d for d in payload["current"]["development"]}
+    assert set(dev_by_role) == {"primary_author", "recon_explorer"}
+    pa = dev_by_role["primary_author"]
+    assert pa["configured"] is None
+    assert [a["outcome"] for a in pa["attempts"]] == ["failed", "succeeded", "succeeded", "aborted"]
+    assert pa["attempts"][0]["failure_category"] == "rate-limit"
+    assert pa["succeeded"] == [
+        {"provider": "openai", "model": "gpt-6.2-sol", "effort": "high"},
+        {"provider": "openai", "model": "gpt-6.3-astra", "effort": "xhigh"},
+    ]
+
+    ir = payload["current"]["internal_review"]
+    assert ir["mode"] == "independent_subagent"
+    assert ir["strategy"] == "dual_code_and_security"
+    assert [(p["role"], p["scope"], p["succeeded"]["model"]) for p in ir["passes"]] == [
+        ("code_reviewer", "full_diff", "gpt-6.3-astra"),
+        ("security_reviewer", "trust_boundary", "gpt-6.2-sol"),
+    ]
+
+    lm = res["local_metrics"]
+    assert lm["exact_cost_usd"] is None
+    assert lm["telemetry_sources"] == ["codex"]
+    assert lm["exact_tokens"] == {"input": 15000, "cache_read": 8000, "cache_write": 1000, "output": 2950, "reasoning": 1250}
+    assert payload["current"]["coarse_tokens"] == {
+        "granularity": "1k",
+        "input": 15000,
+        "cache_read": 8000,
+        "cache_write": 1000,
+        "output": 3000,
+        "reasoning": 1000,
+    }
+
+    md = render_pr_provenance_markdown(payload)
+    for text in (md, render_upstream_models_markdown(payload), render_plain_disclosure(payload), json.dumps(payload)):
+        for forbidden in (ids["secret"], ids["priv_path"], ids["root"], "gpt-inflight-never-emit", "gpt-compact-ignore", "PRIVATE_BASE"):
+            assert forbidden not in text
+    assert validate_pr_provenance_body(
+        md, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
+    )["ok"]
+
+    # Env auto-discovery from a child subagent walks up to the root session.
+    cli = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=_clean_env(CODEX_HOME=str(codex_home), CODEX_THREAD_ID=ids["sec"]),
+        check=True,
+    )
+    assert len(json.loads(cli.stdout)["provenance"]["current"]["internal_review"]["passes"]) == 2
+
+    # Explicit child selection preserves `independent_subagent`; explicit dev role overrides reviewer label.
+    res_child = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        external_sessions=[f"codex:{ids['root']}", f"codex:{ids['rev']}"],
+        external_stores={"codex": codex_home},
+    )
+    assert res_child["payload"]["telemetry_status"] == "auto_collected"
+    assert all(p["independence"] == "independent_subagent" for p in res_child["payload"]["current"]["internal_review"]["passes"])
+
+    res_dev_override = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        external_sessions=[f"test_author=codex:{ids['rev']}"],
+        external_stores={"codex": codex_home},
+    )
+    assert res_dev_override["payload"]["current"]["development"][0]["role"] == "test_author"
+    assert res_dev_override["payload"]["current"]["internal_review"]["mode"] == "none"
+
+    # Private 0600 ledger watermark captures only newly completed turns on a follow-up commit.
+    append_local_provenance_ledger(paths, payload=payload, pr_ref="mv2sa/agent-toolkit#41", scope="owned", local_metrics=lm)
+    assert stat.S_IMODE(default_local_ledger_path(paths).stat().st_mode) == 0o600
+    git_env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@x"}
+    (repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "fix"], check=True, env=git_env)
+    head2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    with (day / f"rollout-2026-12-28T10-00-00-{ids['root']}.jsonl").open("a", encoding="utf-8") as fh:
+        for rec in _turn_events(
+            "t5",
+            6,
+            model="gpt-6.3-astra",
+            effort="high",
+            usage={"input_tokens": 19000, "cached_input_tokens": 8000, "cache_write_input_tokens": 1000, "output_tokens": 3300, "reasoning_output_tokens": 1200},
+        ):
+            fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+    res2 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        paths=paths,
+        prior_body=md,
+        external_sessions=[f"codex:{ids['root']}"],
+        external_stores={"codex": codex_home},
+    )
+    assert res2["payload"]["telemetry_status"] == "auto_collected"
+    assert res2["payload"]["current"]["development"][0]["role"] == "fix_round"
+    assert res2["local_metrics"]["exact_tokens"] == {"input": 1000, "cache_read": 1000, "cache_write": 0, "output": 400, "reasoning": 100}
+
+
+def test_codex_adapter_token_corruption_scan_cap_and_unreadable_child(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    codex_home = tmp_path / "codex_home"
+    ids = _make_codex_store(codex_home)
+
+    # Tokenless rollout suppresses coarse_tokens (None, not fake zeros); standalone review -> independent_fresh_session.
+    res_notok = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        external_sessions=[f"codex:{ids['notok']}", f"code_reviewer=codex:{ids['standalone_rev']}"],
+        external_stores={"codex": codex_home},
+    )
+    assert res_notok["payload"]["current"]["coarse_tokens"] is None
+    assert res_notok["local_metrics"]["exact_tokens"] is None
+    assert res_notok["payload"]["current"]["internal_review"]["mode"] == "independent_fresh_session"
+
+    # Missing usage on a succeeded turn, empty {}, partially malformed {"input_tokens": [], "output_tokens": 70},
+    # list usage [], and non-monotonic drops all taint t3 across --since and recover cleanly on t4 (300 in / 50 out).
+    for label, bad_usage in (
+        ("omitted", ...),
+        ("empty", {}),
+        ("partial", {"input_tokens": [], "output_tokens": 70}),
+        ("list", []),
+        ("drop", {"input_tokens": 100, "output_tokens": 10}),
+        ("cached_gt_in", {"input_tokens": 600, "cached_input_tokens": 200, "output_tokens": 60}),
+        ("reas_gt_out", {"input_tokens": 600, "output_tokens": 60, "reasoning_output_tokens": 25}),
+    ):
+        ch = tmp_path / f"tok_{label}"
+        sid = "019a0000-0000-7000-8000-000000000057"
+        _write_jsonl(
+            ch / "sessions" / f"rollout-2026-12-28T10-00-00-{sid}.jsonl",
+            [
+                {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": sid, "source": "cli", "model_provider": "openai"}},
+                *_turn_events("t1", 0, usage={"input_tokens": 500, "output_tokens": 50}),
+                *_turn_events("t2", 1, usage=bad_usage),
+                *_turn_events("t3", 2, usage={"input_tokens": 900, "output_tokens": 90}),
+                *_turn_events("t4", 3, usage={"input_tokens": 1200, "output_tokens": 140}),
+            ],
+        )
+        res_t3 = collect_pr_provenance(
+            repo=repo, base_ref="main", since_iso="2026-12-28T10:01:30Z", external_sessions=[f"codex:{sid}"], external_stores={"codex": ch}
+        )
+        assert res_t3["payload"]["current"]["coarse_tokens"] is None, label
+        assert res_t3["local_metrics"]["exact_tokens"] is None, label
+        res_t4 = collect_pr_provenance(
+            repo=repo, base_ref="main", since_iso="2026-12-28T10:02:30Z", external_sessions=[f"codex:{sid}"], external_stores={"codex": ch}
+        )
+        assert res_t4["local_metrics"]["exact_tokens"]["input"] == 300, label
+        assert res_t4["local_metrics"]["exact_tokens"]["output"] == 50, label
+
+    # Capped _index scan propagates truncation -> partial telemetry rather than silently omitting reviews.
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_SCAN_FILES", 1)
+    res_cap = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{ids['notok']}"], external_stores={"codex": codex_home}
+    )
+    assert res_cap["payload"]["telemetry_status"] in ("partial", "missing")
+    monkeypatch.undo()
+
+    # Unreadable/symlinked discovered child rollout forces partial telemetry (never silently drops known reviewer).
+    bad_child_home = tmp_path / "bad_child_codex"
+    parent_id = "019a0000-0000-7000-8000-000000000061"
+    child_id = "019a0000-0000-7000-8000-000000000062"
+    _write_jsonl(
+        bad_child_home / "sessions" / f"rollout-2026-12-28T10-00-00-{parent_id}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": parent_id, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("p1", 0),
+        ],
+    )
+    child_path = bad_child_home / "sessions" / f"rollout-2026-12-28T10-01-00-{child_id}.jsonl"
+    _write_jsonl(
+        child_path,
+        [{"timestamp": "2026-12-28T10:01:00Z", "type": "session_meta", "payload": {"id": child_id, "parent_thread_id": parent_id, "source": {"subagent": "review"}, "model_provider": "openai"}}],
+    )
+    # Fail reading the child on second open (after meta discovery) to verify unreadable child is recorded in missing_roots.
+    orig_parse = CodexRolloutAdapter._parse_rollout
+    monkeypatch.setattr(
+        CodexRolloutAdapter,
+        "_parse_rollout",
+        lambda self, path, store, key, meta, agent, parse_ref: None if child_id in key else orig_parse(self, path, store, key, meta, agent, parse_ref),
+    )
+    res_bad_child = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{parent_id}"], external_stores={"codex": bad_child_home}
+    )
+    assert res_bad_child["payload"]["telemetry_status"] == "partial"
+    assert res_bad_child["payload"]["missing_reason"] == "telemetry_unavailable"
+    monkeypatch.undo()
+
+    # Stable error vs recovery IDs (including same-ms recovery & zero double-counting of pre-error tokens across revisions).
+    paths = ToolkitPaths.from_env(tmp_path / "retry_home")
+    retry_home = tmp_path / "retry_codex"
+    r_id = "019a0000-0000-7000-8000-000000000063"
+    r_path = retry_home / "sessions" / f"rollout-2026-12-28T10-00-00-{r_id}.jsonl"
+    _write_jsonl(
+        r_path,
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": r_id, "source": "cli", "model_provider": "openai"}},
+            {"timestamp": "2026-12-28T10:00:01.000Z", "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+            {"timestamp": "2026-12-28T10:00:01.000Z", "type": "turn_context", "payload": {"turn_id": "t1", "model": "gpt-6.3-astra", "effort": "high"}},
+            {"timestamp": "2026-12-28T10:00:01.500Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 100, "output_tokens": 10}}}},
+            {"timestamp": "2026-12-28T10:00:02.000Z", "type": "event_msg", "payload": {"type": "error", "turn_id": "t1", "codex_error_info": "rate_limit_exceeded"}},
+        ],
+    )
+    r1 = collect_pr_provenance(repo=repo, base_ref="main", paths=paths, external_sessions=[f"codex:{r_id}"], external_stores={"codex": retry_home})
+    assert r1["local_metrics"]["exact_tokens"]["input"] == 100
+    append_local_provenance_ledger(paths, payload=r1["payload"], pr_ref="mv2sa/agent-toolkit#41", scope="owned", local_metrics=r1["local_metrics"])
+    # Recovery completes at the EXACT same millisecond as the error with zero additional tokens.
+    with r_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"timestamp": "2026-12-28T10:00:02.000Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1"}}) + "\n")
+    git_env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@x"}
+    (repo / "app.py").write_text("print('retry')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=git_env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "retry"], check=True, env=git_env)
+    head_r = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    r2 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head_r,
+        paths=paths,
+        prior_body=render_pr_provenance_markdown(r1["payload"]),
+        external_sessions=[f"codex:{r_id}"],
+        external_stores={"codex": retry_home},
+    )
+    assert r2["payload"]["current"]["development"][0]["succeeded"] == [{"provider": "openai", "model": "gpt-6.3-astra", "effort": "high"}]
+    assert r2["local_metrics"]["exact_tokens"]["input"] == 0
+
+    # Consecutive inconsistent token deltas during baseline_uncertain MUST NOT prematurely clear taint.
+    dbl_home = tmp_path / "dbl_corrupt"
+    dbl_id = "019a0000-0000-7000-8000-000000000067"
+    _write_jsonl(
+        dbl_home / "sessions" / f"rollout-2026-12-28T10-00-00-{dbl_id}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": dbl_id, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("t1", 0, usage={"input_tokens": 500, "output_tokens": 50}),
+            *_turn_events("t2", 1, usage={"input_tokens": 600, "cached_input_tokens": 200, "output_tokens": 60}),
+            *_turn_events("t3", 2, usage={"input_tokens": 650, "cached_input_tokens": 250, "output_tokens": 65}),
+            *_turn_events("t4", 3, usage={"input_tokens": 900, "cached_input_tokens": 100, "output_tokens": 90}),
+        ],
+    )
+    res_dbl = collect_pr_provenance(
+        repo=repo, base_ref="main", since_iso="2026-12-28T10:02:30Z", external_sessions=[f"codex:{dbl_id}"], external_stores={"codex": dbl_home}
+    )
+    assert res_dbl["payload"]["current"]["coarse_tokens"] is None
+    assert res_dbl["local_metrics"]["exact_tokens"] is None
+
+    # Oversized non-skipped record (e.g. task_complete) marks collection partial instead of silently dropping it.
+    over_home = tmp_path / "over_codex"
+    o_id = "019a0000-0000-7000-8000-000000000064"
+    _write_jsonl(
+        over_home / "sessions" / f"rollout-2026-12-28T10-00-00-{o_id}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": o_id, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("t1", 0),
+            {"timestamp": "2026-12-28T10:01:00Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t2", "last_agent_message": "X" * 512}},
+        ],
+    )
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINE_BYTES", 256)
+    res_over = collect_pr_provenance(repo=repo, base_ref="main", external_sessions=[f"codex:{o_id}"], external_stores={"codex": over_home})
+    assert res_over["payload"]["telemetry_status"] == "partial"
+    monkeypatch.undo()
+
+    # Env discovery from a worker whose parent is unavailable marks partial and keeps role `other` (not `primary_author`).
+    orphan_home = tmp_path / "orphan_codex"
+    orphan_id = "019a0000-0000-7000-8000-000000000065"
+    missing_parent = "019a0000-0000-7000-8000-000000000066"
+    _write_jsonl(
+        orphan_home / "sessions" / f"rollout-2026-12-28T10-00-00-{orphan_id}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": orphan_id, "source": {"subagent": {"thread_spawn": {"parent_thread_id": missing_parent, "agent_role": "worker"}}}, "model_provider": "openai"}},
+            *_turn_events("w1", 0),
+        ],
+    )
+    cli_orphan = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "bin" / "toolkit"), "--home", str(tmp_path / "orphan_h"), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=_clean_env(CODEX_HOME=str(orphan_home), CODEX_THREAD_ID=orphan_id),
+        check=True,
+    )
+    orphan_prov = json.loads(cli_orphan.stdout)["provenance"]
+    assert orphan_prov["telemetry_status"] == "partial"
+    assert orphan_prov["current"]["development"][0]["role"] == "other"
+
+
+def test_pluggable_interface_mixed_opencode_missing_corrupt_symlinks_and_privacy(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _, merge_base, head1 = _init_git_repo(repo)
+    codex_home = tmp_path / "codex_home"
+    ids = _make_codex_store(codex_home)
+    opencode_db = tmp_path / "opencode.db"
+    _make_readonly_opencode_db(opencode_db)
+    fake_home = tmp_path / "home"
+    paths = ToolkitPaths.from_env(fake_home)
+    paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
+    (paths.opencode_config_dir / "opencode.json").write_text(json.dumps({"model": "openai/gpt-6.3-astra#high"}), encoding="utf-8")
+
+    # 1. Custom pluggable adapter via `external_adapters`.
+    class _DemoAdapter(ExternalTelemetryAdapter):
+        client = "demo"
+
+        def default_store(self, env):
+            return tmp_path / "demo"
+
+        def validate_session_id(self, sid: str) -> bool:
+            return sid == "demo-001"
+
+        def collect_raw(self, store, roots, *, walk_to_root, parse_ref):
+            key = self.key(roots[0][0])
+            return {
+                "found": True,
+                "reason": None,
+                "roots": [key],
+                "missing_roots": [],
+                "sessions": {key: {"id": key, "parent_id": None, "agent": "demo", "time_created": 1000, "external": "demo"}},
+                "rows": [
+                    adapters_mod.make_external_row(
+                        client="demo",
+                        session_key=key,
+                        turn_key="1",
+                        agent="demo",
+                        ref={"provider": "acme", "model": "demo-1", "effort": "medium"},
+                        outcome="succeeded",
+                        failure_category=None,
+                        created_ms=1000,
+                        done_ms=2000,
+                        tokens={"input": 1200, "output": 800},
+                    )
+                ],
+                "user_turns": {key: [(1000, "h1")]},
+            }
+
+    res_plug = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        external_sessions=["demo:demo-001"],
+        external_adapters={**EXTERNAL_TELEMETRY_ADAPTERS, "demo": _DemoAdapter()},
+    )
+    assert res_plug["payload"]["telemetry_status"] == "auto_collected"
+    assert res_plug["payload"]["current"]["development"][0]["succeeded"] == [{"provider": "acme", "model": "demo-1", "effort": "medium"}]
+
+    # 2. Mixed OpenCode + external Codex (review + same-role configured suppression + missing OpenCode DB -> partial).
+    mixed = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        paths=paths,
+        session_ids=["ses_ROOT00000001"],
+        db_path=opencode_db,
+        external_sessions=[f"codex:{ids['notok']}", f"code_reviewer=codex:{ids['standalone_rev']}"],
+        external_stores={"codex": codex_home},
+        review_head_rev=head1,
+    )
+    assert mixed["payload"]["telemetry_status"] == "auto_collected"
+    assert mixed["local_metrics"]["exact_cost_usd"] is None
+    assert set(mixed["local_metrics"]["telemetry_sources"]) == {"opencode", "codex"}
+    assert mixed["payload"]["current"]["development"][0]["configured"] is None
+    assert mixed["payload"]["current"]["internal_review"]["mode"] == "mixed"
+
+    mixed_missing_oc = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=["ses_ROOT00000001"],
+        db_path=tmp_path / "missing-oc.db",
+        external_sessions=[f"codex:{ids['notok']}"],
+        external_stores={"codex": codex_home},
+    )
+    assert mixed_missing_oc["payload"]["telemetry_status"] == "partial"
+
+    rev_only = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        paths=paths,
+        external_sessions=[f"code_reviewer=codex:{ids['standalone_rev']}"],
+        external_stores={"codex": codex_home},
+    )
+    assert rev_only["payload"]["telemetry_status"] == "partial"
+    assert rev_only["payload"]["current"]["development"][0]["configured"] is None
+
+    supp = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        external_sessions=[f"codex:{ids['notok']}"],
+        external_stores={"codex": codex_home},
+        review_pass_declarations=["code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high"],
+    )
+    assert supp["payload"]["telemetry_status"] == "partial"
+    assert supp["payload"]["missing_reason"] == "external_client"
+
+    # 3. Missing/corrupt stores, symlink attacks, and oversized JSONL lines all fail closed.
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{ids['root']}"], external_stores={"codex": tmp_path / "nope"}
+    )["payload"]["missing_reason"] == "no_local_db"
+
+    link_store = tmp_path / "link_codex"
+    link_store.symlink_to(codex_home)
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{ids['root']}"], external_stores={"codex": link_store}
+    )["payload"]["telemetry_status"] == "missing"
+
+    sym_codex = tmp_path / "sym_codex"
+    (sym_codex / "sessions").mkdir(parents=True)
+    real_rollout = codex_home / "sessions" / "2026" / "12" / "28" / f"rollout-2026-12-28T10-00-00-{ids['root']}.jsonl"
+    (sym_codex / "sessions" / real_rollout.name).symlink_to(real_rollout)
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{ids['root']}"], external_stores={"codex": sym_codex}
+    )["payload"]["telemetry_status"] == "missing"
+
+    bounded_file = tmp_path / "bounded.jsonl"
+    bounded_file.write_bytes(b'{"type":"event_msg","pad":"' + (b"X" * 1024) + b'"}\n{"type":"session_meta"}\n')
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINE_BYTES", 128)
+    with bounded_file.open("rb") as fh:
+        assert list(adapters_mod.iter_external_jsonl(fh)) == [{"type": "session_meta"}]
+    monkeypatch.undo()
+
+    # 4. Privacy redaction: secrets, /home & /tmp absolute paths, UUIDs (incl. underscore-adjacent), ses_, thread:subagent:.
+    poison_home = tmp_path / "poison"
+    pid = "019a0000-0000-7000-8000-000000000088"
+    p_secret = "sk-" + "POISONEDMODELSECRETVALUE999"
+    _write_jsonl(
+        poison_home / "sessions" / f"rollout-2026-12-28T10-00-00-{pid}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": pid, "source": "cli", "model_provider": p_secret}},
+            *_turn_events("p1", 0, model="/tmp/private/weights", effort=pid),
+            *_turn_events("p2", 1, model="ses_LEAKEDSESSION123", effort="high"),
+            *_turn_events("p3", 2, model="thread:subagent:abcdef0123456789", effort="high"),
+            *_turn_events("p4", 3, model="C:/work/local/weights", effort="high"),
+        ],
+    )
+    poison_md = render_pr_provenance_markdown(
+        collect_pr_provenance(repo=repo, base_ref="main", external_sessions=[f"codex:{pid}"], external_stores={"codex": poison_home})["payload"]
+    )
+    for leaked in (p_secret, "/tmp/private/weights", "tmp/private/weights", "C:/work/local/weights", pid, "ses_LEAKEDSESSION123", "thread:subagent:"):
+        assert leaked not in poison_md
+    assert validate_pr_provenance_body(
+        poison_md, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
+    )["ok"]
+
+    # Underscore-adjacent UUID & thread:subagent rejected across CLI declarations & validator.
+    for bad_decl in (f"openai/model_{pid}#high", "antigravity/thread:subagent:abcdef0123456789#high"):
+        with pytest.raises(ValueError, match="raw session/message ID"):
+            collect_pr_provenance(repo=repo, base_ref="main", dev_declarations=[bad_decl])
+    assert adapters_mod.sanitize_external_model_ref("", "/tmp/private/weights", "high", parse_ref=parse_model_ref)["model"] == "unknown"
+    assert adapters_mod.sanitize_external_model_ref("", "C:/work/local/weights", "high", parse_ref=parse_model_ref)["model"] == "unknown"
+
+    base_manual = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)["payload"]
+    bad_p = copy.deepcopy(base_manual)
+    bad_p["current"]["base_ref"] = f"feat_{pid}"
+    assert not validate_pr_provenance_body(render_pr_provenance_markdown(bad_p))["ok"]
+
+    for bad_spec in ("", "codex", "unknown:019a0000-0000-7000-8000-000000000001", "codex:not-a-uuid", f"bad=codex:{pid}"):
+        with pytest.raises(ValueError):
+            parse_external_session_spec(bad_spec)
+    with pytest.raises(ValueError, match="manual-only"):
+        collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, external_sessions=[f"codex:{ids['root']}"])
+    with pytest.raises(ValueError, match="missing-telemetry"):
+        collect_pr_provenance(repo=repo, base_ref="main", missing_telemetry="external_client", external_sessions=[f"codex:{ids['root']}"])
