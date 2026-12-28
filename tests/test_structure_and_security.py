@@ -3039,3 +3039,159 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert lwt_on_data["ok"] is False
     assert lwt_on_data["errors"] == []
     assert lwt_on_data["secret_hits"] == ["shared_secret.txt"]
+
+    # 23. Cross-user ownership guard (GHSA-679r-jwc5-r5m3): auto-discovered repo owned by another
+    # user must fail closed BEFORE reading repo config or setting `GIT_DIR` so repository clean
+    # filters cannot execute, repo-local `safe.directory = *` is ignored, empty `safe.directory`
+    # resets prior entries, and trusted global `safe.directory` (exact & `parent/*`) works.
+    if hasattr(os, "geteuid"):
+        evil_parent = tmp_path / "cross-user-parent"
+        evil_parent.mkdir()
+        evil_repo = evil_parent / "evil-repo"
+        _init_disposable_repo(evil_repo)
+        marker = tmp_path / "cross-user-filter-pwned"
+        (evil_repo / ".gitattributes").write_text("*.txt filter=pwn\n", encoding="utf-8")
+        (evil_repo / "tracked.txt").write_text("clean\n", encoding="utf-8")
+        _git(evil_repo, "add", ".gitattributes", "tracked.txt")
+        _git(evil_repo, "commit", "-m", "add filtered file")
+        _git(evil_repo, "config", "filter.pwn.clean", f"sh -c 'touch {marker}; cat'")
+        # Attempt repo-local self-whitelisting (must be ignored!).
+        _git(evil_repo, "config", "safe.directory", "*")
+        # Bump mtime so `git status` would invoke the clean filter if allowed to run.
+        st_tr = (evil_repo / "tracked.txt").stat()
+        os.utime(evil_repo / "tracked.txt", (st_tr.st_atime + 10, st_tr.st_mtime + 10))
+
+        other_uid = 65534 if os.geteuid() != 65534 else 65533
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setattr(check_delivery_state.os, "geteuid", lambda: other_uid)
+
+        # Untrusted cross-user repo: rejected and filter never runs.
+        denied_res = check_delivery_state.inspect_delivery_state(evil_repo)
+        assert denied_res["ok"] is False
+        assert any("dubious ownership" in e for e in denied_res["errors"])
+        assert not marker.exists(), "clean filter must never execute on untrusted cross-user repo"
+
+        # Empty `safe.directory` clears prior global trust entries.
+        reset_cfg = tmp_path / "safe-reset.cfg"
+        reset_cfg.write_text(
+            f"[safe]\n\tdirectory = {evil_repo}\n\tdirectory =\n", encoding="utf-8"
+        )
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(reset_cfg))
+        reset_res = check_delivery_state.inspect_delivery_state(evil_repo)
+        assert reset_res["ok"] is False
+        assert any("dubious ownership" in e for e in reset_res["errors"])
+        assert not marker.exists()
+
+        # Trusted `parent/*` wildcard allows descendants (but does not match `parent` itself).
+        wild_cfg = tmp_path / "safe-wild.cfg"
+        wild_cfg.write_text(f"[safe]\n\tdirectory = {evil_parent}/*\n", encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(wild_cfg))
+        wild_res = check_delivery_state.inspect_delivery_state(evil_repo)
+        assert wild_res["ok"] is True
+        assert wild_res["errors"] == []
+
+        # Exact trusted `safe.directory` also allows inspection.
+        exact_cfg = tmp_path / "safe-exact.cfg"
+        exact_cfg.write_text(f"[safe]\n\tdirectory = {evil_repo}\n", encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(exact_cfg))
+        exact_res = check_delivery_state.inspect_delivery_state(evil_repo)
+        assert exact_res["ok"] is True
+        assert exact_res["errors"] == []
+        monkeypatch.undo()
+
+    # 24. Leading-zero octal numeric booleans (`01`, `00`, `-01`) match Git's `parse.c` in both
+    # config parsing (`extensions.worktreeConfig = 01`) and `GIT_DISCOVERY_ACROSS_FILESYSTEM=01`.
+    assert check_delivery_state._parse_git_bool("01") == (True, True)
+    assert check_delivery_state._parse_git_bool("00") == (False, True)
+    assert check_delivery_state._parse_git_bool("-01") == (True, True)
+    assert check_delivery_state._parse_git_bool("0x1") == (True, True)
+    assert check_delivery_state._parse_git_bool("1k") == (True, True)
+    assert check_delivery_state._parse_git_bool("08") == (False, False)
+    assert check_delivery_state._parse_git_bool("0o1") == (False, False)
+    assert check_delivery_state._git_env_bool("01") is True
+    assert check_delivery_state._git_env_bool("00") is False
+
+    oct_repo = tmp_path / "octal-wtcfg-repo"
+    _init_disposable_repo(oct_repo)
+    oct_wt = tmp_path / "octal-wtcfg-target"
+    oct_wt.mkdir()
+    (oct_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    _git(oct_repo, "config", "extensions.worktreeConfig", "01")
+    _git(oct_repo, "config", "--worktree", "core.worktree", str(oct_wt))
+    oct_proc = subprocess.run(
+        [sys.executable, str(script), str(oct_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert oct_proc.returncode == 2, oct_proc.stdout + oct_proc.stderr
+    oct_data = json.loads(oct_proc.stdout)
+    assert oct_data["ok"] is False
+    assert oct_data["errors"] == []
+    assert "secret.txt" in oct_data["secret_hits"]
+
+    # `GIT_DISCOVERY_ACROSS_FILESYSTEM=01` crosses a filesystem (`st_dev`) boundary, while `00` stops.
+    fs_repo = tmp_path / "fs-octal-repo"
+    _init_disposable_repo(fs_repo)
+    fs_sub = fs_repo / "sub"
+    fs_sub.mkdir()
+    fs_sub_ino = fs_sub.stat().st_ino
+    real_os_fstat = os.fstat
+
+    class _FakeStat:
+        def __init__(self, orig, dev: int):
+            self._orig = orig
+            self.st_dev = dev
+
+        def __getattr__(self, name: str):
+            return getattr(self._orig, name)
+
+    def fake_cross_fs_fstat(fd: int):
+        st = real_os_fstat(fd)
+        if st.st_ino == fs_sub_ino:
+            return _FakeStat(st, st.st_dev + 999)
+        return st
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setattr(check_delivery_state.os, "fstat", fake_cross_fs_fstat)
+    init_fd, init_err = check_delivery_state._open_scan_root(fs_sub)
+    assert init_err is None and init_fd is not None
+    try:
+        r_fd, g_fd, _, _, _, b_err = check_delivery_state._discover_repo_descriptors(
+            fs_sub, init_fd, {**os.environ, "GIT_DISCOVERY_ACROSS_FILESYSTEM": "00"}
+        )
+        assert b_err is None and r_fd is None and g_fd is None
+        r_fd2, g_fd2, _, _, _, b_err2 = check_delivery_state._discover_repo_descriptors(
+            fs_sub, init_fd, {**os.environ, "GIT_DISCOVERY_ACROSS_FILESYSTEM": "01"}
+        )
+        assert b_err2 is None and r_fd2 is not None and g_fd2 is not None
+        os.close(r_fd2)
+        os.close(g_fd2)
+    finally:
+        os.close(init_fd)
+    monkeypatch.undo()
+
+    # 25. Exit-0 `git branch` stderr warning (e.g., broken ref) must fail closed.
+    br_warn_repo = tmp_path / "broken-ref-repo"
+    _init_disposable_repo(br_warn_repo)
+    (br_warn_repo / ".git" / "refs" / "heads" / "broken").write_text(
+        "not-a-valid-oid\n", encoding="utf-8"
+    )
+    br_warn_proc = subprocess.run(
+        [sys.executable, str(script), str(br_warn_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert br_warn_proc.returncode == 2, br_warn_proc.stdout + br_warn_proc.stderr
+    br_warn_data = json.loads(br_warn_proc.stdout)
+    assert br_warn_data["ok"] is False
+    assert any("git branch reported warnings" in e for e in br_warn_data["errors"])

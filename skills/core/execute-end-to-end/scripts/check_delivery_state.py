@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -52,18 +53,51 @@ def _strip_gitfile_line_ending(raw: bytes) -> bytes:
     return raw
 
 
+def _parse_git_bool(raw: str) -> tuple[bool, bool]:
+    """Parse a Git boolean value matching `parse.c` (`git_parse_maybe_bool`).
+
+    Accepts keywords (`true`/`yes`/`on`, `""`/`false`/`no`/`off`) and C-style integer literals
+    (decimal, `0x` hex, leading-zero octal such as `01`/`00`, optional leading `+/-`, and
+    optional `k`/`m`/`g` unit suffix). Rejects Python-only forms (`0o`, `0b`, `_`) and invalid
+    octals (`08`).
+    """
+    val = raw.strip().lower()
+    if val in {"true", "yes", "on"}:
+        return True, True
+    if val in {"", "false", "no", "off"}:
+        return False, True
+
+    body = val
+    if body[0] in {"+", "-"}:
+        body = body[1:]
+    if not body:
+        return False, False
+    if body[-1] in {"k", "m", "g"}:
+        body = body[:-1]
+    if not body or "_" in body:
+        return False, False
+
+    if body.startswith("0x"):
+        digits = body[2:]
+        if not digits or not all(ch in "0123456789abcdef" for ch in digits):
+            return False, False
+        num = int(digits, 16)
+    elif len(body) > 1 and body[0] == "0":
+        if not all(ch in "01234567" for ch in body):
+            return False, False
+        num = int(body, 8)
+    else:
+        if not body.isascii() or not body.isdigit():
+            return False, False
+        num = int(body, 10)
+    return num != 0, True
+
+
 def _git_env_bool(raw: str | None) -> bool:
     if raw is None:
         return False
-    val = raw.strip().lower()
-    if val in {"true", "yes", "on"}:
-        return True
-    if val in {"", "false", "no", "off"}:
-        return False
-    try:
-        return int(val, 0) != 0
-    except ValueError:
-        return False
+    val, valid = _parse_git_bool(raw)
+    return val if valid else False
 
 
 def _fd_dir_path(fd: int) -> Path | None:
@@ -472,15 +506,222 @@ def _open_explicit_git_dir(
 
 def _parse_git_bool_strict(raw: bytes) -> tuple[bool, bool]:
     """Parse a Git config boolean; returns `(value, is_valid)`."""
-    val = _json_safe(raw).strip().lower()
-    if val in {"true", "yes", "on"}:
-        return True, True
-    if val in {"", "false", "no", "off"}:
-        return False, True
+    return _parse_git_bool(_json_safe(raw))
+
+
+def _is_fd_descendant(
+    target_fd: int, ancestor_id: tuple[int, int], *, allow_self: bool = False
+) -> bool:
+    dir_flag = getattr(os, "O_DIRECTORY", 0)
     try:
-        return int(val, 0) != 0, True
-    except ValueError:
-        return False, False
+        cur_fd = os.dup(target_fd)
+    except OSError:
+        return False
+    first = True
+    try:
+        while True:
+            try:
+                st = os.fstat(cur_fd)
+            except OSError:
+                return False
+            cur_id = (st.st_dev, st.st_ino)
+            if (allow_self or not first) and cur_id == ancestor_id:
+                return True
+            first = False
+            try:
+                parent_fd = os.open("..", os.O_RDONLY | dir_flag, dir_fd=cur_fd)
+            except OSError:
+                return False
+            try:
+                parent_st = os.fstat(parent_fd)
+            except OSError:
+                os.close(parent_fd)
+                return False
+            except BaseException:
+                os.close(parent_fd)
+                raise
+            if (parent_st.st_dev, parent_st.st_ino) == cur_id:
+                os.close(parent_fd)
+                return False
+            os.close(cur_fd)
+            cur_fd = parent_fd
+    finally:
+        os.close(cur_fd)
+
+
+def _query_safe_directories(
+    repo: Path, env: Mapping[str, str]
+) -> tuple[list[bytes] | None, str | None]:
+    """Query trusted (non-repository) `safe.directory` entries via system, global, and env config."""
+    safe_env: dict[str, str] = {}
+    for k, v in env.items():
+        if (
+            not k.startswith("GIT_")
+            or k
+            in {
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_CONFIG_SYSTEM",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_COUNT",
+            }
+            or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+        ):
+            safe_env[k] = v
+    for cfg_var in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+        val = safe_env.get(cfg_var)
+        if val and not os.path.isabs(val):
+            safe_env[cfg_var] = os.path.join(os.fsdecode(repo), val)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="delivery-safe-dir-") as empty_dir:
+            safe_env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(empty_dir) or os.sep
+            safe_env["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "0"
+            dir_flag = getattr(os, "O_DIRECTORY", 0)
+            empty_fd = os.open(empty_dir, os.O_RDONLY | dir_flag)
+            try:
+                proc, err = _run_git(
+                    Path(empty_dir),
+                    ["config", "--includes", "-z", "--get-all", "safe.directory"],
+                    cwd_fd=empty_fd,
+                    env=safe_env,
+                )
+            finally:
+                os.close(empty_fd)
+    except OSError as exc:
+        return None, f"failed to query safe.directory: {exc}"
+
+    if proc is not None and proc.returncode == 1:
+        return [], None
+    if err is not None or proc is None:
+        return None, err or "git config safe.directory failed"
+
+    entries = proc.stdout.split(b"\0")
+    if entries and entries[-1] == b"":
+        entries.pop()
+    effective: list[bytes] = []
+    for entry in entries:
+        if entry == b"":
+            effective.clear()
+        else:
+            effective.append(entry)
+    return effective, None
+
+
+def _matches_safe_directory(target_fd: int, entries: list[bytes]) -> bool:
+    try:
+        target_st = os.fstat(target_fd)
+    except OSError:
+        return False
+    target_id = (target_st.st_dev, target_st.st_ino)
+
+    for entry in entries:
+        if entry == b"*":
+            return True
+        if b"\x00" in entry:
+            continue
+        raw = os.fsdecode(entry)
+        if raw.startswith("%(prefix)/"):
+            raw = raw[len("%(prefix)") :]
+        is_prefix = False
+        allow_self = False
+        if raw == "/*":
+            base = "/"
+            is_prefix = True
+            allow_self = True
+        elif raw.endswith("/*"):
+            base = raw[:-2].rstrip("/") or "/"
+            is_prefix = True
+        else:
+            base = raw.rstrip("/") or "/"
+        if not os.path.isabs(base):
+            continue
+        try:
+            st = os.stat(base)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+        entry_id = (st.st_dev, st.st_ino)
+        if is_prefix:
+            if _is_fd_descendant(target_fd, entry_id, allow_self=allow_self):
+                return True
+        elif target_id == entry_id:
+            return True
+    return False
+
+
+def _ensure_safe_ownership(
+    repo: Path,
+    match_fds: tuple[int, ...],
+    checked_fds: tuple[int, ...],
+    extra_uids: tuple[int, ...],
+    env: Mapping[str, str],
+) -> str | None:
+    """Enforce Git's repository ownership / `safe.directory` policy before setting `GIT_DIR`."""
+    if not hasattr(os, "geteuid"):
+        return None
+    owner_uid = os.geteuid()
+    if owner_uid == 0:
+        sudo_uid = env.get("SUDO_UID")
+        if sudo_uid and sudo_uid.isascii() and sudo_uid.isdigit():
+            owner_uid = int(sudo_uid)
+
+    uids: list[int] = list(extra_uids)
+    for fd in checked_fds:
+        try:
+            uids.append(os.fstat(fd).st_uid)
+        except OSError as exc:
+            return f"failed to inspect repository ownership: {exc}"
+
+    if all(uid == owner_uid for uid in uids):
+        return None
+
+    safe_entries, safe_err = _query_safe_directories(repo, env)
+    if safe_err is not None or safe_entries is None:
+        return safe_err or "failed to verify safe.directory for dubious repository ownership"
+    for match_fd in match_fds:
+        if _matches_safe_directory(match_fd, safe_entries):
+            return None
+    return "detected dubious ownership in repository (add trusted path to safe.directory)"
+
+
+def _open_common_dir_for_fd(
+    initial_fd: int,
+    gd_fd: int,
+    gd_rel_from_init: Path | None,
+    env: Mapping[str, str],
+) -> tuple[int | None, bool, bool, str | None]:
+    """Return `(common_fd, owns_common_fd, has_separate_common, err)` for `gd_fd`."""
+    env_common = env.get("GIT_COMMON_DIR")
+    if env_common:
+        sub = _anchor_rel_path_to_git_dir(Path(env_common), gd_rel_from_init)
+        if sub is not None:
+            if sub == Path("."):
+                try:
+                    return os.dup(gd_fd), True, True, None
+                except OSError as exc:
+                    return None, False, True, f"failed to dup git dir fd: {exc}"
+            cd_fd, cd_err = _open_dir_relative(gd_fd, sub, "GIT_COMMON_DIR")
+        else:
+            cd_fd, cd_err = _open_dir_relative(initial_fd, Path(env_common), "GIT_COMMON_DIR")
+        if cd_err is not None or cd_fd is None:
+            return None, False, True, cd_err or "failed to open GIT_COMMON_DIR"
+        return cd_fd, True, True, None
+
+    raw_cd, cd_read_err = _read_bounded_regular_file(
+        gd_fd, "commondir", 65_536, follow_symlinks=True
+    )
+    if cd_read_err is None and raw_cd is not None:
+        rel_cd = _strip_gitfile_line_ending(raw_cd).strip()
+        if rel_cd and b"\x00" not in rel_cd:
+            cd_fd, cd_open_err = _open_dir_relative(
+                gd_fd, Path(os.fsdecode(rel_cd)), "commondir"
+            )
+            if cd_open_err is not None or cd_fd is None:
+                return None, False, True, cd_open_err or "failed to open worktree commondir"
+            return cd_fd, True, True, None
+    return gd_fd, False, False, None
 
 
 def _read_config_file_keys(
@@ -566,44 +807,13 @@ def _query_effective_core_config(
     - When `extensions.worktreeConfig = true`, overlays `$GIT_DIR/config.worktree` if present.
     """
     clean_env = {k: v for k, v in env.items() if not k.startswith("GIT_")}
-    common_fd: int | None = gd_fd
-    owns_common_fd = False
-    has_separate_common = False
+    common_fd, owns_common_fd, has_separate_common, cd_err = _open_common_dir_for_fd(
+        initial_fd, gd_fd, gd_rel_from_init, env
+    )
+    if cd_err is not None or common_fd is None:
+        return None, False, cd_err or "failed to open common git directory"
 
     try:
-        env_common = env.get("GIT_COMMON_DIR")
-        if env_common:
-            has_separate_common = True
-            sub = _anchor_rel_path_to_git_dir(Path(env_common), gd_rel_from_init)
-            if sub is not None:
-                if sub == Path("."):
-                    try:
-                        common_fd, cd_err = os.dup(gd_fd), None
-                    except OSError as exc:
-                        common_fd, cd_err = None, f"failed to dup git dir fd: {exc}"
-                else:
-                    common_fd, cd_err = _open_dir_relative(gd_fd, sub, "GIT_COMMON_DIR")
-            else:
-                common_fd, cd_err = _open_dir_relative(initial_fd, Path(env_common), "GIT_COMMON_DIR")
-            if cd_err is not None or common_fd is None:
-                return None, False, cd_err or "failed to open GIT_COMMON_DIR"
-            owns_common_fd = True
-        else:
-            raw_cd, cd_read_err = _read_bounded_regular_file(
-                gd_fd, "commondir", 65_536, follow_symlinks=True
-            )
-            if cd_read_err is None and raw_cd is not None:
-                rel_cd = _strip_gitfile_line_ending(raw_cd).strip()
-                if rel_cd and b"\x00" not in rel_cd:
-                    has_separate_common = True
-                    cd_fd, cd_open_err = _open_dir_relative(
-                        gd_fd, Path(os.fsdecode(rel_cd)), "commondir"
-                    )
-                    if cd_open_err is not None or cd_fd is None:
-                        return None, False, cd_open_err or "failed to open worktree commondir"
-                    common_fd = cd_fd
-                    owns_common_fd = True
-
         shared_entries, err = _read_config_file_keys(
             repo,
             initial_fd,
@@ -787,6 +997,38 @@ def _discover_repo_descriptors(
                 return None, None, False, None, None, gd_err
             if gd_fd is not None:
                 gd_init_anchor = Path(".git") if (at_initial and opened_as_dir) else None
+
+                # Enforce repository ownership / `safe.directory` BEFORE reading repo config or
+                # setting `GIT_DIR` (which otherwise bypasses Git's `safe.directory` guard).
+                dotgit_uids: list[int] = []
+                try:
+                    dotgit_uids.append(os.lstat(".git", dir_fd=cur_fd).st_uid)
+                    if not opened_as_dir:
+                        dotgit_uids.append(os.stat(".git", dir_fd=cur_fd).st_uid)
+                except OSError as exc:
+                    os.close(gd_fd)
+                    os.close(cur_fd)
+                    return None, None, False, None, None, f"failed to stat .git entry: {exc}"
+                common_fd, owns_common_fd, _, common_err = _open_common_dir_for_fd(
+                    initial_fd, gd_fd, gd_init_anchor, env
+                )
+                if common_err is not None or common_fd is None:
+                    os.close(gd_fd)
+                    os.close(cur_fd)
+                    return None, None, False, None, None, common_err or "failed to open common dir"
+                try:
+                    checked_fds = (cur_fd, gd_fd) if common_fd == gd_fd else (cur_fd, gd_fd, common_fd)
+                    own_err = _ensure_safe_ownership(
+                        repo, (cur_fd,), checked_fds, tuple(dotgit_uids), env
+                    )
+                finally:
+                    if owns_common_fd:
+                        os.close(common_fd)
+                if own_err is not None:
+                    os.close(gd_fd)
+                    os.close(cur_fd)
+                    return None, None, False, None, None, own_err
+
                 if env_work_tree is not None:
                     wt_fd, wt_err = _open_dir_relative(
                         initial_fd, Path(env_work_tree), "GIT_WORK_TREE"
@@ -795,6 +1037,11 @@ def _discover_repo_descriptors(
                     if wt_err is not None or wt_fd is None:
                         os.close(gd_fd)
                         return None, None, False, None, None, wt_err or "failed to open GIT_WORK_TREE"
+                    wt_own_err = _ensure_safe_ownership(repo, (wt_fd,), (wt_fd,), (), env)
+                    if wt_own_err is not None:
+                        os.close(wt_fd)
+                        os.close(gd_fd)
+                        return None, None, False, None, None, wt_own_err
                     return wt_fd, gd_fd, True, None, gd_init_anchor, None
 
                 # Honor effective `core.worktree` and `core.bare` across repository local and
@@ -836,6 +1083,11 @@ def _discover_repo_descriptors(
                             None,
                             wt_err or "failed to open core.worktree",
                         )
+                    wt_own_err = _ensure_safe_ownership(repo, (wt_fd,), (wt_fd,), (), env)
+                    if wt_own_err is not None:
+                        os.close(wt_fd)
+                        os.close(gd_fd)
+                        return None, None, False, None, None, wt_own_err
                     return wt_fd, gd_fd, True, None, gd_init_anchor, None
                 if is_bare:
                     return cur_fd, gd_fd, False, None, gd_init_anchor, None
@@ -853,6 +1105,13 @@ def _discover_repo_descriptors(
                     if wt_err is not None or wt_fd is None:
                         os.close(cur_fd)
                         return None, None, False, None, None, wt_err or "failed to open GIT_WORK_TREE"
+                    own_err = _ensure_safe_ownership(repo, (cur_fd,), (cur_fd,), (), env)
+                    if own_err is None:
+                        own_err = _ensure_safe_ownership(repo, (wt_fd,), (wt_fd,), (), env)
+                    if own_err is not None:
+                        os.close(wt_fd)
+                        os.close(cur_fd)
+                        return None, None, False, None, None, own_err
                     return wt_fd, cur_fd, True, None, None, None
                 os.close(cur_fd)
                 return None, None, False, None, None, None
@@ -1284,6 +1543,9 @@ def inspect_delivery_state(repo: Path) -> dict:
             branch_list = [
                 b.strip() for b in _json_safe(branches.stdout).splitlines() if b.strip()
             ]
+            branch_stderr = _json_safe(branches.stderr).strip()
+            if branch_stderr:
+                errors.append(f"git branch reported warnings: {branch_stderr}")
 
         secret_hits: list[str] = []
         scan_targets = list(dict.fromkeys([*changed_raw, *untracked_raw]))
