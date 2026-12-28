@@ -1803,3 +1803,23 @@ def test_external_client_declarations_upstream_format_and_canonical_markdown_ref
     assert f"- **Development:** manual only at HEAD `{head2[:7]}` (earlier revisions used AI review)\n" in human_after_ai_rev_up
     assert "- **Internal review:** human (earlier revisions: `github-copilot/claude-opus-5.5#high` (security))\n" in human_after_ai_rev_up
 
+    #    (j) Archived AI self-review followed by a revision with no review MUST NOT be labeled
+    #        as a "prior independent review" in upstream output.
+    ai_self_r1 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head1,
+        dev_declarations=["openai/gpt-6.3-astra#high"],
+        review_pass_declarations=["self_review:self_same_session:full_diff:COMPLETE=openai/gpt-6.3-astra#high"],
+    )
+    no_rev_after_self = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        prior_body=render_pr_provenance_markdown(ai_self_r1["payload"]),
+        dev_declarations=["openai/gpt-6.3-astra#high"],
+    )
+    no_rev_up = render_upstream_models_markdown(no_rev_after_self["payload"])
+    assert "prior independent review" not in no_rev_up
+    assert "- **Internal review:** none (earlier revisions: `openai/gpt-6.3-astra#high` (self-review))\n" in no_rev_up
+

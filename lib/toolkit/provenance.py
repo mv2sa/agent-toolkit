@@ -2420,29 +2420,44 @@ def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
         ir_line = ir["mode"]
 
     if ir["mode"] in ("none", "self_review", "unknown"):
-        prior_tokens: list[str] = []
-        seen_prior: set[str] = set()
+        prior_indep_tokens: list[str] = []
+        seen_prior_indep: set[str] = set()
         latest_indep = _latest_prior_independent_review(revs)
         if latest_indep is not None:
             _, indep_entries = latest_indep
             for entry in indep_entries:
                 label = _UPSTREAM_REVIEW_LABELS.get(entry["role"], entry["role"])
                 tok = "human" if entry["independence"] == "independent_human" else f"`{format_model_ref(entry)}` ({label})"
-                if tok not in seen_prior:
-                    seen_prior.add(tok)
-                    prior_tokens.append(tok)
+                if tok not in seen_prior_indep:
+                    seen_prior_indep.add(tok)
+                    prior_indep_tokens.append(tok)
+        prior_other_ai_tokens: list[str] = []
+        seen_prior_other: set[str] = set(seen_rev)
         for rev in revs:
             if not isinstance(rev, dict):
                 continue
             for entry in rev.get("internal_review_succeeded") or []:
-                if isinstance(entry, dict) and entry.get("independence") != "independent_human":
-                    label = _UPSTREAM_REVIEW_LABELS.get(entry.get("role", "other"), str(entry.get("role", "other")))
-                    tok = f"`{format_model_ref(entry)}` ({label})"
-                    if tok not in seen_prior:
-                        seen_prior.add(tok)
-                        prior_tokens.append(tok)
-        if prior_tokens:
-            ir_line = f"{ir_line} (prior independent review: {', '.join(prior_tokens)})"
+                if not isinstance(entry, dict):
+                    continue
+                indep_kind = entry.get("independence")
+                if indep_kind == "independent_human":
+                    continue
+                label = _UPSTREAM_REVIEW_LABELS.get(entry.get("role", "other"), str(entry.get("role", "other")))
+                tok = f"`{format_model_ref(entry)}` ({label})"
+                if indep_kind in _INDEPENDENT_REVIEW_KINDS:
+                    if tok not in seen_prior_indep:
+                        seen_prior_indep.add(tok)
+                        prior_indep_tokens.append(tok)
+                elif tok not in seen_prior_other and tok not in seen_prior_indep:
+                    seen_prior_other.add(tok)
+                    prior_other_ai_tokens.append(tok)
+        notes: list[str] = []
+        if prior_indep_tokens:
+            notes.append(f"prior independent review: {', '.join(prior_indep_tokens)}")
+        if prior_other_ai_tokens:
+            notes.append(f"earlier revisions: {', '.join(prior_other_ai_tokens)}")
+        if notes:
+            ir_line = f"{ir_line} ({'; '.join(notes)})"
     else:
         prior_ai_rev_tokens: list[str] = []
         seen_prior_ai = set(seen_rev)
