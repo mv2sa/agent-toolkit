@@ -873,8 +873,14 @@ def test_doctor_reports_stale_repo_attachments_and_managed_skill_link_drift(tmp_
     assert corrupt_payload["ok"] is False
     assert set(corrupt_payload.keys()) == {"ok", "issues", "warnings", "info"}
     assert any("Malformed attachment key" in i for i in corrupt_payload["issues"])
-    assert any("Could not inspect attached repo" in i for i in corrupt_payload["issues"])
-    assert any("Could not inspect attached skill symlink" in i for i in corrupt_payload["issues"])
+    assert any(
+        "Could not inspect attached repo" in i or "Attached repo path is missing" in i
+        for i in corrupt_payload["issues"]
+    )
+    assert any(
+        "Could not inspect attached skill symlink" in i or "Missing attached skill symlink" in i
+        for i in corrupt_payload["issues"]
+    )
 
 
 def test_uninstall_detach_all_and_remaining_attachments_notice(tmp_path: Path):

@@ -1281,6 +1281,17 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
         ("--ro-bind", fake_node.resolve(), "/opt/node/bin/node"),
         ("--bind", sandbox_dir.resolve(), "/sandbox"),
     }
+    allowed_system_binds = {
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/bin",
+        "/sbin",
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/ld.so.conf.d",
+        "/etc/localtime",
+    }
     for flag, src, dst in binds:
         src_p = Path(src).resolve(strict=False)
         dst_p = Path(dst).resolve(strict=False)
@@ -1289,7 +1300,7 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
         if (flag, src_p, dst) in allowed_fixture_binds:
             continue
         assert flag == "--ro-bind" and src == dst, f"Unexpected non-system bind: {(flag, src, dst)}"
-        assert src in ("/usr", "/lib", "/lib64", "/bin", "/sbin") or src.startswith("/etc/"), (
+        assert src in allowed_system_binds, (
             f"Unexpected bind source outside minimal system set: {(flag, src, dst)}"
         )
 
