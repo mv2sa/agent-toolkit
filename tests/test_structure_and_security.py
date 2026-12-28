@@ -3085,6 +3085,15 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert any("dubious ownership" in e for e in reset_res["errors"])
         assert not marker.exists()
 
+        # `%(prefix)/*` must NOT broaden to `/*`; skip rather than trusting unrelated repos.
+        prefix_cfg = tmp_path / "safe-prefix.cfg"
+        prefix_cfg.write_text("[safe]\n\tdirectory = %(prefix)/*\n", encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(prefix_cfg))
+        prefix_res = check_delivery_state.inspect_delivery_state(evil_repo)
+        assert prefix_res["ok"] is False
+        assert any("dubious ownership" in e for e in prefix_res["errors"])
+        assert not marker.exists()
+
         # Trusted `parent/*` wildcard allows descendants (but does not match `parent` itself).
         wild_cfg = tmp_path / "safe-wild.cfg"
         wild_cfg.write_text(f"[safe]\n\tdirectory = {evil_parent}/*\n", encoding="utf-8")
@@ -3100,6 +3109,47 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         exact_res = check_delivery_state.inspect_delivery_state(evil_repo)
         assert exact_res["ok"] is True
         assert exact_res["errors"] == []
+        monkeypatch.undo()
+
+        # Running as root (`geteuid() == 0`) with `SUDO_UID` set trusts BOTH UID 0 (root-owned
+        # repos) AND `SUDO_UID`, while rejecting unrelated third-user repos.
+        sudo_repo = tmp_path / "sudo-root-repo"
+        _init_disposable_repo(sudo_repo)
+        sudo_real_fstat = os.fstat
+        sudo_real_lstat = os.lstat
+
+        class _FakeUidStat:
+            def __init__(self, orig, uid: int):
+                self._orig = orig
+                self.st_uid = uid
+
+            def __getattr__(self, name: str):
+                return getattr(self._orig, name)
+
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("SUDO_UID", "12345")
+        monkeypatch.setattr(check_delivery_state.os, "geteuid", lambda: 0)
+
+        for simulated_uid, expected_ok in ((0, True), (12345, True), (65534, False)):
+            monkeypatch.setattr(
+                check_delivery_state.os,
+                "fstat",
+                lambda fd, _u=simulated_uid: _FakeUidStat(sudo_real_fstat(fd), _u),
+            )
+            monkeypatch.setattr(
+                check_delivery_state.os,
+                "lstat",
+                lambda path, *a, _u=simulated_uid, **kw: _FakeUidStat(
+                    sudo_real_lstat(path, *a, **kw), _u
+                ),
+            )
+            sudo_res = check_delivery_state.inspect_delivery_state(sudo_repo)
+            assert sudo_res["ok"] is expected_ok, f"uid={simulated_uid}: {sudo_res}"
+            if not expected_ok:
+                assert any("dubious ownership" in e for e in sudo_res["errors"])
         monkeypatch.undo()
 
     # 24. Leading-zero octal numeric booleans (`01`, `00`, `-01`) match Git's `parse.c` in both

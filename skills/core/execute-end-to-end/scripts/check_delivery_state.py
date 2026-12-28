@@ -621,8 +621,6 @@ def _matches_safe_directory(target_fd: int, entries: list[bytes]) -> bool:
         if b"\x00" in entry:
             continue
         raw = os.fsdecode(entry)
-        if raw.startswith("%(prefix)/"):
-            raw = raw[len("%(prefix)") :]
         is_prefix = False
         allow_self = False
         if raw == "/*":
@@ -661,11 +659,11 @@ def _ensure_safe_ownership(
     """Enforce Git's repository ownership / `safe.directory` policy before setting `GIT_DIR`."""
     if not hasattr(os, "geteuid"):
         return None
-    owner_uid = os.geteuid()
-    if owner_uid == 0:
+    allowed_uids = {os.geteuid()}
+    if 0 in allowed_uids:
         sudo_uid = env.get("SUDO_UID")
         if sudo_uid and sudo_uid.isascii() and sudo_uid.isdigit():
-            owner_uid = int(sudo_uid)
+            allowed_uids.add(int(sudo_uid))
 
     uids: list[int] = list(extra_uids)
     for fd in checked_fds:
@@ -674,7 +672,7 @@ def _ensure_safe_ownership(
         except OSError as exc:
             return f"failed to inspect repository ownership: {exc}"
 
-    if all(uid == owner_uid for uid in uids):
+    if all(uid in allowed_uids for uid in uids):
         return None
 
     safe_entries, safe_err = _query_safe_directories(repo, env)
