@@ -215,6 +215,220 @@ def format_model_ref(ref: dict[str, str] | None) -> str:
     return base
 
 
+_INDEPENDENT_REVIEW_KINDS = frozenset({"independent_subagent", "independent_fresh_session", "independent_human"})
+_UPSTREAM_REVIEW_LABELS: dict[str, str] = {
+    "code_reviewer": "code",
+    "security_reviewer": "security",
+    "architect": "architect",
+    "self_review": "self-review",
+    "human": "human",
+    "other": "review",
+}
+
+
+def _check_cli_spec_privacy(raw: str, label: str) -> None:
+    if SECRET_RE.search(raw):
+        raise ValueError(f"{label} contains secret-like token")
+    if PATH_RE.search(raw):
+        raise ValueError(f"{label} contains local filesystem path")
+    if SESSION_ID_RE.search(raw):
+        raise ValueError(f"{label} contains raw session/message ID")
+
+
+def _parse_strict_model_ref(raw: str, *, label: str) -> dict[str, str]:
+    """Strictly parse 'provider/model[#effort]' for explicit CLI declarations (fail closed)."""
+    s = str(raw or "").strip()
+    if not s:
+        raise ValueError(f"{label} model reference must be non-empty")
+    _check_cli_spec_privacy(s, label)
+    if "/" not in s:
+        raise ValueError(f"{label} must use provider/model[#effort], got {raw!r}")
+    prov_raw, rest = s.split("/", 1)
+    if "#" in rest:
+        mid_raw, eff_raw = rest.split("#", 1)
+        if not eff_raw.strip():
+            raise ValueError(f"{label} has empty effort after '#': {raw!r}")
+        eff = eff_raw.strip().lower()
+    else:
+        mid_raw = rest
+        eff = "unknown"
+    prov = prov_raw.strip().lower()
+    mid = mid_raw.strip()
+    if not PROVIDER_RE.fullmatch(prov):
+        raise ValueError(f"{label} has invalid provider {prov_raw!r}")
+    if not MODEL_RE.fullmatch(mid):
+        raise ValueError(f"{label} has invalid model {mid_raw!r}")
+    if not EFFORT_RE.fullmatch(eff):
+        raise ValueError(f"{label} has invalid effort {eff!r}")
+    _check_cli_spec_privacy(f"{prov}/{mid}#{eff}", label)
+    return {"provider": prov, "model": mid, "effort": eff}
+
+
+def parse_dev_declaration(spec: str, *, default_role: str) -> tuple[str, str, dict[str, str] | None]:
+    """Parse --dev '[role=]provider/model[#effort]|human' into (role, actor_type, model_ref)."""
+    raw = str(spec or "").strip()
+    if not raw:
+        raise ValueError("--dev declaration must be non-empty")
+    _check_cli_spec_privacy(raw, "--dev")
+    if "=" in raw:
+        role_raw, target_raw = raw.split("=", 1)
+        role = role_raw.strip()
+        target = target_raw.strip()
+        if not _in_enum(role, DEV_ROLES):
+            raise ValueError(f"Unsupported --dev role {role!r}; allowed: {', '.join(sorted(DEV_ROLES))}")
+    else:
+        role = default_role
+        target = raw
+    if target.lower() == "human":
+        return role, "human", None
+    mref = _parse_strict_model_ref(target, label=f"--dev ({role})")
+    return role, "ai", mref
+
+
+def _build_declared_dev_entries(specs: list[str], *, default_role: str) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str], list[dict[str, str]]] = {}
+    order: list[tuple[str, str]] = []
+    for spec in specs:
+        role, actor_type, mref = parse_dev_declaration(spec, default_role=default_role)
+        key = (role, actor_type)
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        if mref is not None:
+            grouped[key].append(mref)
+
+    if len(order) > 20:
+        raise ValueError("At most 20 development role entries are allowed")
+
+    entries: list[dict[str, Any]] = []
+    for role, actor_type in order:
+        if actor_type == "human":
+            entries.append(
+                {
+                    "role": role,
+                    "actor_type": "human",
+                    "configured": None,
+                    "attempts": [],
+                    "succeeded": [],
+                }
+            )
+            continue
+        models = grouped[(role, actor_type)]
+        if len(models) > 20:
+            raise ValueError(f"At most 20 attempts are allowed for --dev role {role!r}")
+        attempts = [{**m, "outcome": "succeeded", "failure_category": None} for m in models]
+        succeeded: list[dict[str, str]] = []
+        seen: set[tuple[str, str, str]] = set()
+        for m in models:
+            mk = (m["provider"], m["model"], m["effort"])
+            if mk not in seen:
+                seen.add(mk)
+                succeeded.append(m)
+        if len(succeeded) > 10:
+            raise ValueError(f"At most 10 distinct succeeded models are allowed for --dev role {role!r}")
+        entries.append(
+            {
+                "role": role,
+                "actor_type": "ai",
+                "configured": None,
+                "attempts": attempts,
+                "succeeded": succeeded,
+            }
+        )
+    return entries
+
+
+def parse_review_pass_declaration(
+    spec: str,
+    *,
+    pass_num: int,
+    default_scope: str,
+    default_coverage: str,
+    head_sha: str,
+    blocking_findings: int | None,
+) -> dict[str, Any]:
+    """Parse --review-pass 'role[:independence[:scope[:coverage]]]=provider/model[#effort]|human|none'."""
+    raw = str(spec or "").strip()
+    if not raw or "=" not in raw:
+        raise ValueError(
+            f"--review-pass must use 'role[:independence[:scope[:coverage]]]=provider/model[#effort]|human|none', got {spec!r}"
+        )
+    _check_cli_spec_privacy(raw, "--review-pass")
+    meta_raw, target_raw = raw.split("=", 1)
+    parts = [p.strip() for p in meta_raw.split(":")]
+    if not (1 <= len(parts) <= 4) or not parts[0]:
+        raise ValueError(f"--review-pass header must have 1 to 4 colon-separated fields, got {meta_raw!r}")
+
+    role = parts[0]
+    if not _in_enum(role, REVIEW_ROLES):
+        raise ValueError(f"Unsupported --review-pass role {role!r}; allowed: {', '.join(sorted(REVIEW_ROLES))}")
+
+    target = target_raw.strip()
+    target_lower = target.lower()
+    if not target:
+        raise ValueError(f"--review-pass target after '=' must be non-empty in {spec!r}")
+
+    if len(parts) >= 2 and parts[1]:
+        indep = parts[1]
+    elif role == "self_review":
+        indep = "self_same_session"
+    elif role == "human" or target_lower == "human":
+        indep = "independent_human"
+    else:
+        indep = "independent_subagent"
+    if not _in_enum(indep, INDEPENDENCE_VALUES):
+        raise ValueError(
+            f"Unsupported --review-pass independence {indep!r}; allowed: {', '.join(sorted(INDEPENDENCE_VALUES))}"
+        )
+    if role == "human" and indep != "independent_human":
+        raise ValueError("--review-pass with role 'human' requires independence 'independent_human'")
+    if role == "self_review" and indep != "self_same_session":
+        raise ValueError("--review-pass with role 'self_review' requires independence 'self_same_session'")
+
+    if len(parts) >= 3 and parts[2]:
+        scope = parts[2]
+    elif role == "security_reviewer" and default_scope == "full_diff":
+        scope = "trust_boundary"
+    else:
+        scope = default_scope
+    if not _in_enum(scope, REVIEW_SCOPES):
+        raise ValueError(f"Unsupported --review-pass scope {scope!r}; allowed: {', '.join(sorted(REVIEW_SCOPES))}")
+
+    coverage = parts[3] if (len(parts) >= 4 and parts[3]) else default_coverage
+    if not _in_enum(coverage, COVERAGE_VALUES):
+        raise ValueError(
+            f"Unsupported --review-pass coverage {coverage!r}; allowed: {', '.join(sorted(COVERAGE_VALUES))}"
+        )
+
+    if target_lower == "human":
+        if indep != "independent_human":
+            raise ValueError("--review-pass '=human' requires independence 'independent_human'")
+        attempts: list[dict[str, Any]] = []
+        succeeded: dict[str, str] | None = None
+    elif target_lower == "none":
+        attempts = []
+        succeeded = None
+    else:
+        if indep == "independent_human":
+            raise ValueError("--review-pass with independence 'independent_human' cannot specify an AI model; use '=human'")
+        mref = _parse_strict_model_ref(target, label=f"--review-pass ({role})")
+        attempts = [{**mref, "outcome": "succeeded", "failure_category": None}]
+        succeeded = mref
+
+    return {
+        "pass": pass_num,
+        "role": role,
+        "independence": indep,
+        "scope": scope,
+        "head_sha": head_sha,
+        "configured": None,
+        "attempts": attempts,
+        "succeeded": succeeded,
+        "coverage": coverage,
+        "blocking_findings": blocking_findings,
+    }
+
+
 def canonical_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -1385,6 +1599,8 @@ def collect_pr_provenance(
     prior_body: str | None = None,
     since_iso: str | None = None,
     review_head_rev: str | None = None,
+    dev_declarations: list[str] | None = None,
+    review_pass_declarations: list[str] | None = None,
 ) -> dict[str, Any]:
     """Collect a validated pr-provenance:v1 record plus private local-only metrics."""
     shas = resolve_git_shas(repo, base_ref=base_ref, base_branch_name=base_branch_name, head_rev=head_rev)
@@ -1401,6 +1617,10 @@ def collect_pr_provenance(
         raise ValueError(f"Unsupported review_scope: {review_scope!r}")
     if not _in_enum(review_coverage, COVERAGE_VALUES):
         raise ValueError(f"Unsupported review_coverage: {review_coverage!r}")
+    if review_mode is not None and not _in_enum(review_mode, REVIEW_MODES):
+        raise ValueError(f"Unsupported review_mode: {review_mode!r}")
+    if review_strategy is not None and not _in_enum(review_strategy, REVIEW_STRATEGIES):
+        raise ValueError(f"Unsupported review_strategy: {review_strategy!r}")
 
     explicit_review_head: str | None = None
     if review_head_rev:
@@ -1408,6 +1628,58 @@ def collect_pr_provenance(
         if not rsha or not SHA_RE.fullmatch(rsha):
             raise ValueError(f"Unable to resolve --review-head commit SHA for {review_head_rev!r}")
         explicit_review_head = rsha
+
+    raw_dev_specs = list(dev_declarations or [])
+    raw_rev_specs = list(review_pass_declarations or [])
+    raw_session_specs = list(session_ids or [])
+    if any(not str(s or "").strip() for s in raw_session_specs):
+        raise ValueError("--session ID must be non-empty")
+    explicit_sessions = [str(s).strip() for s in raw_session_specs]
+
+    if manual_only and raw_dev_specs:
+        raise ValueError("--manual-only cannot be combined with --dev")
+    if manual_only and missing_telemetry is not None:
+        raise ValueError("--manual-only cannot be combined with --missing-telemetry")
+    if manual_only and explicit_sessions:
+        raise ValueError("--manual-only cannot be combined with --session")
+    if missing_telemetry is not None and explicit_sessions:
+        raise ValueError("--missing-telemetry cannot be combined with --session")
+
+    default_dev_role = "fix_round" if resolved_change_kind == "fix_round" else "primary_author"
+    declared_dev_entries = (
+        _build_declared_dev_entries(raw_dev_specs, default_role=default_dev_role) if raw_dev_specs else []
+    )
+    declared_review_passes = [
+        parse_review_pass_declaration(
+            spec,
+            pass_num=idx + 1,
+            default_scope=review_scope,
+            default_coverage=review_coverage,
+            head_sha=explicit_review_head or shas["head_sha"],
+            blocking_findings=blocking_findings,
+        )
+        for idx, spec in enumerate(raw_rev_specs)
+    ]
+    if len(declared_review_passes) + (1 if self_reviewed else 0) > 12:
+        raise ValueError("At most 12 internal_review passes are allowed")
+    if review_mode == "none" and (declared_review_passes or self_reviewed):
+        raise ValueError("--review-mode none cannot be combined with --review-pass or --self-reviewed")
+
+    _mode_expected_indep = {
+        "self_review": "self_same_session",
+        "independent_subagent": "independent_subagent",
+        "independent_fresh_session": "independent_fresh_session",
+        "independent_human_local": "independent_human",
+    }
+    if review_mode in _mode_expected_indep:
+        exp_indep = _mode_expected_indep[review_mode]
+        for dp in declared_review_passes:
+            if dp["independence"] != exp_indep:
+                raise ValueError(
+                    f"--review-mode {review_mode!r} conflicts with --review-pass independence {dp['independence']!r}"
+                )
+        if self_reviewed and exp_indep != "self_same_session":
+            raise ValueError(f"--review-mode {review_mode!r} cannot be combined with --self-reviewed")
 
     # Bound current-revision telemetry by completion timestamp:
     # 1. Explicit --since wins.
@@ -1436,9 +1708,15 @@ def collect_pr_provenance(
     exact_cost_usd: float = 0.0
 
     if manual_only:
+        if review_mode is not None and not _in_enum(review_mode, MANUAL_REVIEW_MODES):
+            raise ValueError(f"--manual-only cannot declare AI --review-mode {review_mode!r}")
         ir_passes: list[dict[str, Any]] = []
-        target_mode = review_mode or ("self_review" if self_reviewed else "none")
-        if target_mode == "self_review" or (self_reviewed and target_mode == "mixed"):
+        for dp in declared_review_passes:
+            if dp["independence"] not in ("independent_human", "self_same_session") or dp["succeeded"] is not None or dp["attempts"]:
+                raise ValueError("--manual-only cannot declare AI --review-pass entries")
+            ir_passes.append({**dp, "pass": len(ir_passes) + 1})
+        target_mode = review_mode or ("self_review" if self_reviewed else ("none" if not ir_passes else None))
+        if self_reviewed or (target_mode == "self_review" and not any(p["independence"] == "self_same_session" for p in ir_passes)):
             ir_passes.append(
                 _build_self_review_pass(
                     pass_num=len(ir_passes) + 1,
@@ -1448,7 +1726,7 @@ def collect_pr_provenance(
                     blocking_findings=blocking_findings,
                 )
             )
-        if target_mode == "independent_human_local":
+        if target_mode == "independent_human_local" and not any(p["independence"] == "independent_human" for p in ir_passes):
             ir_passes.append(
                 {
                     "pass": len(ir_passes) + 1,
@@ -1463,6 +1741,8 @@ def collect_pr_provenance(
                     "blocking_findings": blocking_findings,
                 }
             )
+        if len(ir_passes) > 12:
+            raise ValueError("At most 12 internal_review passes are allowed")
         ir_mode, ir_strategy, ir_passes = _infer_review_mode_and_strategy(
             ir_passes,
             override_mode=review_mode,
@@ -1502,31 +1782,55 @@ def collect_pr_provenance(
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         }
 
-    def _build_missing_result(reason: str) -> dict[str, Any]:
-        if not _in_enum(reason, MISSING_REASONS):
-            raise ValueError(f"Unsupported missing_telemetry reason: {reason!r}")
-        ir_passes_m: list[dict[str, Any]] = []
+    def _build_declared_result(*, status: str, reason: str | None) -> dict[str, Any]:
+        if status in ("missing", "partial"):
+            if not _in_enum(reason, MISSING_REASONS):
+                raise ValueError(f"Unsupported missing_telemetry reason: {reason!r}")
+        elif reason is not None:
+            raise ValueError("missing_reason must be null for manual_declared provenance")
+
+        dev_entries = (
+            list(declared_dev_entries)
+            if declared_dev_entries
+            else [
+                {
+                    "role": default_dev_role,
+                    "actor_type": "ai",
+                    "configured": None,
+                    "attempts": [],
+                    "succeeded": [{"provider": "unknown", "model": "unknown", "effort": "unknown"}],
+                }
+            ]
+        )
+        ir_passes_d: list[dict[str, Any]] = [{**p, "pass": idx + 1} for idx, p in enumerate(declared_review_passes)]
         if self_reviewed:
-            ir_passes_m.append(
+            ir_passes_d.append(
                 _build_self_review_pass(
-                    pass_num=1,
+                    pass_num=len(ir_passes_d) + 1,
                     head_sha=explicit_review_head or shas["head_sha"],
                     scope=review_scope,
                     coverage=review_coverage,
                     blocking_findings=blocking_findings,
                 )
             )
-        ir_mode_m, ir_strategy_m, ir_passes_m = _infer_review_mode_and_strategy(
-            ir_passes_m,
+        default_empty = ("none", "none") if (declared_dev_entries or declared_review_passes) else ("unknown", "unknown")
+        ir_mode_d, ir_strategy_d, ir_passes_d = _infer_review_mode_and_strategy(
+            ir_passes_d,
             override_mode=review_mode,
             override_strategy=review_strategy,
-            default_when_empty=("unknown", "unknown"),
+            default_when_empty=default_empty,
         )
-        miss_payload = {
+        all_human_dev = bool(declared_dev_entries) and all(d["actor_type"] == "human" for d in declared_dev_entries)
+        has_ai_rev = any(
+            p["independence"] not in ("independent_human", "self_same_session") or p["succeeded"] is not None
+            for p in ir_passes_d
+        )
+        authorship = "manual_only" if (all_human_dev and not has_ai_rev and _in_enum(ir_mode_d, MANUAL_REVIEW_MODES)) else "ai_assisted"
+        decl_payload = {
             "schema_version": PROVENANCE_SCHEMA_VERSION,
             "trust": "author_claimed",
-            "authorship_mode": "ai_assisted",
-            "telemetry_status": "missing",
+            "authorship_mode": authorship,
+            "telemetry_status": status,
             "missing_reason": reason,
             "current": {
                 "head_sha": shas["head_sha"],
@@ -1535,35 +1839,36 @@ def collect_pr_provenance(
                 "observed_base_sha": shas["observed_base_sha"],
                 "change_kind": resolved_change_kind,
                 "recorded_at": now_iso,
-                "development": [
-                    {
-                        "role": "primary_author",
-                        "actor_type": "ai",
-                        "configured": None,
-                        "attempts": [],
-                        "succeeded": [{"provider": "unknown", "model": "unknown", "effort": "unknown"}],
-                    }
-                ],
+                "development": dev_entries,
                 "internal_review": {
-                    "mode": ir_mode_m,
-                    "strategy": ir_strategy_m,
-                    "passes": ir_passes_m,
+                    "mode": ir_mode_d,
+                    "strategy": ir_strategy_d,
+                    "passes": ir_passes_d,
                 },
                 "coarse_tokens": None,
             },
             "revisions": revisions,
         }
         return {
-            "payload": miss_payload,
-            "digest": compute_digest12(miss_payload),
+            "payload": decl_payload,
+            "digest": compute_digest12(decl_payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         }
+
+    def _build_missing_result(reason: str) -> dict[str, Any]:
+        if declared_dev_entries or declared_review_passes:
+            return _build_declared_result(status="partial", reason=reason)
+        return _build_declared_result(status="missing", reason=reason)
 
     if missing_telemetry is not None:
         return _build_missing_result(missing_telemetry)
 
+    # Standalone external-client declaration when --dev is supplied without explicit --session.
+    if declared_dev_entries and not explicit_sessions:
+        return _build_declared_result(status="manual_declared", reason=None)
+
     # Auto-collect strictly read-only from OpenCode V2 SQLite.
-    roots = [s.strip() for s in (session_ids or []) if s and s.strip()]
+    roots = list(explicit_sessions)
     if not roots and os.environ.get("OPENCODE_SESSION_ID"):
         roots = [os.environ["OPENCODE_SESSION_ID"].strip()]
 
@@ -1744,6 +2049,8 @@ def collect_pr_provenance(
         )
 
     observed_dev_telemetry = bool(development_entries)
+    if declared_dev_entries:
+        development_entries.extend(declared_dev_entries)
     if len(development_entries) > 20:
         development_entries = development_entries[-20:]
         truncated_telemetry = True
@@ -1760,10 +2067,11 @@ def collect_pr_provenance(
         )
 
     pr_commits = _resolve_pr_commits(repo.resolve(), shas["merge_base_sha"], shas["head_sha"])
-    # Reserve 1 slot when --self-reviewed is explicitly requested and retain the newest passes on overflow.
-    max_indep_passes = 11 if self_reviewed else 12
+    # Reserve slots for explicit --review-pass and --self-reviewed declarations and retain newest auto passes on overflow.
+    reserved_pass_slots = len(declared_review_passes) + (1 if self_reviewed else 0)
+    max_indep_passes = max(0, 12 - reserved_pass_slots)
     if len(review_bucket_order) > max_indep_passes:
-        selected_review_keys = review_bucket_order[-max_indep_passes:]
+        selected_review_keys = review_bucket_order[-max_indep_passes:] if max_indep_passes > 0 else []
         truncated_telemetry = True
     else:
         selected_review_keys = review_bucket_order
@@ -1806,6 +2114,9 @@ def collect_pr_provenance(
             }
         )
 
+    for dp in declared_review_passes:
+        review_passes.append({**dp, "pass": len(review_passes) + 1})
+
     if self_reviewed:
         review_passes.append(
             _build_self_review_pass(
@@ -1825,9 +2136,14 @@ def collect_pr_provenance(
     )
 
     coarse_boundary_ambiguous = used_coarse_prior_cutoff and bool(collected.get("ambiguous_boundary"))
-    is_partial = has_incomplete_roots or not observed_dev_telemetry or truncated_telemetry or coarse_boundary_ambiguous
+    has_manual_supplement = bool(declared_dev_entries or declared_review_passes)
+    is_partial = has_incomplete_roots or not observed_dev_telemetry or truncated_telemetry or coarse_boundary_ambiguous or has_manual_supplement
     telemetry_status = "partial" if is_partial else "auto_collected"
-    missing_reason = "telemetry_unavailable" if is_partial else None
+    missing_reason = (
+        ("external_client" if has_manual_supplement and not (has_incomplete_roots or not observed_dev_telemetry or truncated_telemetry or coarse_boundary_ambiguous) else "telemetry_unavailable")
+        if is_partial
+        else None
+    )
 
     # Ceil-round recorded_at above max included completion time so exact `> since_ms` boundaries
     # never double-count turns included in this revision without dropping later same-second turns.
@@ -1868,6 +2184,21 @@ def collect_pr_provenance(
             "included_msg_hashes": included_msg_hashes,
         },
     }
+
+
+def _latest_prior_independent_review(revisions: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]] | None:
+    """Return (head_sha, independent_review_entries) from the latest prior revision with an independent review."""
+    for rev in reversed(revisions):
+        if not isinstance(rev, dict):
+            continue
+        indep_entries = [
+            r
+            for r in (rev.get("internal_review_succeeded") or [])
+            if isinstance(r, dict) and r.get("independence") in _INDEPENDENT_REVIEW_KINDS
+        ]
+        if indep_entries:
+            return str(rev.get("head_sha") or ""), indep_entries
+    return None
 
 
 def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
@@ -1915,15 +2246,6 @@ def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
             pass_parts.append(f"P{p['pass']} `{p['role']}` `{m_str}` (`{p['scope']}`, `{p['coverage']}`, @`{p['head_sha'][:7]}`)")
         ir_line = f"`{ir['mode']}` (`{ir['strategy']}`) — " + "; ".join(pass_parts)
 
-    ct = cur.get("coarse_tokens")
-    if isinstance(ct, dict):
-        tok_line = (
-            f"in `{ct['input']}` / cache-read `{ct['cache_read']}` / "
-            f"out `{ct['output']}` / reasoning `{ct['reasoning']}` (`{ct['granularity']}` rounded)"
-        )
-    else:
-        tok_line = "N/A"
-
     lines = [
         "## Provenance",
         "",
@@ -1932,16 +2254,138 @@ def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
         + f" — HEAD `{short_head}` (base `{cur['base_ref']}`, merge-base `{short_mb}`)",
         f"- **Development:** {dev_line}",
         f"- **Internal review:** {ir_line}",
-        f"- **Coarse tokens:** {tok_line}",
     ]
+    ct = cur.get("coarse_tokens")
+    if isinstance(ct, dict):
+        tok_line = (
+            f"in `{ct['input']}` / cache-read `{ct['cache_read']}` / "
+            f"out `{ct['output']}` / reasoning `{ct['reasoning']}` (`{ct['granularity']}` rounded)"
+        )
+        lines.append(f"- **Coarse tokens:** {tok_line}")
+
     revs = payload.get("revisions") or []
     if revs:
         rev_heads = ", ".join(f"`{r['head_sha'][:7]}`" for r in revs[-5:])
-        lines.append(f"- **Prior revisions:** {len(revs)} ({rev_heads})")
+        prior_suffix = ""
+        if ir["mode"] in ("self_review", "none", "unknown"):
+            latest_indep = _latest_prior_independent_review(revs)
+            if latest_indep is not None:
+                indep_sha, indep_entries = latest_indep
+                indep_parts: list[str] = []
+                for entry in indep_entries:
+                    m_str = "human" if entry["independence"] == "independent_human" else format_model_ref(entry)
+                    indep_parts.append(f"`{entry['role']}` `{m_str}` (`{entry['coverage']}`)")
+                prior_suffix = f"; latest independent review @`{indep_sha[:7]}`: " + "; ".join(indep_parts)
+        lines.append(f"- **Prior revisions:** {len(revs)} ({rev_heads}{prior_suffix})")
 
     json_text = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
     lines.extend(["", "<!-- pr-provenance:v1", json_text, "-->"])
     return "\n".join(lines) + "\n"
+
+
+def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
+    """Render Profile B compact '## Models used' bullets for upstream PRs (no hidden JSON)."""
+    cur = payload["current"]
+    revs = payload.get("revisions") or []
+    head_short = cur["head_sha"][:7]
+
+    if payload["authorship_mode"] == "manual_only":
+        prior_ai = any(
+            r.get("dev_succeeded") or r.get("internal_review_succeeded")
+            for r in revs
+            if isinstance(r, dict)
+        )
+        dev_line = (
+            f"manual only at HEAD `{head_short}` (earlier revisions used AI models)"
+            if prior_ai
+            else "manual only (no AI models)"
+        )
+    else:
+        dev_tokens: list[str] = []
+        seen_dev: set[str] = set()
+        for d in cur["development"]:
+            if d["actor_type"] == "human":
+                if "human" not in seen_dev:
+                    seen_dev.add("human")
+                    dev_tokens.append("human")
+                continue
+            for s in d["succeeded"]:
+                tok = f"`{format_model_ref(s)}`"
+                if tok not in seen_dev:
+                    seen_dev.add(tok)
+                    dev_tokens.append(tok)
+        prior_dev_tokens: list[str] = []
+        seen_prior_dev = set(seen_dev)
+        for rev in revs:
+            if not isinstance(rev, dict):
+                continue
+            for d in rev.get("dev_succeeded") or []:
+                if isinstance(d, dict):
+                    tok = f"`{format_model_ref(d)}`"
+                    if tok not in seen_prior_dev:
+                        seen_prior_dev.add(tok)
+                        prior_dev_tokens.append(tok)
+        if dev_tokens == ["human"] and prior_dev_tokens:
+            dev_line = f"human at HEAD `{head_short}` (earlier revisions: {', '.join(prior_dev_tokens)})"
+        elif dev_tokens:
+            dev_line = ", ".join(dev_tokens)
+            if prior_dev_tokens:
+                dev_line += f" (earlier revisions: {', '.join(prior_dev_tokens)})"
+        elif prior_dev_tokens:
+            dev_line = f"`unknown` at HEAD `{head_short}` (earlier revisions: {', '.join(prior_dev_tokens)})"
+        else:
+            dev_line = "`unknown`"
+
+    ir = cur["internal_review"]
+    rev_tokens: list[str] = []
+    seen_rev: set[str] = set()
+    for p in ir["passes"]:
+        label = _UPSTREAM_REVIEW_LABELS.get(p["role"], p["role"])
+        p_sha = str(p.get("head_sha") or "")[:7]
+        sha_note = f", @`{p_sha}`" if p_sha and p_sha != head_short else ""
+        if p["succeeded"]:
+            entry = f"`{format_model_ref(p['succeeded'])}` ({label}{sha_note})"
+        elif p["independence"] == "independent_human":
+            entry = f"human (@`{p_sha}`)" if sha_note else "human"
+        elif p["role"] == "self_review":
+            entry = f"self-review (@`{p_sha}`)" if sha_note else "self-review"
+        else:
+            entry = f"`none` ({label}{sha_note})"
+        if entry not in seen_rev:
+            seen_rev.add(entry)
+            rev_tokens.append(entry)
+
+    if rev_tokens:
+        ir_line = ", ".join(rev_tokens)
+    elif ir["mode"] == "none":
+        ir_line = "none"
+    else:
+        ir_line = ir["mode"]
+
+    if ir["mode"] in ("none", "self_review", "unknown"):
+        latest_indep = _latest_prior_independent_review(revs)
+        if latest_indep is not None:
+            _, indep_entries = latest_indep
+            prior_tokens: list[str] = []
+            seen_prior: set[str] = set()
+            for entry in indep_entries:
+                label = _UPSTREAM_REVIEW_LABELS.get(entry["role"], entry["role"])
+                tok = "human" if entry["independence"] == "independent_human" else f"`{format_model_ref(entry)}` ({label})"
+                if tok not in seen_prior:
+                    seen_prior.add(tok)
+                    prior_tokens.append(tok)
+            if prior_tokens:
+                ir_line = f"{ir_line} (prior independent review: {', '.join(prior_tokens)})"
+
+    return "\n".join(
+        [
+            "## Models used",
+            "",
+            f"- **Development:** {dev_line}",
+            f"- **Internal review:** {ir_line}",
+            "",
+        ]
+    )
 
 
 def render_plain_disclosure(payload: dict[str, Any]) -> str:

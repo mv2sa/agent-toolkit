@@ -25,6 +25,7 @@ from lib.toolkit.provenance import (  # noqa: E402
     default_local_ledger_path,
     render_plain_disclosure,
     render_pr_provenance_markdown,
+    render_upstream_models_markdown,
     round_coarse_1k,
     validate_pr_provenance_body,
 )
@@ -1394,3 +1395,269 @@ def test_strict_prior_body_unhashable_enums_and_corrupt_sqlite(tmp_path: Path):
             check=True,
         )
         assert json.loads(cli_bad.stdout)["provenance"]["telemetry_status"] == "missing"
+
+
+def test_external_client_declarations_upstream_format_and_canonical_markdown_refinements(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, merge_base, head1 = _init_git_repo(repo)
+    fake_home = tmp_path / "home"
+    toolkit_bin = REPO_ROOT / "bin" / "toolkit"
+
+    # 1. Explicit --dev + --review-pass without opencode.db emits validated manual_declared provenance
+    #    and omits Coarse tokens line when coarse_tokens is null.
+    declared = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        dev_declarations=["openai/gpt-6.3-astra#high"],
+        review_pass_declarations=[
+            "code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high",
+            "security_reviewer:independent_subagent:trust_boundary:LGTM=github-copilot/claude-opus-5.5#high",
+        ],
+    )
+    payload = declared["payload"]
+    assert payload["authorship_mode"] == "ai_assisted"
+    assert payload["telemetry_status"] == "manual_declared"
+    assert payload["missing_reason"] is None
+    assert payload["current"]["coarse_tokens"] is None
+    assert payload["current"]["development"][0]["role"] == "primary_author"
+    assert payload["current"]["development"][0]["succeeded"] == [
+        {"provider": "openai", "model": "gpt-6.3-astra", "effort": "high"}
+    ]
+    assert payload["current"]["internal_review"]["mode"] == "independent_subagent"
+    assert payload["current"]["internal_review"]["strategy"] == "dual_code_and_security"
+
+    md = render_pr_provenance_markdown(payload)
+    assert "- **Coarse tokens:**" not in md
+    assert validate_pr_provenance_body(
+        md,
+        expected_head_sha=head1,
+        expected_base_ref="main",
+        expected_merge_base_sha=merge_base,
+    )["ok"]
+
+    # 2. Profile B (--format upstream) emits compact ## Models used bullets with NO hidden JSON.
+    upstream_md = render_upstream_models_markdown(payload)
+    assert upstream_md == (
+        "## Models used\n\n"
+        "- **Development:** `openai/gpt-6.3-astra#high`\n"
+        "- **Internal review:** `openai/gpt-6.3-astra#high` (code), `github-copilot/claude-opus-5.5#high` (security)\n"
+    )
+    assert "pr-provenance:v1" not in upstream_md
+    assert "<!--" not in upstream_md
+
+    # 3. With --missing-telemetry external_client + --dev, telemetry_status is 'partial' with missing_reason.
+    partial_decl = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        missing_telemetry="external_client",
+        dev_declarations=["docs_author=google/gemini-4-neon#high"],
+        review_pass_declarations=["code_reviewer:::LGTM=openai/gpt-6.3-astra#high"],
+    )
+    assert partial_decl["payload"]["telemetry_status"] == "partial"
+    assert partial_decl["payload"]["missing_reason"] == "external_client"
+    assert partial_decl["payload"]["current"]["development"][0]["role"] == "docs_author"
+    assert validate_pr_provenance_body(
+        render_pr_provenance_markdown(partial_decl["payload"]),
+        expected_head_sha=head1,
+        expected_base_ref="main",
+        expected_merge_base_sha=merge_base,
+    )["ok"]
+
+    # 4. Fix round with self_review surfaces latest prior independent review in visible markdown & upstream output.
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    (repo / "app.py").write_text("print('fixed')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "fix round"], check=True, env=env)
+    head2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    fix_round = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        prior_body=md,
+        dev_declarations=["openai/gpt-6.3-astra#high"],
+        self_reviewed=True,
+        review_coverage="COMPLETE",
+        blocking_findings=0,
+    )
+    assert fix_round["payload"]["current"]["change_kind"] == "fix_round"
+    assert fix_round["payload"]["current"]["development"][0]["role"] == "fix_round"
+    assert fix_round["payload"]["current"]["internal_review"]["mode"] == "self_review"
+    fix_md = render_pr_provenance_markdown(fix_round["payload"])
+    assert "- **Coarse tokens:**" not in fix_md
+    assert f"latest independent review @`{head1[:7]}`:" in fix_md
+    assert "`code_reviewer` `openai/gpt-6.3-astra#high` (`LGTM`)" in fix_md
+    assert "`security_reviewer` `github-copilot/claude-opus-5.5#high` (`LGTM`)" in fix_md
+    assert validate_pr_provenance_body(
+        fix_md,
+        expected_head_sha=head2,
+        expected_base_ref="main",
+        expected_merge_base_sha=merge_base,
+    )["ok"]
+
+    fix_upstream = render_upstream_models_markdown(fix_round["payload"])
+    assert "self-review (prior independent review: `openai/gpt-6.3-astra#high` (code), `github-copilot/claude-opus-5.5#high` (security))" in fix_upstream
+
+    # 5. CLI end-to-end: --format upstream + --record-local persists full v1 payload to 0600 private ledger.
+    cli_up = subprocess.run(
+        [
+            sys.executable,
+            str(toolkit_bin),
+            "--home",
+            str(fake_home),
+            "provenance",
+            "collect",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--format",
+            "upstream",
+            "--dev",
+            "openai/gpt-6.3-astra#high",
+            "--review-pass",
+            "code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high",
+            "--review-pass",
+            "security_reviewer:independent_subagent:trust_boundary:LGTM=github-copilot/claude-opus-5.5#high",
+            "--record-local",
+            "--pr-ref",
+            "upstream/repo#42",
+            "--scope",
+            "upstream_local",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert cli_up.stdout == (
+        "## Models used\n\n"
+        "- **Development:** `openai/gpt-6.3-astra#high`\n"
+        "- **Internal review:** `openai/gpt-6.3-astra#high` (code), `github-copilot/claude-opus-5.5#high` (security)\n"
+    )
+    ledger = default_local_ledger_path(ToolkitPaths.from_env(fake_home))
+    assert ledger.is_file()
+    assert stat.S_IMODE(ledger.stat().st_mode) == 0o600
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 1
+    assert rows[0]["pr_ref"] == "upstream/repo#42"
+    assert rows[0]["scope"] == "upstream_local"
+    assert rows[0]["provenance"]["telemetry_status"] == "manual_declared"
+
+    # 6. Hybrid OpenCode DB + external --review-pass marks telemetry_status='partial' with missing_reason='external_client'.
+    db_path = tmp_path / "opencode.db"
+    _make_readonly_opencode_db(db_path)
+    try:
+        hybrid = collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            head_rev=head1,
+            session_ids=["ses_ROOT00000001"],
+            db_path=db_path,
+            review_pass_declarations=["code_reviewer:independent_fresh_session:full_diff:LGTM=openai/gpt-6.3-astra#high"],
+        )
+    finally:
+        os.chmod(db_path, 0o644)
+    assert hybrid["payload"]["telemetry_status"] == "partial"
+    assert hybrid["payload"]["missing_reason"] == "external_client"
+    assert hybrid["payload"]["current"]["internal_review"]["mode"] == "mixed"
+    assert len(hybrid["payload"]["current"]["internal_review"]["passes"]) == 2
+    assert "- **Coarse tokens:**" in render_pr_provenance_markdown(hybrid["payload"])
+
+    # 7. Fail-closed validation on malformed, privacy-violating, or conflicting CLI declarations.
+    for bad_dev in (
+        "",
+        "   ",
+        "not-a-model",
+        "bad_role=openai/gpt-6.3-astra#high",
+        "openai/gpt-6.3-astra#",
+        "openai/" + "sk-" + "1234567890abcdefghijklmno#high",
+        "SK-" + "1234567890abcdefghijklmno/gpt-6.3-astra#high",
+        "openai/" + "ses_" + "01ABCDEF123456#high",
+        "openai/gpt-6.3-astra#" + "SES_" + "01ABCDEF123456",
+        "/home/" + "alice/model",
+    ):
+        with pytest.raises(ValueError):
+            collect_pr_provenance(repo=repo, base_ref="main", dev_declarations=[bad_dev])
+
+    for bad_rev in (
+        "",
+        "   ",
+        "code_reviewer",
+        "bad_role=openai/gpt-6.3-astra#high",
+        "code_reviewer:bad_indep=openai/gpt-6.3-astra#high",
+        "code_reviewer:independent_subagent=human",
+        "human:independent_subagent=openai/gpt-6.3-astra#high",
+        "human:independent_human=openai/gpt-6.3-astra#high",
+        "self_review:independent_subagent=openai/gpt-6.3-astra#high",
+        "code_reviewer=not-a-model",
+    ):
+        with pytest.raises(ValueError):
+            collect_pr_provenance(repo=repo, base_ref="main", review_pass_declarations=[bad_rev])
+
+    # Conflicting flag combinations must fail closed rather than silently stripping passes or misclassifying authorship.
+    with pytest.raises(ValueError, match="--review-mode none cannot be combined"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            dev_declarations=["human"],
+            review_pass_declarations=["code_reviewer=openai/gpt-6.3-astra#high"],
+            review_mode="none",
+        )
+    with pytest.raises(ValueError, match="--review-mode none cannot be combined"):
+        collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, self_reviewed=True, review_mode="none")
+    with pytest.raises(ValueError, match="conflicts with --review-pass independence"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            dev_declarations=["openai/gpt-6.3-astra#high"],
+            review_pass_declarations=["code_reviewer:independent_subagent=openai/gpt-6.3-astra#high"],
+            review_mode="self_review",
+        )
+    with pytest.raises(ValueError, match="--manual-only cannot be combined with --dev"):
+        collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, dev_declarations=[""])
+    with pytest.raises(ValueError, match="--manual-only cannot be combined with --dev"):
+        collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, dev_declarations=["openai/gpt-6.3-astra#high"])
+    with pytest.raises(ValueError, match="--manual-only cannot be combined with --missing-telemetry"):
+        collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, missing_telemetry="external_client")
+    with pytest.raises(ValueError, match="--manual-only cannot be combined with --session"):
+        collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, session_ids=["ses_ROOT00000001"])
+    with pytest.raises(ValueError, match="--missing-telemetry cannot be combined with --session"):
+        collect_pr_provenance(
+            repo=repo, base_ref="main", missing_telemetry="external_client", session_ids=["ses_ROOT00000001"]
+        )
+    with pytest.raises(ValueError, match="--manual-only cannot declare AI"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            manual_only=True,
+            review_pass_declarations=["code_reviewer=openai/gpt-6.3-astra#high"],
+        )
+
+    # 8. Upstream disclosure preserves earlier-revision AI development models when HEAD is a human fix-round with AI review,
+    #    and labels non-succeeded AI passes explicitly instead of a bare role name.
+    human_fix_ai_rev = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        prior_body=md,
+        dev_declarations=["human_manual=human"],
+        review_pass_declarations=["code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high"],
+    )
+    assert human_fix_ai_rev["payload"]["authorship_mode"] == "ai_assisted"
+    human_fix_up = render_upstream_models_markdown(human_fix_ai_rev["payload"])
+    assert f"human at HEAD `{head2[:7]}` (earlier revisions: `openai/gpt-6.3-astra#high`)" in human_fix_up
+
+    no_model_rev = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        dev_declarations=["openai/gpt-6.3-astra#high"],
+        review_pass_declarations=["code_reviewer:independent_subagent:full_diff:INCOMPLETE=none"],
+    )
+    assert "`none` (code)" in render_upstream_models_markdown(no_model_rev["payload"])
+
