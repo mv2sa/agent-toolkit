@@ -1362,3 +1362,74 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
         assert res_dmg["payload"]["current"]["development"][0]["succeeded"] == [
             {"provider": "antigravity", "model": "gemini-4-neon", "effort": "high"}
         ], label
+
+    # 11. Partial token counters (output-only / cache-only) and terminal PLANNER_RESPONSE missing created_at suppress totals.
+    for label, partial_rec in (
+        ("out_only", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "output_tokens": 50}),
+        ("cache_only", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "cache_read_tokens": 100}),
+        ("missing_ts", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "input_tokens": 300, "output_tokens": 40}),
+        ("invalid_ts", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "ERROR", "created_at": "not-a-timestamp", "model": "gemini-4-neon-high"}),
+    ):
+        pt_dir = tmp_path / f"pt_agy_{label}"
+        ptid = "84164faa-6728-4f80-a252-4d46dbf30203"
+        _write_jsonl(
+            pt_dir / "brain" / ptid / ".system_generated" / "logs" / "transcript.jsonl",
+            [
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 2000, "output_tokens": 400},
+                partial_rec,
+            ],
+        )
+        res_pt = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{ptid}"], external_stores={"antigravity": pt_dir}
+        )
+        assert res_pt["payload"]["current"]["coarse_tokens"] is None, label
+        assert res_pt["local_metrics"]["exact_tokens"] is None, label
+        if label in ("missing_ts", "invalid_ts"):
+            assert res_pt["payload"]["telemetry_status"] == "partial", label
+
+    # 12. Writer creating a new WAL during clean-store immutable=1 read triggers retry via snapshot (discovering the new child).
+    imm_dir = tmp_path / "imm_agy"
+    imm_root = "84164faa-6728-4f80-a252-4d46dbf30210"
+    imm_rev = "84164faa-6728-4f80-a252-4d46dbf30211"
+    for cid in (imm_root, imm_rev):
+        _write_jsonl(
+            imm_dir / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl",
+            [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 100, "output_tokens": 20}],
+        )
+    idb = imm_dir / "conversation_summaries.db"
+    ic = sqlite3.connect(str(idb))
+    ic.execute("PRAGMA journal_mode=WAL")
+    ic.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, parent_conversation_id TEXT, agent_name TEXT)")
+    ic.execute("INSERT INTO conversation_summaries VALUES (?, '', '', '', '')", (imm_root,))
+    ic.commit()
+    ic.close()
+    # Ensure clean store (no active -wal) initially, then simulate a writer committing a new reviewer into a fresh WAL during immutable=1 read.
+    real_open_sql = adapters_mod.open_readonly_sqlite
+    live_writer_holder: list[sqlite3.Connection] = []
+    open_count = {"n": 0}
+
+    @adapters_mod.contextlib.contextmanager
+    def _wal_created_mid_read(p: Path, sroot: Path):
+        with real_open_sql(p, sroot) as c:
+            open_count["n"] += 1
+            if open_count["n"] == 1:
+                w = sqlite3.connect(str(idb))
+                w.execute("PRAGMA journal_mode=WAL")
+                w.execute("PRAGMA wal_autocheckpoint=0")
+                w.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'security-reviewer')", (imm_rev, imm_root))
+                w.commit()
+                live_writer_holder.append(w)
+            yield c
+
+    monkeypatch.setattr(adapters_mod, "open_readonly_sqlite", _wal_created_mid_read)
+    try:
+        res_imm = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{imm_root}"], external_stores={"antigravity": imm_dir}
+        )
+        assert open_count["n"] == 2
+        assert res_imm["payload"]["telemetry_status"] == "auto_collected"
+        assert res_imm["payload"]["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+    finally:
+        monkeypatch.undo()
+        for w in live_writer_holder:
+            w.close()

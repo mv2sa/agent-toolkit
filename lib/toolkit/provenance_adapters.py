@@ -289,6 +289,14 @@ def _regular_file_sig(path: Path) -> tuple[bool, tuple[int, int, int, int] | Non
     return True, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _sqlite_store_sig(path: Path) -> tuple[bool, tuple[Any, Any, Any]]:
+    """Return (ok, (db_sig, wal_sig, jrn_sig)) for consistent read-only SQLite verification."""
+    ok_db, db_sig = _regular_file_sig(path)
+    ok_wal, wal_sig = _regular_file_sig(path.with_name(path.name + "-wal"))
+    ok_jrn, jrn_sig = _regular_file_sig(path.with_name(path.name + "-journal"))
+    return (ok_db and ok_wal and ok_jrn), (db_sig, wal_sig, jrn_sig)
+
+
 @contextlib.contextmanager
 def open_readonly_sqlite(path: Path, store_root: Path) -> Any:
     """Open a SQLite file under store_root with strictly zero writes or checkpoints against the client store."""
@@ -1069,97 +1077,108 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
         """Read bounded lineage for seed conversations only (never scans full table or titles/previews)."""
         db_path = store / "conversation_summaries.db"
         db_present = db_path.is_symlink() or db_path.exists()
-        with open_readonly_sqlite(db_path, store) as conn:
-            if conn is None:
+        for _attempt in range(2):
+            ok_before, sig_before = _sqlite_store_sig(db_path)
+            if not ok_before:
                 return {}, db_present
-            out: dict[str, tuple[str | None, str | None]] = {}
-            truncated = False
-            try:
-                def _fetch_one(cid: str) -> tuple[str | None, str | None] | None:
-                    row = conn.execute(
-                        "SELECT parent_conversation_id, agent_name FROM conversation_summaries "
-                        "WHERE conversation_id = ? LIMIT 1",
-                        (cid,),
-                    ).fetchone()
-                    if row is None:
-                        return None
-                    par_s = str(row[0] or "").strip().lower()
-                    return (
-                        par_s if EXTERNAL_UUID_RE.fullmatch(par_s) else None,
-                        row[1] if isinstance(row[1], str) else None,
-                    )
+            used_immutable = sig_before[1] is None or sig_before[1][2] == 0
+            with open_readonly_sqlite(db_path, store) as conn:
+                if conn is None:
+                    return {}, db_present
+                out: dict[str, tuple[str | None, str | None]] = {}
+                truncated = False
+                try:
+                    def _fetch_one(cid: str) -> tuple[str | None, str | None] | None:
+                        row = conn.execute(
+                            "SELECT parent_conversation_id, agent_name FROM conversation_summaries "
+                            "WHERE conversation_id = ? LIMIT 1",
+                            (cid,),
+                        ).fetchone()
+                        if row is None:
+                            return None
+                        par_s = str(row[0] or "").strip().lower()
+                        return (
+                            par_s if EXTERNAL_UUID_RE.fullmatch(par_s) else None,
+                            row[1] if isinstance(row[1], str) else None,
+                        )
 
-                roots_for_bfs: list[str] = []
-                for sid in seed_ids:
-                    cur = sid
-                    visited = {cur}
-                    for hop in range(_EXTERNAL_MAX_LINEAGE_DEPTH + 1):
-                        if cur not in out:
-                            info = _fetch_one(cur)
-                            if info is None:
+                    roots_for_bfs: list[str] = []
+                    for sid in seed_ids:
+                        cur = sid
+                        visited = {cur}
+                        for hop in range(_EXTERNAL_MAX_LINEAGE_DEPTH + 1):
+                            if cur not in out:
+                                info = _fetch_one(cur)
+                                if info is None:
+                                    break
+                                out[cur] = info
+                            parent = out[cur][0]
+                            if not walk_to_root or not parent or parent in visited:
                                 break
-                            out[cur] = info
-                        parent = out[cur][0]
-                        if not walk_to_root or not parent or parent in visited:
-                            break
-                        if hop >= _EXTERNAL_MAX_LINEAGE_DEPTH:
-                            truncated = True
-                            break
-                        visited.add(parent)
-                        cur = parent
-                    if cur not in roots_for_bfs:
-                        roots_for_bfs.append(cur)
-                if len(set(seed_ids)) > _EXTERNAL_MAX_LINEAGE_NODES or len(out) > _EXTERNAL_MAX_LINEAGE_NODES:
-                    truncated = True
-
-                frontier: list[tuple[str, int]] = [(cid, 0) for cid in roots_for_bfs]
-                seen_parents: set[str] = set()
-                while frontier:
-                    depth = frontier[0][1]
-                    batch: list[str] = []
-                    while frontier and frontier[0][1] == depth and len(batch) < 64:
-                        cid, _ = frontier.pop(0)
-                        if cid not in seen_parents:
-                            seen_parents.add(cid)
-                            batch.append(cid)
-                    if not batch:
-                        continue
-                    remaining = max(0, _EXTERNAL_MAX_LINEAGE_NODES - len(out))
-                    placeholders = ",".join("?" for _ in batch)
-                    # Fetch enough rows to discover both preloaded nodes and potential overflow past remaining.
-                    fetch_limit = len(out) + remaining + 1
-                    rows = conn.execute(
-                        f"SELECT conversation_id, parent_conversation_id, agent_name FROM conversation_summaries "
-                        f"WHERE parent_conversation_id IN ({placeholders}) LIMIT ?",
-                        [*batch, fetch_limit],
-                    ).fetchall()
-                    if len(rows) >= fetch_limit:
+                            if hop >= _EXTERNAL_MAX_LINEAGE_DEPTH:
+                                truncated = True
+                                break
+                            visited.add(parent)
+                            cur = parent
+                        if cur not in roots_for_bfs:
+                            roots_for_bfs.append(cur)
+                    if len(set(seed_ids)) > _EXTERNAL_MAX_LINEAGE_NODES or len(out) > _EXTERNAL_MAX_LINEAGE_NODES:
                         truncated = True
-                    for cid, parent, agent_name in rows:
-                        cid_s = str(cid or "").strip().lower()
-                        if not EXTERNAL_UUID_RE.fullmatch(cid_s):
+
+                    frontier: list[tuple[str, int]] = [(cid, 0) for cid in roots_for_bfs]
+                    seen_parents: set[str] = set()
+                    while frontier:
+                        depth = frontier[0][1]
+                        batch: list[str] = []
+                        while frontier and frontier[0][1] == depth and len(batch) < 64:
+                            cid, _ = frontier.pop(0)
+                            if cid not in seen_parents:
+                                seen_parents.add(cid)
+                                batch.append(cid)
+                        if not batch:
                             continue
-                        if depth >= _EXTERNAL_MAX_LINEAGE_DEPTH:
+                        remaining = max(0, _EXTERNAL_MAX_LINEAGE_NODES - len(out))
+                        placeholders = ",".join("?" for _ in batch)
+                        # Fetch enough rows to discover both preloaded nodes and potential overflow past remaining.
+                        fetch_limit = len(out) + remaining + 1
+                        rows = conn.execute(
+                            f"SELECT conversation_id, parent_conversation_id, agent_name FROM conversation_summaries "
+                            f"WHERE parent_conversation_id IN ({placeholders}) LIMIT ?",
+                            [*batch, fetch_limit],
+                        ).fetchall()
+                        if len(rows) >= fetch_limit:
                             truncated = True
-                            continue
-                        if cid_s not in out:
-                            if len(out) >= _EXTERNAL_MAX_LINEAGE_NODES:
+                        for cid, parent, agent_name in rows:
+                            cid_s = str(cid or "").strip().lower()
+                            if not EXTERNAL_UUID_RE.fullmatch(cid_s):
+                                continue
+                            if depth >= _EXTERNAL_MAX_LINEAGE_DEPTH:
                                 truncated = True
                                 continue
-                            par_s = str(parent or "").strip().lower()
-                            out[cid_s] = (
-                                par_s if EXTERNAL_UUID_RE.fullmatch(par_s) else None,
-                                agent_name if isinstance(agent_name, str) else None,
-                            )
-                        if cid_s not in seen_parents:
-                            frontier.append((cid_s, depth + 1))
-            except sqlite3.Error:
-                return {}, True
+                            if cid_s not in out:
+                                if len(out) >= _EXTERNAL_MAX_LINEAGE_NODES:
+                                    truncated = True
+                                    continue
+                                par_s = str(parent or "").strip().lower()
+                                out[cid_s] = (
+                                    par_s if EXTERNAL_UUID_RE.fullmatch(par_s) else None,
+                                    agent_name if isinstance(agent_name, str) else None,
+                                )
+                            if cid_s not in seen_parents:
+                                frontier.append((cid_s, depth + 1))
+                except sqlite3.Error:
+                    return {}, True
+            if used_immutable:
+                ok_after, sig_after = _sqlite_store_sig(db_path)
+                if not ok_after or sig_after != sig_before:
+                    # A writer modified the store or created a WAL during the immutable=1 read; retry via snapshot or fail closed.
+                    continue
             return out, truncated
+        return {}, True
 
     @classmethod
     def _extract_tokens(cls, rec: dict[str, Any]) -> tuple[dict[str, int] | None, bool]:
-        """Return (tokens_dict|None, is_corrupt). Any null, non-int, or negative supplied counter marks corrupt."""
+        """Return (tokens_dict|None, is_corrupt). Requires both input_tokens and output_tokens when any counter is supplied."""
         present = False
         tok = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
         for raw_key, dest_key in cls._TOKEN_FIELDS:
@@ -1169,7 +1188,11 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
                     return None, True
                 tok[dest_key] = int(val)
                 present = True
-        return (tok if present else None), False
+        if not present:
+            return None, False
+        if "input_tokens" not in rec or "output_tokens" not in rec:
+            return None, True
+        return tok, False
 
     def _parse_transcript(
         self,
@@ -1200,10 +1223,13 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
                 if ts_ms is not None:
                     user_turns.append((ts_ms, _hash_id(f"{key}:{step_key}")))
                 continue
-            if rtype != "PLANNER_RESPONSE" or ts_ms is None:
+            if rtype != "PLANNER_RESPONSE":
                 continue
             outcome = self._STATUS_TO_OUTCOME.get(str(rec.get("status") or "").upper())
             if outcome is None:
+                continue
+            if ts_ms is None:
+                scan_stats["truncated"] = True
                 continue
             raw_model = rec.get("model") if isinstance(rec.get("model"), str) else ""
             stripped = raw_model.strip()
