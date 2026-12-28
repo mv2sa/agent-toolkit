@@ -169,6 +169,8 @@ class _Frame:
     closed: bool = False
     summary_seen: bool = False
     in_scope: bool = False
+    item_layout: bool = False
+    boundary: bool = False
 
 
 _BOUNDARIES = set("""
@@ -191,32 +193,32 @@ _VISIBLE_VALUES = {
 _HIDDEN_VALUES = {"display": {"none"}, "visibility": {"hidden", "collapse"}, "content-visibility": {"hidden"}}
 
 
-def _hiding_value(name, tokens) -> bool | None:
+def _style_value(name, tokens) -> str | float | None:
     """Return None for unsupported values so they cannot cancel a known declaration."""
     values = [token for token in tokens if token.type != "whitespace"]
     if len(values) != 1:
         return None
     value = values[0]
     if name == "opacity" and value.type in {"number", "percentage"}:
-        return value.value <= 0
+        return value.value
     if value.type == "ident":
-        if value.lower_value in _HIDDEN_VALUES.get(name, ()):
-            return True
-        if value.lower_value in _VISIBLE_VALUES[name] or value.lower_value in {
+        if value.lower_value in _HIDDEN_VALUES.get(name, ()) or value.lower_value in _VISIBLE_VALUES[name]:
+            return value.lower_value
+        if value.lower_value in {
             "initial", "inherit", "unset", "revert", "revert-layer",
         }:
-            return False
+            return value.lower_value
     return None
 
 
-def _hidden_inline(attributes, svg: bool) -> bool:
+def _inline_layout(attributes, svg: bool) -> tuple[bool, str | None]:
     # Presentation attributes have lower precedence than inline declarations.
     winners = {}
     if svg:
         for name in ("display", "visibility", "opacity"):
             if name in attributes:
                 tokens = tinycss2.parse_component_value_list(attributes[name], skip_comments=True)
-                winners[name] = _hiding_value(name, tokens)
+                winners[name] = _style_value(name, tokens)
     important = set()
     style = attributes.get("style", "")
     for item in tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True):
@@ -225,12 +227,16 @@ def _hidden_inline(attributes, svg: bool) -> bool:
         name = item.lower_name
         if name in important and not item.important:
             continue
-        hidden = _hiding_value(name, item.value)
-        if hidden is not None:
-            winners[name] = hidden
+        value = _style_value(name, item.value)
+        if value is not None:
+            winners[name] = value
             if item.important:
                 important.add(name)
-    return any(winners.values())
+    opacity = winners.get("opacity")
+    hidden = (isinstance(opacity, (float, int)) and opacity <= 0) or any(
+        winners.get(name) in values for name, values in _HIDDEN_VALUES.items()
+    )
+    return hidden, winners.get("display")
 
 
 class _VisibleText(HTMLParser):
@@ -251,27 +257,31 @@ class _VisibleText(HTMLParser):
         summary = tag == "summary" and not parent.summary_seen
         parent.summary_seen |= summary
         svg = tag in _SVG
+        style_hidden, display = _inline_layout(attributes, svg)
         hidden = (
-            parent.hidden or (parent.closed and not summary)
+            parent.hidden or style_hidden or (parent.closed and not summary)
             or tag in {"head", "select", "textarea"}
             or (svg and tag not in {"svg", "g"} and tag not in _SVG_TEXT)
             or (tag in {"tspan", "textpath"} and parent.tag not in _SVG_TEXT)
             or (tag == "input" and attributes.get("type", "").lower() == "hidden")
             or "hidden" in attributes or attributes.get("aria-hidden", "").lower() == "true"
             or (tag == "dialog" and "open" not in attributes)
-            or _hidden_inline(attributes, svg)
         )
         if self.before_id and element_id == self.before_id:
             if hidden:
                 raise Rejection("visibility", "hidden-boundary")
             self.boundary_seen = True
-        if not hidden and tag in _BOUNDARIES:
+        # Each direct flex/grid item is a separate box. Its inline descendants
+        # still form continuous words and numbers.
+        item_layout = display in {"flex", "inline-flex", "grid", "inline-grid"}
+        boundary = not hidden and (parent.item_layout or tag in _BOUNDARIES or display in {"block", "grid", "flex"})
+        if boundary:
             self.parts.append(" ")
         if tag in _VOID:
             return
         closed = tag == "details" and "open" not in attributes
         in_scope = parent.in_scope or element_id == self.scope_id
-        self.stack.append(_Frame(tag, hidden, closed, in_scope=in_scope))
+        self.stack.append(_Frame(tag, hidden, closed, in_scope=in_scope, item_layout=item_layout, boundary=boundary))
 
     def handle_endtag(self, tag):
         # html5lib serializes some void elements, including wbr, with an end tag.
@@ -280,7 +290,7 @@ class _VisibleText(HTMLParser):
         if self.stack[-1].tag != tag:
             raise Rejection("visibility", "unbalanced")
         frame = self.stack.pop()
-        if not frame.hidden and tag in _BOUNDARIES:
+        if frame.boundary:
             self.parts.append(" ")
 
     def handle_data(self, data):

@@ -142,6 +142,22 @@ def test_structural_fact_boundaries(markup):
     assert visible_text(markup) == "15 online"
 
 
+@pytest.mark.parametrize("display", ["flex", "inline-flex", "grid", "inline-grid"])
+def test_layout_items_separate_facts_but_preserve_inline_text(display):
+    markup = (
+        f'<div style="display:{display};gap:1rem">'
+        "<span>1<b>5</b></span><span>on<em>line</em></span></div>"
+    )
+    assert visible_text(markup) == "15 online"
+    assert has_visible_fact(markup, "15", "online")
+
+
+def test_layout_boundaries_follow_display_winner():
+    children = "<span>1</span><span>15 online</span>"
+    assert visible_text(f'<div style="display:flex;display:block">{children}</div>') == "115 online"
+    assert visible_text(f'<div style="display:grid!important;display:block">{children}</div>') == "1 15 online"
+
+
 @pytest.mark.parametrize("style, visible", [
     ("display:none; display:block", True),
     ("visibility:hidden; visibility:visible", True),
