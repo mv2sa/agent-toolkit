@@ -30,7 +30,11 @@ def _strip_git_line_ending(raw: bytes) -> bytes:
 
 
 def _run_git(
-    repo: Path, args: list[str], *, cwd_fd: int | None = None
+    repo: Path,
+    args: list[str],
+    *,
+    cwd_fd: int | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
     use_fd = cwd_fd is not None and hasattr(os, "fchdir")
     if use_fd:
@@ -42,6 +46,8 @@ def _run_git(
         "text": False,
         "check": False,
     }
+    if env is not None:
+        run_kwargs["env"] = env
     if use_fd:
         assert cwd_fd is not None
 
@@ -234,6 +240,7 @@ def inspect_delivery_state(repo: Path) -> dict:
     scan_root: Path | None = None
     toplevel_err: str | None = None
     root_binding_err: str | None = None
+    env_work_tree = os.environ.get("GIT_WORK_TREE")
 
     try:
         initial_id = _fd_identity(initial_fd)
@@ -260,13 +267,16 @@ def inspect_delivery_state(repo: Path) -> dict:
                         root_binding_err = open_err or "failed to open worktree root"
                     else:
                         opened_id = _fd_identity(opened_fd)
-                        identity_ok = True
                         if candidate == repo:
                             identity_ok = opened_id == initial_id
                         elif repo.is_relative_to(candidate):
                             identity_ok = _subdir_matches_identity(
                                 opened_fd, repo.relative_to(candidate), initial_id
                             )
+                        elif env_work_tree is not None:
+                            identity_ok = True
+                        else:
+                            identity_ok = False
                         if not identity_ok:
                             os.close(opened_fd)
                             root_binding_err = (
@@ -277,15 +287,21 @@ def inspect_delivery_state(repo: Path) -> dict:
                             root_fd = opened_fd
                             root_id = opened_id
 
+        pinned_env: dict[str, str] | None = None
+        if env_work_tree is not None and scan_root is not None:
+            pinned_env = {**os.environ, "GIT_WORK_TREE": os.fsdecode(scan_root)}
+
         status, status_err = _run_git(
             repo,
             ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
             cwd_fd=initial_fd,
+            env=pinned_env,
         )
         branches, branches_err = _run_git(
             repo,
             ["branch", "--no-column", "--format=%(refname:short)"],
             cwd_fd=initial_fd,
+            env=pinned_env,
         )
 
         changed_raw: list[bytes] = []
@@ -351,6 +367,24 @@ def inspect_delivery_state(repo: Path) -> dict:
                                     )
                             finally:
                                 os.close(verify_repo_fd)
+                if env_work_tree is not None:
+                    wt_path = Path(env_work_tree)
+                    try:
+                        wt_st = (
+                            os.stat(wt_path)
+                            if wt_path.is_absolute()
+                            else os.stat(wt_path, dir_fd=initial_fd)
+                        )
+                    except OSError as exc:
+                        errors.append(
+                            f"worktree root became inaccessible during inspection: {exc}"
+                        )
+                    else:
+                        if (wt_st.st_dev, wt_st.st_ino) != root_id:
+                            errors.append(
+                                f"worktree root changed during inspection: "
+                                f"{_json_safe(os.fsencode(wt_path))}"
+                            )
                 for rel_raw in scan_targets:
                     hit, scan_err = _scan_file_for_secret(root_fd, rel_raw)
                     if scan_err is not None:

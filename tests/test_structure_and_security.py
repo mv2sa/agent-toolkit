@@ -1862,6 +1862,79 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert subdir_move_res["ok"] is False
     assert any("invocation directory moved during inspection" in err for err in subdir_move_res["errors"])
 
+    # 1c-septies. Retargeting a GIT_WORK_TREE symlink after `rev-parse` must fail closed and never
+    # let `git status` inspect the new target while scanning the original descriptor.
+    wt_git_repo = tmp_path / "wt-symlink-git"
+    _init_disposable_repo(wt_git_repo)
+    wt_a = tmp_path / "wt-target-a"
+    wt_a.mkdir()
+    wt_b = tmp_path / "wt-target-b"
+    wt_b.mkdir()
+    (wt_b / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    wt_link = tmp_path / "wt-link"
+    wt_link.symlink_to(wt_a)
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_DIR", str(wt_git_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(wt_link))
+    real_run_git_wt = check_delivery_state._run_git
+    wt_retargeted = False
+
+    def retarget_wt_symlink_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
+        nonlocal wt_retargeted
+        res = real_run_git_wt(repo_arg, args, *a, **kw)
+        if not wt_retargeted and args and args[0] == "rev-parse":
+            wt_retargeted = True
+            wt_link.unlink()
+            wt_link.symlink_to(wt_b)
+        return res
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", retarget_wt_symlink_after_revparse)
+    wt_retarget_res = check_delivery_state.inspect_delivery_state(wt_git_repo)
+    monkeypatch.undo()
+    assert wt_retargeted is True
+    assert wt_retarget_res["ok"] is False
+    assert any("worktree root changed during inspection" in err for err in wt_retarget_res["errors"])
+
+    # 1c-octies. Invocation root renamed during `rev-parse` and returned path replaced with a clean
+    # directory before binding (without GIT_WORK_TREE) must fail closed, not accept unrelated root.
+    rename_during_repo = tmp_path / "rename-during-revparse"
+    _init_disposable_repo(rename_during_repo)
+    (rename_during_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    clean_replacement = tmp_path / "rename-during-clean"
+    _init_disposable_repo(clean_replacement)
+    (clean_replacement / "secret.txt").write_text("harmless\n", encoding="utf-8")
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run_git_rename = check_delivery_state._run_git
+    renamed_during = False
+    renamed_path = tmp_path / "rename-during-moved"
+    aside_path = tmp_path / "rename-during-aside"
+
+    def rename_during_revparse(repo_arg: Path, args: list[str], *a, **kw):
+        nonlocal renamed_during
+        if not renamed_during and args and args[0] == "rev-parse":
+            renamed_during = True
+            rename_during_repo.rename(renamed_path)
+            res = real_run_git_rename(repo_arg, args, *a, **kw)
+            renamed_path.rename(aside_path)
+            clean_replacement.rename(renamed_path)
+            return res
+        return real_run_git_rename(repo_arg, args, *a, **kw)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", rename_during_revparse)
+    rename_during_res = check_delivery_state.inspect_delivery_state(rename_during_repo)
+    monkeypatch.undo()
+    assert renamed_during is True
+    assert rename_during_res["ok"] is False
+    assert any("worktree root changed during inspection" in err for err in rename_during_res["errors"])
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"
