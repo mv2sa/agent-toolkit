@@ -3,8 +3,8 @@
 These rules govern changes to **this repository itself** (distinct from `global/AGENTS.md`, which is installed on user machines).
 
 ## 1. Public-First & Zero Personal / Third-Party Migration Baggage
-- This is a clean, standalone public OpenCode V2 toolkit. Never add references to `oh-my-opencode-slim`, `opencode-patches`, personal filesystem paths (`/home/<user>/`), private credentials, raw session transcripts, or opinionated personal provider bans in runtime code (`bin/`, `lib/`), `configs/`, `agents/`, `global/`, `README.md`, or `tests/test_toolkit_cli.py`.
-- Keep doctor and installer checks **generic** (e.g., sibling `opencode.jsonc` shadowing, legacy `config.json`, invalid V2 policies, symlink/checksum drift, skill isolation) — never hardcode third-party plugin migrations or personal workstation history.
+- This is a clean, standalone public OpenCode V2 toolkit. Keep code, configs, tests and documentation free of third-party migration history, personal filesystem paths, private credentials, raw session transcripts and personal provider bans.
+- Keep doctor and installer checks **generic** (e.g., sibling `opencode.jsonc` shadowing, legacy `config.json`, invalid V2 policies, symlink/checksum drift, skill isolation). Never hardcode third-party plugin migrations or personal workstation history.
 - *(Exception: `skills/profiles/extensions/openchamber-extension/` legitimately references the public repository `mv2sa/omos-queues` by name.)*
 
 ## 2. Provider- & Model-Agnostic Shipped Defaults
@@ -17,11 +17,14 @@ These rules govern changes to **this repository itself** (distinct from `global/
 - Never introduce deprecated V1 keys (`agent`, `disable`, `snapshot`, `autoupdate`, `provider`, `plugin`, `mcp.servers.*.enabled`, `maxSteps`, `permission:`).
 
 ## 4. Evidence-Gated Changes (Always Benchmark Behavior Changes)
-- Do not add or materially alter `agents/*.md`, `skills/`, or `global/AGENTS.md` behavioral rules without matched benchmark evidence (`gpt-6-luna#high` & `gpt-6.2-sol#high` no-hint outcome and/or non-nudged trigger eval) — or an explicit note in the PR explaining why behavior, trigger precision, and standing token overhead are unchanged.
+- **Global tier:** Changes to `global/AGENTS.md`, `skills/core/` or default `agents/*.md` behavior require strict, matched no-hint Harbor comparisons on `gpt-6-luna#high` and `gpt-6.2-sol#high`, plus non-nudged trigger and restraint checks where applicable.
+- **Opt-in tier:** Only repo-attached `skills/profiles/` skills with zero global standing tokens qualify for deterministic offline lint, non-nudged trigger evaluation (0 routine-edit false positives) and a bounded matched smoke test with explicit limitations. Promotion to global use requires the global tier. For non-behavioral changes explain unchanged behavior, trigger precision and standing tokens in the PR.
+- **Before any live run**, check writability and free MiB on persistent scratch storage. **Before any multi-model or full matrix run or expensive model use**, pass a cheap single-model canary (normally 4 Luna slots across 2 cases) through validation, leak detection and scoring with zero rejections, false negatives on valid outputs or leaks. Stop on failure. See [benchmark gates](CONTRIBUTING.md#keeping-benchmark-tests-simple-and-valid).
 - Never re-introduce any rejected skill or agent recorded in `manifests/skill-decisions.json` (CI-blocked) without new control-beating benchmark data.
 
 ## 5. Pull Request Hygiene & Verification
 - Every PR must fill out `.github/PULL_REQUEST_TEMPLATE.md`, pass the full offline test suite (`uv run --project benchmarks pytest tests -q`), and include exact verification commands + exit outcomes.
+- Generate `## Provenance` verbatim with `bin/toolkit provenance collect --format markdown` (saving the existing PR body and passing `--prior-body <file>` on follow-up fix rounds to preserve revision history; adding `--dev` / `--review-pass` when authoring outside OpenCode, or `--manual-only` when no AI models were used) rather than hand-rewriting it into prose; keep round-by-round review narratives in a separate section.
 - Run a bounded local independent review (`@security-reviewer` for `bin/`, `lib/`, installer/config/benchmark trust boundaries; `@reviewer` for multi-file refactors), **wait for GitHub Copilot PR code review (`copilot-pull-request-reviewer`)**, and resolve all actionable findings and review threads before merging.
 
 ## 6. Companion Extension Contract Sync (`mv2sa/agent-toolkit-companion`)
