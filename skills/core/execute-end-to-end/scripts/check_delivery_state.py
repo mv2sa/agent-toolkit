@@ -72,7 +72,15 @@ def _parse_porcelain_z(output: bytes) -> tuple[list[bytes], list[bytes]]:
     return changed_files, untracked_files
 
 
-def _scan_file_for_secret(scan_root: Path, rel_raw: bytes) -> tuple[bool, str | None]:
+def _open_scan_root(scan_root: Path) -> tuple[int | None, str | None]:
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        return os.open(scan_root, dir_flags), None
+    except OSError as exc:
+        return None, f"failed to open worktree root {_json_safe(os.fsencode(scan_root))}: {exc}"
+
+
+def _scan_file_for_secret(root_fd: int, rel_raw: bytes) -> tuple[bool, str | None]:
     rel_path = Path(os.fsdecode(rel_raw))
     if rel_path.is_absolute() or not rel_path.parts or ".." in rel_path.parts:
         return False, f"refusing to scan path outside worktree: {_json_safe(rel_raw)}"
@@ -81,11 +89,8 @@ def _scan_file_for_secret(scan_root: Path, rel_raw: bytes) -> tuple[bool, str | 
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     nonblock = getattr(os, "O_NONBLOCK", 0)
 
-    try:
-        cur_fd = os.open(scan_root, dir_flags)
-    except OSError as exc:
-        return False, f"failed to open worktree root for {_json_safe(rel_raw)}: {exc}"
-
+    cur_fd = root_fd
+    owns_cur_fd = False
     try:
         for parent in rel_path.parts[:-1]:
             try:
@@ -94,8 +99,10 @@ def _scan_file_for_secret(scan_root: Path, rel_raw: bytes) -> tuple[bool, str | 
                 if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
                     return False, None
                 return False, f"failed to scan {_json_safe(rel_raw)}: {exc}"
-            os.close(cur_fd)
+            if owns_cur_fd:
+                os.close(cur_fd)
             cur_fd = next_fd
+            owns_cur_fd = True
 
         leaf = rel_path.parts[-1]
         try:
@@ -106,22 +113,33 @@ def _scan_file_for_secret(scan_root: Path, rel_raw: bytes) -> tuple[bool, str | 
             return False, f"failed to scan {_json_safe(rel_raw)}: {exc}"
 
         try:
+            fst = os.fstat(leaf_fd)
+        except OSError as exc:
+            os.close(leaf_fd)
+            return False, f"failed to scan {_json_safe(rel_raw)}: {exc}"
+
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > 512_000:
+            os.close(leaf_fd)
+            return False, None
+
+        try:
             fh = os.fdopen(leaf_fd, "rb")
+        except OSError as exc:
+            os.close(leaf_fd)
+            return False, f"failed to scan {_json_safe(rel_raw)}: {exc}"
         except BaseException:
             os.close(leaf_fd)
             raise
 
         try:
             with fh:
-                fst = os.fstat(fh.fileno())
-                if not stat.S_ISREG(fst.st_mode) or fst.st_size > 512_000:
-                    return False, None
                 txt = fh.read().decode("utf-8", errors="ignore")
                 return bool(SECRET_RE.search(txt)), None
         except OSError as exc:
             return False, f"failed to scan {_json_safe(rel_raw)}: {exc}"
     finally:
-        os.close(cur_fd)
+        if owns_cur_fd:
+            os.close(cur_fd)
 
 
 def inspect_delivery_state(repo: Path) -> dict:
@@ -167,13 +185,21 @@ def inspect_delivery_state(repo: Path) -> dict:
             scan_root = Path(os.fsdecode(raw_toplevel)).resolve()
 
     secret_hits: list[str] = []
-    if can_scan:
-        for rel_raw in dict.fromkeys([*changed_raw, *untracked_raw]):
-            hit, scan_err = _scan_file_for_secret(scan_root, rel_raw)
-            if scan_err is not None:
-                errors.append(scan_err)
-            elif hit:
-                secret_hits.append(_json_safe(rel_raw))
+    scan_targets = list(dict.fromkeys([*changed_raw, *untracked_raw]))
+    if can_scan and scan_targets:
+        root_fd, root_err = _open_scan_root(scan_root)
+        if root_err is not None or root_fd is None:
+            errors.append(root_err or "failed to open worktree root")
+        else:
+            try:
+                for rel_raw in scan_targets:
+                    hit, scan_err = _scan_file_for_secret(root_fd, rel_raw)
+                    if scan_err is not None:
+                        errors.append(scan_err)
+                    elif hit:
+                        secret_hits.append(_json_safe(rel_raw))
+            finally:
+                os.close(root_fd)
 
     return {
         "ok": len(errors) == 0 and len(secret_hits) == 0,

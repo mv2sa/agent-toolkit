@@ -1634,11 +1634,74 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         return fd
 
     monkeypatch.setattr(check_delivery_state.os, "open", swap_parent_after_open)
-    hit, scan_err = check_delivery_state._scan_file_for_secret(swap_repo, b"sub/config.txt")
+    swap_root_fd, swap_root_err = check_delivery_state._open_scan_root(swap_repo)
+    assert swap_root_err is None and swap_root_fd is not None
+    try:
+        hit, scan_err = check_delivery_state._scan_file_for_secret(swap_root_fd, b"sub/config.txt")
+    finally:
+        os.close(swap_root_fd)
     monkeypatch.undo()
     assert swapped is True
     assert scan_err is None
     assert hit is False
+
+    # 1c. Root symlink substitution: opening a symlinked root fails closed, and swapping the root
+    # between scanned files keeps the retained root_fd pinned to the original worktree.
+    root_link = tmp_path / "root-symlink"
+    root_link.symlink_to(outside)
+    bad_root_fd, bad_root_err = check_delivery_state._open_scan_root(root_link)
+    assert bad_root_fd is None
+    assert bad_root_err is not None and "failed to open worktree root" in bad_root_err
+
+    root_swap_repo = tmp_path / "root-swap-repo"
+    _init_disposable_repo(root_swap_repo)
+    (root_swap_repo / "a_first.txt").write_text("clean first\n", encoding="utf-8")
+    (root_swap_repo / "config.txt").write_text("clean second\n", encoding="utf-8")
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_scan_file = check_delivery_state._scan_file_for_secret
+    root_swapped = False
+    moved_root = tmp_path / "moved-root-swap-repo"
+
+    def swap_root_between_files(root_fd: int, rel_raw: bytes):
+        nonlocal root_swapped
+        res = real_scan_file(root_fd, rel_raw)
+        if not root_swapped and rel_raw == b"a_first.txt":
+            root_swapped = True
+            root_swap_repo.rename(moved_root)
+            root_swap_repo.symlink_to(outside)
+        return res
+
+    monkeypatch.setattr(check_delivery_state, "_scan_file_for_secret", swap_root_between_files)
+    root_swap_res = check_delivery_state.inspect_delivery_state(root_swap_repo)
+    monkeypatch.undo()
+    assert root_swapped is True
+    assert root_swap_res["ok"] is True
+    assert root_swap_res["errors"] == []
+    assert root_swap_res["secret_hits"] == []
+
+    # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
+    # scanning and still emits valid JSON while scanning remaining files.
+    dir_entry_repo = tmp_path / "dir-entry-repo"
+    _init_disposable_repo(dir_entry_repo)
+    (dir_entry_repo / "unstaged.txt").unlink()
+    (dir_entry_repo / "unstaged.txt").mkdir()
+    (dir_entry_repo / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    dir_entry_proc = subprocess.run(
+        [sys.executable, str(script), str(dir_entry_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert dir_entry_proc.returncode == 2, dir_entry_proc.stdout + dir_entry_proc.stderr
+    dir_entry_data = json.loads(dir_entry_proc.stdout)
+    assert dir_entry_data["ok"] is False
+    assert dir_entry_data["errors"] == []
+    assert "unstaged.txt" in dir_entry_data["changed_files"]
+    assert dir_entry_data["secret_hits"] == ["both.txt"]
 
     # 2. Staged deletion + untracked replacement at same path deduplicates secret_hits.
     dup_repo = tmp_path / "dup-repo"
