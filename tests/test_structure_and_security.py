@@ -3102,6 +3102,15 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert wild_res["ok"] is True
         assert wild_res["errors"] == []
 
+        # Trusted tilde-expanded `safe.directory = ~/...` allows inspection (via `git config --path`).
+        tilde_cfg = tmp_path / "safe-tilde.cfg"
+        tilde_cfg.write_text("[safe]\n\tdirectory = ~/evil-repo\n", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(evil_parent))
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tilde_cfg))
+        tilde_res = check_delivery_state.inspect_delivery_state(evil_repo)
+        assert tilde_res["ok"] is True
+        assert tilde_res["errors"] == []
+
         # Exact trusted `safe.directory` also allows inspection.
         exact_cfg = tmp_path / "safe-exact.cfg"
         exact_cfg.write_text(f"[safe]\n\tdirectory = {evil_repo}\n", encoding="utf-8")

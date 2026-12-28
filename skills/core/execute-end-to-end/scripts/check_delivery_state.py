@@ -582,7 +582,7 @@ def _query_safe_directories(
             try:
                 proc, err = _run_git(
                     Path(empty_dir),
-                    ["config", "--includes", "-z", "--get-all", "safe.directory"],
+                    ["config", "--path", "--includes", "-z", "--get-all", "safe.directory"],
                     cwd_fd=empty_fd,
                     env=safe_env,
                 )
