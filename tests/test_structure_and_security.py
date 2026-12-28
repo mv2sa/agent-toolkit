@@ -2268,6 +2268,70 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert root_sar_res["errors"] == []
     assert "both.txt" in root_sar_res["secret_hits"]
 
+    # 3i. `.git`-only swap-and-restore during `git status` with a matching replacement index:
+    # descriptor-backed `GIT_DIR` must still read the original `.git` and catch the secret.
+    if os.name != "nt":
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        real_run_git_dotgit = check_delivery_state._run_git
+        dotgit_swapped = False
+        dotgit_moved = tmp_path / "dotgit-sar-moved"
+
+        def swap_and_restore_dotgit_during_status(repo_arg: Path, args: list[str], *a, **kw):
+            nonlocal dotgit_swapped
+            if not dotgit_swapped and args and args[0] == "status":
+                dotgit_swapped = True
+                (root_sar_a / ".git").rename(dotgit_moved)
+                (root_sar_b / ".git").rename(root_sar_a / ".git")
+                try:
+                    return real_run_git_dotgit(repo_arg, args, *a, **kw)
+                finally:
+                    (root_sar_a / ".git").rename(root_sar_b / ".git")
+                    dotgit_moved.rename(root_sar_a / ".git")
+            return real_run_git_dotgit(repo_arg, args, *a, **kw)
+
+        monkeypatch.setattr(check_delivery_state, "_run_git", swap_and_restore_dotgit_during_status)
+        dotgit_sar_res = check_delivery_state.inspect_delivery_state(root_sar_a)
+        monkeypatch.undo()
+        assert dotgit_swapped is True
+        assert dotgit_sar_res["ok"] is False
+        assert dotgit_sar_res["errors"] == []
+        assert "both.txt" in dotgit_sar_res["secret_hits"]
+
+        # 3j. Root swap-and-restore during `git status` with relative `GIT_INDEX_FILE=.git/index`:
+        # anchoring relative Git env paths to retained `initial_fd` must still read the original index.
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
+        real_run_git_idx = check_delivery_state._run_git
+        idx_swapped = False
+        idx_moved = tmp_path / "idx-sar-moved"
+
+        def swap_and_restore_root_with_rel_index(repo_arg: Path, args: list[str], *a, **kw):
+            nonlocal idx_swapped
+            if not idx_swapped and args and args[0] == "status":
+                idx_swapped = True
+                root_sar_a.rename(idx_moved)
+                root_sar_b.rename(root_sar_a)
+                try:
+                    return real_run_git_idx(repo_arg, args, *a, **kw)
+                finally:
+                    root_sar_a.rename(root_sar_b)
+                    idx_moved.rename(root_sar_a)
+            return real_run_git_idx(repo_arg, args, *a, **kw)
+
+        monkeypatch.setattr(check_delivery_state, "_run_git", swap_and_restore_root_with_rel_index)
+        idx_sar_res = check_delivery_state.inspect_delivery_state(root_sar_a)
+        monkeypatch.undo()
+        assert idx_swapped is True
+        assert idx_sar_res["ok"] is False
+        assert idx_sar_res["errors"] == []
+        assert "both.txt" in idx_sar_res["secret_hits"]
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"

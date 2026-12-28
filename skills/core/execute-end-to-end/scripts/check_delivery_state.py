@@ -210,6 +210,14 @@ def _fd_identity(fd: int) -> tuple[int, int]:
     return (st.st_dev, st.st_ino)
 
 
+def _fd_dir_path(fd: int) -> Path | None:
+    for prefix in ("/proc/self/fd", "/dev/fd"):
+        candidate = Path(f"{prefix}/{fd}")
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 _C_UNESCAPE_MAP: dict[bytes, bytes] = {
     b"a": b"\a",
     b"b": b"\b",
@@ -490,35 +498,37 @@ def inspect_delivery_state(repo: Path) -> dict:
                             git_dir_path = gd_candidate
 
                 if root_binding_err is None and git_dir_fd is not None and git_dir_path is not None:
-                    pinned_env = dict(os.environ)
-                    if (
-                        scan_root is not None
-                        and git_dir_path == scan_root / ".git"
-                        and _subdir_matches_identity(root_fd, Path(".git"), git_dir_id)
-                    ):
-                        # Bind `.git` directly relative to `cwd_fd=root_fd` so root swap-and-restore
-                        # cannot redirect Git metadata to a replacement repository's index.
-                        pinned_env["GIT_DIR"] = ".git"
-                    elif os.path.isdir(f"/proc/self/fd/{git_dir_fd}"):
-                        pinned_env["GIT_DIR"] = f"/proc/self/fd/{git_dir_fd}"
-                        extra_pass_fds = (git_dir_fd,)
+                    gd_fd_path = _fd_dir_path(git_dir_fd)
+                    init_fd_path = _fd_dir_path(initial_fd)
+                    if gd_fd_path is None or init_fd_path is None:
+                        root_binding_err = (
+                            "cannot bind git metadata to retained file descriptors on this platform"
+                        )
                     else:
-                        pinned_env["GIT_DIR"] = os.fsdecode(git_dir_path)
-                    pinned_env["GIT_WORK_TREE"] = "."
-                    for env_var in ("GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
-                        val = pinned_env.get(env_var)
-                        if val and not Path(val).is_absolute():
-                            pinned_env[env_var] = os.fsdecode(repo / val)
-                    alt_objs = pinned_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-                    if alt_objs:
-                        try:
-                            pinned_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = _rebase_git_alt_odb(
-                                alt_objs, repo
-                            )
-                        except ValueError as exc:
-                            root_binding_err = str(exc)
-                    if root_binding_err is None:
-                        git_cwd_fd = root_fd
+                        pinned_env = dict(os.environ)
+                        pinned_env["GIT_DIR"] = os.fsdecode(gd_fd_path)
+                        pinned_env["GIT_WORK_TREE"] = "."
+                        pass_fd_list: list[int] = [git_dir_fd]
+                        uses_initial_fd = False
+                        for env_var in ("GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+                            val = pinned_env.get(env_var)
+                            if val and not Path(val).is_absolute():
+                                pinned_env[env_var] = os.fsdecode(init_fd_path / val)
+                                uses_initial_fd = True
+                        alt_objs = pinned_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                        if alt_objs:
+                            try:
+                                pinned_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = _rebase_git_alt_odb(
+                                    alt_objs, init_fd_path
+                                )
+                                uses_initial_fd = True
+                            except ValueError as exc:
+                                root_binding_err = str(exc)
+                        if root_binding_err is None:
+                            if uses_initial_fd and initial_fd not in pass_fd_list:
+                                pass_fd_list.append(initial_fd)
+                            extra_pass_fds = tuple(pass_fd_list)
+                            git_cwd_fd = root_fd
 
         status, status_err = _run_git(
             repo,
