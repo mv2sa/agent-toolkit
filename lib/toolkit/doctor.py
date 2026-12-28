@@ -44,11 +44,15 @@ def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> 
 
 
 def _is_valid_profile_id(profile: Any) -> bool:
-    """Match attach_profile's basename-only profile ID validation (no traversal, NULs, or >255B)."""
+    """Match attach_profile's basename-only profile ID validation (no traversal, NULs, surrogates, or >255B)."""
+    if not isinstance(profile, str) or not profile:
+        return False
+    try:
+        encoded = profile.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     return (
-        isinstance(profile, str)
-        and bool(profile)
-        and len(profile.encode("utf-8")) <= 255
+        len(encoded) <= 255
         and "/" not in profile
         and "\\" not in profile
         and "\x00" not in profile
@@ -57,17 +61,22 @@ def _is_valid_profile_id(profile: Any) -> bool:
 
 
 def _is_valid_attachment_key(repo_key: Any) -> bool:
-    return (
-        isinstance(repo_key, str)
-        and bool(repo_key)
-        and "\x00" not in repo_key
-        and Path(repo_key).is_absolute()
-    )
+    if not isinstance(repo_key, str) or not repo_key or "\x00" in repo_key:
+        return False
+    try:
+        repo_key.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return Path(repo_key).is_absolute()
 
 
 def _validate_attached_rel_path(check_root: Path, rel_posix: str) -> str | None:
     """Validate that an attached managed path stays inside check_root without symlinked parents."""
     if "\x00" in rel_posix:
+        return f"unsafe relative path {rel_posix!r}"
+    try:
+        rel_posix.encode("utf-8")
+    except UnicodeEncodeError:
         return f"unsafe relative path {rel_posix!r}"
     rel = Path(rel_posix)
     if not rel.parts or rel.is_absolute() or ".." in rel.parts:
