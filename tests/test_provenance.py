@@ -1735,3 +1735,71 @@ def test_external_client_declarations_upstream_format_and_canonical_markdown_ref
     manual_fix_up = render_upstream_models_markdown(manual_fix_after_ai["payload"])
     assert f"- **Development:** manual only at HEAD `{head2[:7]}` (earlier revisions: `openai/gpt-6.3-astra#high`)\n" in manual_fix_up
 
+    #    (f) Malformed --review-pass without '=' containing a secret/path fails with sanitized privacy error (never echoes secret).
+    secret_no_eq = "sk-" + "1234567890abcdefghijklmno"
+    with pytest.raises(ValueError, match="secret-like token") as exc_secret:
+        collect_pr_provenance(repo=repo, base_ref="main", review_pass_declarations=[secret_no_eq])
+    assert secret_no_eq not in str(exc_secret.value)
+
+    path_no_eq = "/home/" + "alice/private"
+    with pytest.raises(ValueError, match="local filesystem path") as exc_path:
+        collect_pr_provenance(repo=repo, base_ref="main", review_pass_declarations=[path_no_eq])
+    assert path_no_eq not in str(exc_path.value)
+
+    #    (g) Human-only mixed reviews (self_review + independent_human) fail closed consistently for both
+    #        --manual-only and --dev human instead of producing schema-invalid manual_only/mixed or misclassifying as ai_assisted.
+    with pytest.raises(ValueError, match="do not support internal_review mode 'mixed'"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            manual_only=True,
+            self_reviewed=True,
+            review_pass_declarations=["human=human"],
+        )
+    with pytest.raises(ValueError, match="do not support internal_review mode 'mixed'"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            dev_declarations=["human_manual=human"],
+            self_reviewed=True,
+            review_pass_declarations=["human=human"],
+        )
+
+    #    (h) DB-backed --session flow deduplicates --self-reviewed when --review-pass self_review=none is also given.
+    try:
+        os.chmod(db_path, 0o444)
+        sess_dedup = collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            head_rev=head1,
+            session_ids=["ses_ROOT00000001"],
+            db_path=db_path,
+            review_pass_declarations=["self_review=none"],
+            self_reviewed=True,
+        )
+    finally:
+        os.chmod(db_path, 0o644)
+    self_passes = [p for p in sess_dedup["payload"]["current"]["internal_review"]["passes"] if p["independence"] == "self_same_session"]
+    assert len(self_passes) == 1
+
+    #    (i) AI-reviewed revision followed by --manual-only --review-pass human=human preserves archived AI review
+    #        model tokens in upstream output alongside the current human review.
+    ai_rev_only_r1 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head1,
+        dev_declarations=["human_manual=human"],
+        review_pass_declarations=["security_reviewer:independent_subagent:trust_boundary:LGTM=github-copilot/claude-opus-5.5#high"],
+    )
+    human_after_ai_rev = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        prior_body=render_pr_provenance_markdown(ai_rev_only_r1["payload"]),
+        manual_only=True,
+        review_pass_declarations=["human=human"],
+    )
+    human_after_ai_rev_up = render_upstream_models_markdown(human_after_ai_rev["payload"])
+    assert f"- **Development:** manual only at HEAD `{head2[:7]}` (earlier revisions used AI review)\n" in human_after_ai_rev_up
+    assert "- **Internal review:** human (earlier revisions: `github-copilot/claude-opus-5.5#high` (security))\n" in human_after_ai_rev_up
+

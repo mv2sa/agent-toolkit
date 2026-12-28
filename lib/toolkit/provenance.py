@@ -227,12 +227,14 @@ _UPSTREAM_REVIEW_LABELS: dict[str, str] = {
 
 
 def _check_cli_spec_privacy(raw: str, label: str) -> None:
-    if SECRET_RE.search(raw):
-        raise ValueError(f"{label} contains secret-like token")
-    if PATH_RE.search(raw):
-        raise ValueError(f"{label} contains local filesystem path")
-    if SESSION_ID_RE.search(raw):
-        raise ValueError(f"{label} contains raw session/message ID")
+    text = str(raw or "")
+    for candidate in (text, text.lower()):
+        if SECRET_RE.search(candidate):
+            raise ValueError(f"{label} contains secret-like token")
+        if PATH_RE.search(candidate):
+            raise ValueError(f"{label} contains local filesystem path")
+        if SESSION_ID_RE.search(candidate):
+            raise ValueError(f"{label} contains raw session/message ID")
 
 
 def _parse_strict_model_ref(raw: str, *, label: str) -> dict[str, str]:
@@ -349,11 +351,11 @@ def parse_review_pass_declaration(
 ) -> dict[str, Any]:
     """Parse --review-pass 'role[:independence[:scope[:coverage]]]=provider/model[#effort]|human|none'."""
     raw = str(spec or "").strip()
+    _check_cli_spec_privacy(raw, "--review-pass")
     if not raw or "=" not in raw:
         raise ValueError(
             f"--review-pass must use 'role[:independence[:scope[:coverage]]]=provider/model[#effort]|human|none', got {spec!r}"
         )
-    _check_cli_spec_privacy(raw, "--review-pass")
     meta_raw, target_raw = raw.split("=", 1)
     parts = [p.strip() for p in meta_raw.split(":")]
     if not (1 <= len(parts) <= 4) or not parts[0]:
@@ -1763,6 +1765,11 @@ def collect_pr_provenance(
             override_strategy=review_strategy,
             default_when_empty=("none", "none"),
         )
+        if not _in_enum(ir_mode, MANUAL_REVIEW_MODES):
+            raise ValueError(
+                f"manual_only PRs do not support internal_review mode {ir_mode!r} in pr-provenance:v1; "
+                "declare either independent human review or self-review"
+            )
         payload: dict[str, Any] = {
             "schema_version": PROVENANCE_SCHEMA_VERSION,
             "trust": "author_claimed",
@@ -1843,7 +1850,15 @@ def collect_pr_provenance(
             p["independence"] not in ("independent_human", "self_same_session") or p["succeeded"] is not None
             for p in ir_passes_d
         )
-        authorship = "manual_only" if (all_human_dev and not has_ai_rev and _in_enum(ir_mode_d, MANUAL_REVIEW_MODES)) else "ai_assisted"
+        if all_human_dev and not has_ai_rev:
+            if not _in_enum(ir_mode_d, MANUAL_REVIEW_MODES):
+                raise ValueError(
+                    f"human-only PRs do not support internal_review mode {ir_mode_d!r} in pr-provenance:v1; "
+                    "declare either independent human review or self-review"
+                )
+            authorship = "manual_only"
+        else:
+            authorship = "ai_assisted"
         decl_payload = {
             "schema_version": PROVENANCE_SCHEMA_VERSION,
             "trust": "author_claimed",
@@ -2086,7 +2101,8 @@ def collect_pr_provenance(
 
     pr_commits = _resolve_pr_commits(repo.resolve(), shas["merge_base_sha"], shas["head_sha"])
     # Reserve slots for explicit --review-pass and --self-reviewed declarations and retain newest auto passes on overflow.
-    reserved_pass_slots = len(declared_review_passes) + (1 if self_reviewed else 0)
+    has_declared_self_review = any(dp["independence"] == "self_same_session" for dp in declared_review_passes)
+    reserved_pass_slots = len(declared_review_passes) + (1 if (self_reviewed and not has_declared_self_review) else 0)
     max_indep_passes = max(0, 12 - reserved_pass_slots)
     if len(review_bucket_order) > max_indep_passes:
         selected_review_keys = review_bucket_order[-max_indep_passes:] if max_indep_passes > 0 else []
@@ -2135,7 +2151,7 @@ def collect_pr_provenance(
     for dp in declared_review_passes:
         review_passes.append({**dp, "pass": len(review_passes) + 1})
 
-    if self_reviewed:
+    if self_reviewed and not any(p["independence"] == "self_same_session" for p in review_passes):
         review_passes.append(
             _build_self_review_pass(
                 pass_num=len(review_passes) + 1,
@@ -2404,19 +2420,44 @@ def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
         ir_line = ir["mode"]
 
     if ir["mode"] in ("none", "self_review", "unknown"):
+        prior_tokens: list[str] = []
+        seen_prior: set[str] = set()
         latest_indep = _latest_prior_independent_review(revs)
         if latest_indep is not None:
             _, indep_entries = latest_indep
-            prior_tokens: list[str] = []
-            seen_prior: set[str] = set()
             for entry in indep_entries:
                 label = _UPSTREAM_REVIEW_LABELS.get(entry["role"], entry["role"])
                 tok = "human" if entry["independence"] == "independent_human" else f"`{format_model_ref(entry)}` ({label})"
                 if tok not in seen_prior:
                     seen_prior.add(tok)
                     prior_tokens.append(tok)
-            if prior_tokens:
-                ir_line = f"{ir_line} (prior independent review: {', '.join(prior_tokens)})"
+        for rev in revs:
+            if not isinstance(rev, dict):
+                continue
+            for entry in rev.get("internal_review_succeeded") or []:
+                if isinstance(entry, dict) and entry.get("independence") != "independent_human":
+                    label = _UPSTREAM_REVIEW_LABELS.get(entry.get("role", "other"), str(entry.get("role", "other")))
+                    tok = f"`{format_model_ref(entry)}` ({label})"
+                    if tok not in seen_prior:
+                        seen_prior.add(tok)
+                        prior_tokens.append(tok)
+        if prior_tokens:
+            ir_line = f"{ir_line} (prior independent review: {', '.join(prior_tokens)})"
+    else:
+        prior_ai_rev_tokens: list[str] = []
+        seen_prior_ai = set(seen_rev)
+        for rev in revs:
+            if not isinstance(rev, dict):
+                continue
+            for entry in rev.get("internal_review_succeeded") or []:
+                if isinstance(entry, dict) and entry.get("independence") != "independent_human":
+                    label = _UPSTREAM_REVIEW_LABELS.get(entry.get("role", "other"), str(entry.get("role", "other")))
+                    tok = f"`{format_model_ref(entry)}` ({label})"
+                    if tok not in seen_prior_ai:
+                        seen_prior_ai.add(tok)
+                        prior_ai_rev_tokens.append(tok)
+        if prior_ai_rev_tokens:
+            ir_line = f"{ir_line} (earlier revisions: {', '.join(prior_ai_rev_tokens)})"
 
     return "\n".join(
         [
