@@ -44,6 +44,7 @@ def _run_git(
     *,
     cwd_fd: int | None = None,
     env: dict[str, str] | None = None,
+    extra_pass_fds: tuple[int, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
     git_exe = _resolve_git_executable(env)
     if git_exe is None:
@@ -60,15 +61,20 @@ def _run_git(
     }
     if env is not None:
         run_kwargs["env"] = env
+    pass_fds: list[int] = list(extra_pass_fds)
     if use_fd:
         assert cwd_fd is not None
+        if cwd_fd not in pass_fds:
+            pass_fds.append(cwd_fd)
 
         def _chdir_fd() -> None:
             os.fchdir(cwd_fd)
-            os.close(cwd_fd)
+            if cwd_fd not in extra_pass_fds:
+                os.close(cwd_fd)
 
-        run_kwargs["pass_fds"] = (cwd_fd,)
         run_kwargs["preexec_fn"] = _chdir_fd
+    if pass_fds:
+        run_kwargs["pass_fds"] = tuple(pass_fds)
     try:
         proc = subprocess.run(cmd, **run_kwargs)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -362,6 +368,9 @@ def inspect_delivery_state(repo: Path) -> dict:
     root_fd: int | None = None
     root_id: tuple[int, int] | None = None
     scan_root: Path | None = None
+    git_dir_fd: int | None = None
+    git_dir_id: tuple[int, int] | None = None
+    git_dir_path: Path | None = None
     toplevel_err: str | None = None
     root_binding_err: str | None = None
     env_work_tree = os.environ.get("GIT_WORK_TREE")
@@ -397,7 +406,8 @@ def inspect_delivery_state(repo: Path) -> dict:
             if len(rev_parts) == 2 and rev_parts[0] and rev_parts[1]:
                 raw_toplevel, raw_git_dir = rev_parts[0], rev_parts[1]
             else:
-                # Embedded newline in path (e.g. `repo\n`): query toplevel alone to preserve bytes.
+                # Embedded newline in path (e.g. `repo\n`): query toplevel alone to find the exact
+                # split point in `rev_body`, preserving `raw_git_dir` from the initial discovery.
                 solo_top, toplevel_err = _run_git(
                     repo,
                     ["rev-parse", "--show-toplevel"],
@@ -405,6 +415,14 @@ def inspect_delivery_state(repo: Path) -> dict:
                 )
                 if toplevel_err is None and solo_top is not None:
                     raw_toplevel = _strip_git_line_ending(solo_top.stdout)
+                    prefix = raw_toplevel + b"\n"
+                    if not raw_toplevel or not rev_body.startswith(prefix):
+                        root_binding_err = (
+                            f"worktree root changed during inspection: "
+                            f"{_json_safe(raw_toplevel)}"
+                        )
+                    else:
+                        raw_git_dir = rev_body[len(prefix) :]
 
         if toplevel_err is None:
             if not raw_toplevel:
@@ -445,6 +463,7 @@ def inspect_delivery_state(repo: Path) -> dict:
 
         pinned_env: dict[str, str] | None = None
         git_cwd_fd = initial_fd
+        extra_pass_fds: tuple[int, ...] = ()
         if root_fd is not None and root_binding_err is None:
             needs_root_rebind = env_work_tree is not None or repo != scan_root
             if needs_root_rebind and not hasattr(os, "fchdir"):
@@ -453,28 +472,38 @@ def inspect_delivery_state(repo: Path) -> dict:
                 )
             elif hasattr(os, "fchdir"):
                 if not raw_git_dir:
-                    gd_env: dict[str, str] | None = None
-                    env_git_dir = os.environ.get("GIT_DIR")
-                    if env_git_dir and not Path(env_git_dir).is_absolute():
-                        gd_env = {**os.environ, "GIT_DIR": os.fsdecode(repo / env_git_dir)}
-                    git_dir_proc, git_dir_err = _run_git(
-                        repo,
-                        ["rev-parse", "--absolute-git-dir"],
-                        cwd_fd=root_fd,
-                        env=gd_env,
-                    )
-                    raw_git_dir = (
-                        _strip_git_line_ending(git_dir_proc.stdout)
-                        if git_dir_proc is not None
-                        else b""
-                    )
-                    if git_dir_err is not None or not raw_git_dir:
+                    root_binding_err = "git rev-parse --absolute-git-dir returned empty path"
+                else:
+                    gd_candidate = Path(os.fsdecode(raw_git_dir))
+                    if not gd_candidate.is_absolute():
                         root_binding_err = (
-                            git_dir_err or "git rev-parse --absolute-git-dir returned empty path"
+                            f"git rev-parse --absolute-git-dir returned non-absolute path: "
+                            f"{_json_safe(raw_git_dir)}"
                         )
-                if root_binding_err is None:
+                    else:
+                        opened_gd_fd, gd_open_err = _open_scan_root(gd_candidate)
+                        if gd_open_err is not None or opened_gd_fd is None:
+                            root_binding_err = gd_open_err or "failed to open git directory"
+                        else:
+                            git_dir_fd = opened_gd_fd
+                            git_dir_id = _fd_identity(git_dir_fd)
+                            git_dir_path = gd_candidate
+
+                if root_binding_err is None and git_dir_fd is not None and git_dir_path is not None:
                     pinned_env = dict(os.environ)
-                    pinned_env["GIT_DIR"] = os.fsdecode(raw_git_dir)
+                    if (
+                        scan_root is not None
+                        and git_dir_path == scan_root / ".git"
+                        and _subdir_matches_identity(root_fd, Path(".git"), git_dir_id)
+                    ):
+                        # Bind `.git` directly relative to `cwd_fd=root_fd` so root swap-and-restore
+                        # cannot redirect Git metadata to a replacement repository's index.
+                        pinned_env["GIT_DIR"] = ".git"
+                    elif os.path.isdir(f"/proc/self/fd/{git_dir_fd}"):
+                        pinned_env["GIT_DIR"] = f"/proc/self/fd/{git_dir_fd}"
+                        extra_pass_fds = (git_dir_fd,)
+                    else:
+                        pinned_env["GIT_DIR"] = os.fsdecode(git_dir_path)
                     pinned_env["GIT_WORK_TREE"] = "."
                     for env_var in ("GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
                         val = pinned_env.get(env_var)
@@ -496,12 +525,14 @@ def inspect_delivery_state(repo: Path) -> dict:
             ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
             cwd_fd=git_cwd_fd,
             env=pinned_env,
+            extra_pass_fds=extra_pass_fds,
         )
         branches, branches_err = _run_git(
             repo,
             ["branch", "--no-column", "--format=%(refname:short)"],
             cwd_fd=git_cwd_fd,
             env=pinned_env,
+            extra_pass_fds=extra_pass_fds,
         )
 
         changed_raw: list[bytes] = []
@@ -585,6 +616,21 @@ def inspect_delivery_state(repo: Path) -> dict:
                                 f"worktree root changed during inspection: "
                                 f"{_json_safe(os.fsencode(wt_path))}"
                             )
+                if git_dir_path is not None and git_dir_id is not None:
+                    verify_gd_fd, verify_gd_err = _open_scan_root(git_dir_path)
+                    if verify_gd_err is not None or verify_gd_fd is None:
+                        errors.append(
+                            verify_gd_err or "git directory became inaccessible during inspection"
+                        )
+                    else:
+                        try:
+                            if _fd_identity(verify_gd_fd) != git_dir_id:
+                                errors.append(
+                                    f"git directory changed during inspection: "
+                                    f"{_json_safe(os.fsencode(git_dir_path))}"
+                                )
+                        finally:
+                            os.close(verify_gd_fd)
                 for rel_raw in scan_targets:
                     hit, scan_err = _scan_file_for_secret(root_fd, rel_raw)
                     if scan_err is not None:
@@ -594,6 +640,8 @@ def inspect_delivery_state(repo: Path) -> dict:
             else:
                 errors.append(toplevel_err or "failed to open worktree root")
     finally:
+        if git_dir_fd is not None:
+            os.close(git_dir_fd)
         if root_fd is not None:
             os.close(root_fd)
         if env_wt_fd is not None:

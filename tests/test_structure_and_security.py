@@ -2178,44 +2178,95 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert len(revparse_calls) == 1
 
     if os.name != "nt":
-        nl_repo_a = tmp_path / "nl-sar-a\n"
-        _init_disposable_repo(nl_repo_a)
-        nl_sub_a = nl_repo_a / "sub"
-        nl_sub_a.mkdir()
-        (nl_repo_a / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        # External newline-named GIT_WORK_TREE with GIT_DIR unset (and external worktree having
+        # its own `.git` where secret.txt IS committed): must preserve invocation repo's metadata
+        # from the initial combined discovery so secret.txt is still caught, and preserve relative
+        # GIT_COMMON_DIR resolution.
+        inv_repo = tmp_path / "nl-inv-repo"
+        _init_disposable_repo(inv_repo)
+        ext_nl_wt = tmp_path / "ext-nl-wt\n"
+        _init_disposable_repo(ext_nl_wt)
+        (ext_nl_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        _git(ext_nl_wt, "add", "secret.txt")
+        _git(ext_nl_wt, "commit", "-m", "commit secret in external repo only")
 
-        nl_repo_b = tmp_path / "nl-sar-b"
-        _init_disposable_repo(nl_repo_b)
-        (nl_repo_b / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
-        _git(nl_repo_b, "add", "secret.txt")
-        _git(nl_repo_b, "commit", "-m", "commit matching secret")
+        ext_nl_env = _clean_git_env(
+            ceiling=tmp_path,
+            extra={"GIT_WORK_TREE": str(ext_nl_wt)},
+        )
+        ext_nl_proc = subprocess.run(
+            [sys.executable, str(script), str(inv_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=ext_nl_env,
+        )
+        assert ext_nl_proc.returncode == 2, ext_nl_proc.stdout + ext_nl_proc.stderr
+        ext_nl_data = json.loads(ext_nl_proc.stdout)
+        assert ext_nl_data["ok"] is False
+        assert ext_nl_data["errors"] == []
+        assert "secret.txt" in ext_nl_data["secret_hits"]
 
-        for var in _GIT_ENV_STRIP:
-            monkeypatch.delenv(var, raising=False)
-        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-        real_run_git_nl = check_delivery_state._run_git
-        nl_swapped = False
+        # Relative GIT_COMMON_DIR with newline-named worktree succeeds cleanly.
+        rel_cd_repo = tmp_path / "nl-rel-common\n"
+        _init_disposable_repo(rel_cd_repo)
+        rel_cd_env = _clean_git_env(
+            ceiling=tmp_path,
+            extra={"GIT_COMMON_DIR": ".git"},
+        )
+        rel_cd_proc = subprocess.run(
+            [sys.executable, str(script), str(rel_cd_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=rel_cd_env,
+        )
+        assert rel_cd_proc.returncode == 0, rel_cd_proc.stdout + rel_cd_proc.stderr
+        rel_cd_data = json.loads(rel_cd_proc.stdout)
+        assert rel_cd_data["ok"] is True
+        assert rel_cd_data["errors"] == []
 
-        def swap_during_abs_git_dir(repo_arg: Path, args: list[str], *a, **kw):
-            nonlocal nl_swapped
-            if not nl_swapped and args == ["rev-parse", "--absolute-git-dir"]:
-                nl_swapped = True
-                moved_sub = nl_repo_b / "sub"
-                nl_sub_a.rename(moved_sub)
-                try:
-                    return real_run_git_nl(repo_arg, args, *a, **kw)
-                finally:
-                    moved_sub.rename(nl_sub_a)
-            return real_run_git_nl(repo_arg, args, *a, **kw)
+    # 3h. Ordinary repository root swap-and-restore during `git status` with a matching replacement
+    # index: `GIT_DIR` bound to `.git` inside `root_fd` must still read the original index and catch
+    # the secret in the original worktree.
+    root_sar_a = tmp_path / "root-sar-a"
+    _init_disposable_repo(root_sar_a)
+    (root_sar_a / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
 
-        monkeypatch.setattr(check_delivery_state, "_run_git", swap_during_abs_git_dir)
-        nl_res = check_delivery_state.inspect_delivery_state(nl_sub_a)
-        monkeypatch.undo()
-        assert nl_swapped is True
-        assert nl_res["ok"] is False
-        assert nl_res["errors"] == []
-        assert "secret.txt" in nl_res["secret_hits"]
+    root_sar_b = tmp_path / "root-sar-b"
+    _init_disposable_repo(root_sar_b)
+    (root_sar_b / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    _git(root_sar_b, "add", "both.txt")
+    _git(root_sar_b, "commit", "-m", "commit matching secret index")
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run_git_root_sar = check_delivery_state._run_git
+    root_sar_swapped = False
+    root_sar_moved = tmp_path / "root-sar-moved"
+
+    def swap_and_restore_root_during_status(repo_arg: Path, args: list[str], *a, **kw):
+        nonlocal root_sar_swapped
+        if not root_sar_swapped and args and args[0] == "status":
+            root_sar_swapped = True
+            root_sar_a.rename(root_sar_moved)
+            root_sar_b.rename(root_sar_a)
+            try:
+                return real_run_git_root_sar(repo_arg, args, *a, **kw)
+            finally:
+                root_sar_a.rename(root_sar_b)
+                root_sar_moved.rename(root_sar_a)
+        return real_run_git_root_sar(repo_arg, args, *a, **kw)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", swap_and_restore_root_during_status)
+    root_sar_res = check_delivery_state.inspect_delivery_state(root_sar_a)
+    monkeypatch.undo()
+    assert root_sar_swapped is True
+    assert root_sar_res["ok"] is False
+    assert root_sar_res["errors"] == []
+    assert "both.txt" in root_sar_res["secret_hits"]
 
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
