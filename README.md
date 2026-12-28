@@ -45,8 +45,10 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
   --dev openai/gpt-6.3-astra#high \
   --review-pass code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high
 ./bin/toolkit provenance validate --body-file /tmp/opencode/pr.md
-#    Upstream repos (Profile B — compact ## Models used without hidden JSON + private local ledger):
-./bin/toolkit provenance collect --format upstream --record-local --pr-ref upstream/repo#42 --scope upstream_local
+#    Upstream repos (Profile B — compact ## Models used without hidden JSON + private local ledger;
+#    add --dev / --review-pass when running outside an OpenCode session):
+./bin/toolkit provenance collect --format upstream --dev openai/gpt-6.3-astra#high --record-local --pr-ref upstream/repo#42 --scope upstream_local
+#    Or record to the private ledger without printing Markdown:
 ./bin/toolkit provenance record --pr-ref upstream/repo#42 --scope upstream_local
 
 # 7. Rollback (restores prior config + links) or uninstall (optionally detaching repo profiles)

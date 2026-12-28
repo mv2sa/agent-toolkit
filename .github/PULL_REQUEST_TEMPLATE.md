@@ -23,7 +23,8 @@
 
 <!-- Maintainers: record actual development and local internal-review provenance for this HEAD (external contributors: optional).
      Paste verbatim output from `bin/toolkit provenance collect --format markdown`
-     (or add `--dev` / `--review-pass` when authoring from an external client, or `--manual-only` / `--missing-telemetry <reason>`).
+     (pass `--prior-body <saved-pr-body.md>` on follow-up fix rounds to preserve revision history;
+     add `--dev` / `--review-pass` when authoring from an external client, or `--manual-only` / `--missing-telemetry <reason>`).
      Keep round-by-round review narratives in a separate section rather than hand-rewriting `## Provenance`.
      Never include secrets, local paths, session IDs, prompts, or raw transcripts. -->
 

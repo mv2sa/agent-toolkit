@@ -1661,3 +1661,77 @@ def test_external_client_declarations_upstream_format_and_canonical_markdown_ref
     )
     assert "`none` (code)" in render_upstream_models_markdown(no_model_rev["payload"])
 
+    # 9. Review follow-up regressions:
+    #    (a) human=none is rejected instead of being indistinguishable from human=human.
+    with pytest.raises(ValueError, match="must use '=human', not '=none'"):
+        collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            manual_only=True,
+            review_pass_declarations=["human=none"],
+        )
+
+    #    (b) --missing-telemetry + --dev without --review-pass keeps internal_review as 'unknown' (not 'none').
+    partial_dev_only = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        missing_telemetry="external_client",
+        dev_declarations=["openai/gpt-6.3-astra#high"],
+    )
+    assert partial_dev_only["payload"]["telemetry_status"] == "partial"
+    assert partial_dev_only["payload"]["current"]["internal_review"]["mode"] == "unknown"
+    assert "- **Internal review:** unknown\n" in render_upstream_models_markdown(partial_dev_only["payload"])
+
+    #    (c) --manual-only --self-reviewed + --review-pass self_review=none does not duplicate self-review passes.
+    dedup_self = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        manual_only=True,
+        self_reviewed=True,
+        review_pass_declarations=["self_review=none"],
+    )
+    assert len(dedup_self["payload"]["current"]["internal_review"]["passes"]) == 1
+
+    #    (d) Prior independent human review is archived and surfaced on a later self-reviewed fix round
+    #        (instead of being dropped or falling back to an older AI review), and pure human-reviewed
+    #        history does not falsely claim earlier AI use.
+    human_rev_r1 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head1,
+        manual_only=True,
+        review_pass_declarations=["human:independent_human:full_diff:LGTM=human"],
+    )
+    human_rev_r1_md = render_pr_provenance_markdown(human_rev_r1["payload"])
+    human_rev_r2 = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        prior_body=human_rev_r1_md,
+        manual_only=True,
+        self_reviewed=True,
+        review_coverage="COMPLETE",
+    )
+    assert human_rev_r2["payload"]["revisions"][0]["internal_review_mode"] == "independent_human_local"
+    assert human_rev_r2["payload"]["revisions"][0]["internal_review_succeeded"][0]["independence"] == "independent_human"
+    human_rev_r2_md = render_pr_provenance_markdown(human_rev_r2["payload"])
+    assert f"latest independent review @`{head1[:7]}`: `human` `human` (`LGTM`)" in human_rev_r2_md
+    assert validate_pr_provenance_body(
+        human_rev_r2_md, expected_head_sha=head2, expected_base_ref="main", expected_merge_base_sha=merge_base
+    )["ok"]
+    human_rev_r2_up = render_upstream_models_markdown(human_rev_r2["payload"])
+    assert "- **Development:** manual only (no AI models)\n" in human_rev_r2_up
+    assert "- **Internal review:** self-review (prior independent review: human)\n" in human_rev_r2_up
+    assert "no AI models used" in render_plain_disclosure(human_rev_r2["payload"])
+
+    #    (e) Manual-only fix round after an AI-developed revision preserves prior dev model identifiers in upstream output.
+    manual_fix_after_ai = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        head_rev=head2,
+        prior_body=md,
+        manual_only=True,
+    )
+    manual_fix_up = render_upstream_models_markdown(manual_fix_after_ai["payload"])
+    assert f"- **Development:** manual only at HEAD `{head2[:7]}` (earlier revisions: `openai/gpt-6.3-astra#high`)\n" in manual_fix_up
+

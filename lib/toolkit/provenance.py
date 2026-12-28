@@ -406,6 +406,8 @@ def parse_review_pass_declaration(
         attempts: list[dict[str, Any]] = []
         succeeded: dict[str, str] | None = None
     elif target_lower == "none":
+        if indep == "independent_human":
+            raise ValueError("--review-pass with independence 'independent_human' must use '=human', not '=none'")
         attempts = []
         succeeded = None
     else:
@@ -1449,14 +1451,26 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                 if not isinstance(p, dict) or p.get("head_sha") != ph:
                     continue
                 s = p.get("succeeded")
+                indep = str(p.get("independence") or "unknown")
                 if isinstance(s, dict):
                     ir_succeeded.append(
                         {
                             "role": str(p.get("role") or "other"),
-                            "independence": str(p.get("independence") or "unknown"),
+                            "independence": indep,
                             "provider": str(s.get("provider") or "unknown"),
                             "model": str(s.get("model") or "unknown"),
                             "effort": str(s.get("effort") or "unknown"),
+                            "coverage": str(p.get("coverage") or "unconfirmed"),
+                        }
+                    )
+                elif indep == "independent_human":
+                    ir_succeeded.append(
+                        {
+                            "role": str(p.get("role") or "human"),
+                            "independence": "independent_human",
+                            "provider": "unknown",
+                            "model": "unknown",
+                            "effort": "unknown",
                             "coverage": str(p.get("coverage") or "unconfirmed"),
                         }
                     )
@@ -1716,7 +1730,7 @@ def collect_pr_provenance(
                 raise ValueError("--manual-only cannot declare AI --review-pass entries")
             ir_passes.append({**dp, "pass": len(ir_passes) + 1})
         target_mode = review_mode or ("self_review" if self_reviewed else ("none" if not ir_passes else None))
-        if self_reviewed or (target_mode == "self_review" and not any(p["independence"] == "self_same_session" for p in ir_passes)):
+        if (self_reviewed or target_mode == "self_review") and not any(p["independence"] == "self_same_session" for p in ir_passes):
             ir_passes.append(
                 _build_self_review_pass(
                     pass_num=len(ir_passes) + 1,
@@ -1803,7 +1817,7 @@ def collect_pr_provenance(
             ]
         )
         ir_passes_d: list[dict[str, Any]] = [{**p, "pass": idx + 1} for idx, p in enumerate(declared_review_passes)]
-        if self_reviewed:
+        if self_reviewed and not any(p["independence"] == "self_same_session" for p in ir_passes_d):
             ir_passes_d.append(
                 _build_self_review_pass(
                     pass_num=len(ir_passes_d) + 1,
@@ -1813,7 +1827,11 @@ def collect_pr_provenance(
                     blocking_findings=blocking_findings,
                 )
             )
-        default_empty = ("none", "none") if (declared_dev_entries or declared_review_passes) else ("unknown", "unknown")
+        default_empty = (
+            ("none", "none")
+            if (status == "manual_declared" and (declared_dev_entries or declared_review_passes))
+            else ("unknown", "unknown")
+        )
         ir_mode_d, ir_strategy_d, ir_passes_d = _infer_review_mode_and_strategy(
             ir_passes_d,
             override_mode=review_mode,
@@ -2198,7 +2216,43 @@ def _latest_prior_independent_review(revisions: list[dict[str, Any]]) -> tuple[s
         ]
         if indep_entries:
             return str(rev.get("head_sha") or ""), indep_entries
+        if rev.get("internal_review_mode") == "independent_human_local":
+            return str(rev.get("head_sha") or ""), [
+                {
+                    "role": "human",
+                    "independence": "independent_human",
+                    "provider": "unknown",
+                    "model": "unknown",
+                    "effort": "unknown",
+                    "coverage": "unconfirmed",
+                }
+            ]
     return None
+
+
+def _prior_revision_ai_review_exists(revisions: list[dict[str, Any]]) -> bool:
+    for rev in revisions:
+        if not isinstance(rev, dict):
+            continue
+        for entry in rev.get("internal_review_succeeded") or []:
+            if isinstance(entry, dict) and entry.get("independence") != "independent_human":
+                return True
+    return False
+
+
+def _collect_prior_dev_tokens(revisions: list[dict[str, Any]], *, exclude: set[str] | None = None) -> list[str]:
+    tokens: list[str] = []
+    seen = set(exclude or ())
+    for rev in revisions:
+        if not isinstance(rev, dict):
+            continue
+        for d in rev.get("dev_succeeded") or []:
+            if isinstance(d, dict):
+                tok = f"`{format_model_ref(d)}`"
+                if tok not in seen:
+                    seen.add(tok)
+                    tokens.append(tok)
+    return tokens
 
 
 def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
@@ -2290,16 +2344,13 @@ def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
     head_short = cur["head_sha"][:7]
 
     if payload["authorship_mode"] == "manual_only":
-        prior_ai = any(
-            r.get("dev_succeeded") or r.get("internal_review_succeeded")
-            for r in revs
-            if isinstance(r, dict)
-        )
-        dev_line = (
-            f"manual only at HEAD `{head_short}` (earlier revisions used AI models)"
-            if prior_ai
-            else "manual only (no AI models)"
-        )
+        prior_dev_tokens = _collect_prior_dev_tokens(revs)
+        if prior_dev_tokens:
+            dev_line = f"manual only at HEAD `{head_short}` (earlier revisions: {', '.join(prior_dev_tokens)})"
+        elif _prior_revision_ai_review_exists(revs):
+            dev_line = f"manual only at HEAD `{head_short}` (earlier revisions used AI review)"
+        else:
+            dev_line = "manual only (no AI models)"
     else:
         dev_tokens: list[str] = []
         seen_dev: set[str] = set()
@@ -2314,17 +2365,7 @@ def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
                 if tok not in seen_dev:
                     seen_dev.add(tok)
                     dev_tokens.append(tok)
-        prior_dev_tokens: list[str] = []
-        seen_prior_dev = set(seen_dev)
-        for rev in revs:
-            if not isinstance(rev, dict):
-                continue
-            for d in rev.get("dev_succeeded") or []:
-                if isinstance(d, dict):
-                    tok = f"`{format_model_ref(d)}`"
-                    if tok not in seen_prior_dev:
-                        seen_prior_dev.add(tok)
-                        prior_dev_tokens.append(tok)
+        prior_dev_tokens = _collect_prior_dev_tokens(revs, exclude=seen_dev)
         if dev_tokens == ["human"] and prior_dev_tokens:
             dev_line = f"human at HEAD `{head_short}` (earlier revisions: {', '.join(prior_dev_tokens)})"
         elif dev_tokens:
@@ -2393,11 +2434,12 @@ def render_plain_disclosure(payload: dict[str, Any]) -> str:
     cur = payload["current"]
     head_short = cur["head_sha"][:7]
     if payload["authorship_mode"] == "manual_only":
+        revs = payload.get("revisions") or []
         prior_ai = any(
-            r.get("dev_succeeded") or r.get("internal_review_succeeded")
-            for r in (payload.get("revisions") or [])
+            bool(r.get("dev_succeeded"))
+            for r in revs
             if isinstance(r, dict)
-        )
+        ) or _prior_revision_ai_review_exists(revs)
         if prior_ai:
             return f"Authorship: manual only at HEAD {head_short}; earlier revisions used AI models (see Provenance revisions)."
         return f"Authorship: manual only (no AI models used; HEAD {head_short})."
