@@ -160,6 +160,25 @@ def test_ui_clarity_preserves_evaluated_trigger_and_abstract_checklist():
         assert sum(case["should_trigger"] is expected for case in fixture["cases"]) == 8
 
 
+def test_ui_clarity_rejects_quoted_examples():
+    import pytest
+
+    for label in (
+        "'Delete backup'", "‘Delete backup’", '"Delete backup"', "“Delete backup”",
+        "«Delete backup»", "‹Delete backup›", "`Delete backup`", "_'Delete backup'_",
+        "'Don't delete'", "‘Don’t delete’", "'Delete\nbackup'",
+    ):
+        with pytest.raises(ValueError, match="quoted UI text"):
+            check_body(f"Use {label} as the confirmation label.")
+
+
+def test_ui_clarity_allows_apostrophes_and_markdown():
+    check_body("Keep the user's current state visible; don't hide users' permissions.")
+    check_body("Keep the hub's state and users' choices beside the owners' controls.")
+    check_body("**Keep the user’s choice.** Don’t hide the hub’s state or users’ permissions.")
+    check_body("1. **Check the user's choices.** Keep [settings](#settings) reachable.")
+
+
 def test_upstream_manifest_and_licenses():
     lock = json.loads((REPO_ROOT / "manifests" / "upstream.lock.json").read_text(encoding="utf-8"))
     entries = lock["entries"]
