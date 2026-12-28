@@ -11,11 +11,25 @@ import re
 import shutil
 import stat
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9_-]{20,}|gh[pou]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+ PRIVATE KEY-----)"
 )
+HEX_OID_RE = re.compile(rb"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+
+_C_UNESCAPE_MAP: dict[bytes, bytes] = {
+    b"a": b"\a",
+    b"b": b"\b",
+    b"f": b"\f",
+    b"n": b"\n",
+    b"r": b"\r",
+    b"t": b"\t",
+    b"v": b"\v",
+    b"\\": b"\\",
+    b'"': b'"',
+}
 
 
 def _json_safe(raw: bytes) -> str:
@@ -30,12 +44,58 @@ def _strip_git_line_ending(raw: bytes) -> bytes:
     return raw
 
 
-def _resolve_git_executable(env: dict[str, str] | None) -> str | None:
+def _strip_gitfile_line_ending(raw: bytes) -> bytes:
+    if raw.endswith(b"\r\n"):
+        return raw[:-2]
+    if raw.endswith(b"\n"):
+        return raw[:-1]
+    return raw
+
+
+def _git_env_bool(raw: str | None) -> bool:
+    if raw is None:
+        return False
+    val = raw.strip().lower()
+    if val in {"true", "yes", "on"}:
+        return True
+    if val in {"", "false", "no", "off"}:
+        return False
+    try:
+        return int(val, 0) != 0
+    except ValueError:
+        return False
+
+
+def _fd_dir_path(fd: int) -> Path | None:
+    # Verify actual directory traversal (`/.`) so macOS `/dev/fd` (which stats as a dir
+    # but fails ENOTDIR on subpath lookup) is never misidentified as traversable.
+    for prefix in ("/proc/self/fd", "/dev/fd"):
+        candidate = Path(f"{prefix}/{fd}")
+        if os.path.isdir(f"{prefix}/{fd}/."):
+            return candidate
+    return None
+
+
+def _fd_file_path(fd: int) -> Path | None:
+    # Use `/proc/self/fd` only: opening it yields an independent open file description
+    # with its own file offset, unlike BSD/macOS `/dev/fd`.
+    candidate = Path(f"/proc/self/fd/{fd}")
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+def _resolve_git_executable(env: Mapping[str, str] | None) -> tuple[str | None, str | None]:
     search_path = (env if env is not None else os.environ).get("PATH")
     found = shutil.which("git", path=search_path)
     if found is None:
-        return None
-    return os.path.abspath(found)
+        return None, "git executable not found"
+    # Make relative PATH entries absolute in the parent without dereferencing
+    # versioned symlinks such as `git -> git-2.53.0`.
+    try:
+        return os.path.abspath(found), None
+    except OSError as exc:
+        return None, str(exc)
 
 
 def _run_git(
@@ -43,24 +103,25 @@ def _run_git(
     args: list[str],
     *,
     cwd_fd: int | None = None,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
     extra_pass_fds: tuple[int, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
-    git_exe = _resolve_git_executable(env)
+    git_exe, exe_err = _resolve_git_executable(env)
     if git_exe is None:
-        return None, f"git {args[0]} failed to execute: git executable not found"
+        return None, f"git {args[0]} failed to execute: {exe_err or 'git executable not found'}"
     use_fd = cwd_fd is not None and hasattr(os, "fchdir")
+    base_flags = ["-c", "core.fsmonitor=false", "--no-optional-locks"]
     if use_fd:
-        cmd = [git_exe, "--no-optional-locks", *args]
+        cmd = [git_exe, *base_flags, *args]
     else:
-        cmd = [git_exe, "--no-optional-locks", "-C", os.fsdecode(repo), *args]
+        cmd = [git_exe, *base_flags, "-C", os.fsdecode(repo), *args]
     run_kwargs: dict = {
         "capture_output": True,
         "text": False,
         "check": False,
     }
     if env is not None:
-        run_kwargs["env"] = env
+        run_kwargs["env"] = dict(env)
     pass_fds: list[int] = list(extra_pass_fds)
     if use_fd:
         assert cwd_fd is not None
@@ -109,6 +170,65 @@ def _parse_porcelain_z(output: bytes) -> tuple[list[bytes], list[bytes]]:
     return changed_files, untracked_files
 
 
+def _parse_git_alt_odb_entries(raw: bytes, sep: bytes) -> list[bytes]:
+    entries: list[bytes] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i : i + 1] == b'"':
+            i += 1
+            buf = bytearray()
+            closed = False
+            while i < n:
+                ch = raw[i : i + 1]
+                if ch == b'"':
+                    i += 1
+                    closed = True
+                    break
+                if ch == b"\\":
+                    i += 1
+                    if i >= n:
+                        raise ValueError("unterminated escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                    esc = raw[i : i + 1]
+                    if esc in _C_UNESCAPE_MAP:
+                        buf.extend(_C_UNESCAPE_MAP[esc])
+                        i += 1
+                    elif i + 3 <= n and all(0x30 <= b <= 0x37 for b in raw[i : i + 3]):
+                        val = int(raw[i : i + 3], 8)
+                        if val > 255:
+                            raise ValueError(
+                                "octal escape out of range in GIT_ALTERNATE_OBJECT_DIRECTORIES"
+                            )
+                        buf.append(val)
+                        i += 3
+                    else:
+                        raise ValueError("invalid escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                else:
+                    buf.append(raw[i])
+                    i += 1
+            if not closed:
+                raise ValueError("unterminated quote in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            if i < n:
+                if raw[i : i + 1] != sep:
+                    raise ValueError(
+                        "unexpected characters after quoted entry in GIT_ALTERNATE_OBJECT_DIRECTORIES"
+                    )
+                i += 1
+            entry_bytes = bytes(buf)
+        else:
+            next_sep = raw.find(sep, i)
+            if next_sep == -1:
+                entry_bytes = raw[i:]
+                i = n
+            else:
+                entry_bytes = raw[i:next_sep]
+                i = next_sep + 1
+        if b"\x00" in entry_bytes:
+            raise ValueError("NUL byte in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        entries.append(entry_bytes)
+    return entries
+
+
 def _open_scan_root(scan_root: Path) -> tuple[int | None, str | None]:
     dir_flag = getattr(os, "O_DIRECTORY", 0)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -119,7 +239,7 @@ def _open_scan_root(scan_root: Path) -> tuple[int | None, str | None]:
     if os.name == "nt" or not scan_root.is_absolute():
         try:
             return os.open(scan_root, dir_flags | nofollow), None
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return None, f"failed to open worktree root {root_label}: {exc}"
 
     parts = scan_root.parts[1:]
@@ -128,7 +248,7 @@ def _open_scan_root(scan_root: Path) -> tuple[int | None, str | None]:
 
     try:
         cur_fd = os.open(scan_root.anchor, traverse_base if parts else dir_flags)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return None, f"failed to open worktree root {root_label}: {exc}"
 
     try:
@@ -138,9 +258,683 @@ def _open_scan_root(scan_root: Path) -> tuple[int | None, str | None]:
             os.close(cur_fd)
             cur_fd = next_fd
         return cur_fd, None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         os.close(cur_fd)
         return None, f"failed to open worktree root {root_label}: {exc}"
+    except BaseException:
+        os.close(cur_fd)
+        raise
+
+
+def _open_dir_relative(base_fd: int | None, target: Path, label: str) -> tuple[int | None, str | None]:
+    raw_target = os.fsencode(target)
+    if not raw_target or b"\x00" in raw_target:
+        return None, f"invalid {label}: empty or NUL path"
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        if target.is_absolute() or base_fd is None:
+            return os.open(target, dir_flags), None
+        return os.open(target, dir_flags, dir_fd=base_fd), None
+    except (OSError, ValueError) as exc:
+        return None, f"failed to open {label} {_json_safe(raw_target)}: {exc}"
+
+
+def _read_bounded_regular_file(
+    dir_fd: int, name: str, max_bytes: int, *, follow_symlinks: bool = False
+) -> tuple[bytes | None, str | None]:
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if not follow_symlinks:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except (OSError, ValueError) as exc:
+        return None, str(exc)
+    try:
+        st = os.fstat(fd)
+    except OSError as exc:
+        os.close(fd)
+        return None, str(exc)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+        os.close(fd)
+        return None, "not a valid regular file within size limit"
+    try:
+        fh = os.fdopen(fd, "rb")
+    except OSError as exc:
+        os.close(fd)
+        return None, str(exc)
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        with fh:
+            data = fh.read(max_bytes + 1)
+    except OSError as exc:
+        return None, str(exc)
+    if len(data) > max_bytes:
+        return None, "file grew past size limit"
+    return data, None
+
+
+def _has_valid_head(gd_fd: int) -> bool:
+    try:
+        head_st = os.lstat("HEAD", dir_fd=gd_fd)
+    except OSError:
+        return False
+    if stat.S_ISLNK(head_st.st_mode):
+        try:
+            target = os.readlink("HEAD", dir_fd=gd_fd)
+        except OSError:
+            return False
+        return target.startswith("refs/")
+    if not stat.S_ISREG(head_st.st_mode):
+        return False
+    raw, err = _read_bounded_regular_file(gd_fd, "HEAD", 65_536)
+    if err is not None or raw is None:
+        return False
+    line = raw.strip()
+    if line.startswith(b"ref:"):
+        return bool(line[4:].strip())
+    return bool(HEX_OID_RE.match(line))
+
+
+def _is_valid_git_dir(gd_fd: int, *, has_obj_dir_override: bool = False) -> bool:
+    if not _has_valid_head(gd_fd):
+        return False
+    has_commondir = False
+    try:
+        cd_st = os.stat("commondir", dir_fd=gd_fd)
+        has_commondir = stat.S_ISREG(cd_st.st_mode)
+    except OSError:
+        pass
+    if has_commondir:
+        return True
+    has_objects = has_obj_dir_override
+    if not has_objects:
+        try:
+            obj_st = os.stat("objects", dir_fd=gd_fd)
+            has_objects = stat.S_ISDIR(obj_st.st_mode)
+        except OSError:
+            has_objects = False
+    if not has_objects:
+        return False
+    if has_obj_dir_override:
+        return True
+    for ref_entry in ("refs", "reftable"):
+        try:
+            if stat.S_ISDIR(os.stat(ref_entry, dir_fd=gd_fd).st_mode):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _open_git_dir_entry(
+    parent_fd: int,
+    name: str,
+    *,
+    has_obj_dir_override: bool = False,
+    allow_missing: bool = False,
+    require_valid: bool = True,
+) -> tuple[int | None, bool, str | None]:
+    """Open a git directory or `.git` gitfile (including symlinks to either) inside `parent_fd`.
+
+    Returns `(gd_fd, opened_as_dir, err)` where `opened_as_dir` is True only when `name` itself
+    resolved to a directory (not a regular `.git` gitfile).
+    """
+    dir_flag = getattr(os, "O_DIRECTORY", 0)
+    try:
+        st = os.stat(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if allow_missing:
+            return None, False, None
+        return None, False, f"failed to open {name}: No such file or directory"
+    except (OSError, ValueError) as exc:
+        return None, False, f"failed to inspect {name}: {exc}"
+
+    if stat.S_ISDIR(st.st_mode):
+        try:
+            gd_fd = os.open(name, os.O_RDONLY | dir_flag, dir_fd=parent_fd)
+        except (OSError, ValueError) as exc:
+            return None, False, f"failed to open {name} directory: {exc}"
+        try:
+            if not require_valid or _is_valid_git_dir(
+                gd_fd, has_obj_dir_override=has_obj_dir_override
+            ):
+                return gd_fd, True, None
+        except BaseException:
+            os.close(gd_fd)
+            raise
+        os.close(gd_fd)
+        return None, False, None
+
+    if stat.S_ISREG(st.st_mode):
+        raw, read_err = _read_bounded_regular_file(parent_fd, name, 65_536, follow_symlinks=True)
+        if read_err is not None or raw is None:
+            return None, False, f"invalid {name} gitfile: {read_err}"
+        stripped = _strip_gitfile_line_ending(raw)
+        if not stripped.startswith(b"gitdir:"):
+            return None, False, f"invalid {name} gitfile: missing gitdir prefix"
+        raw_target = stripped[len(b"gitdir:") :].lstrip(b" \t")
+        if not raw_target or b"\x00" in raw_target:
+            return None, False, f"invalid {name} gitfile: empty or NUL gitdir target"
+        gd_fd, gd_err = _open_dir_relative(parent_fd, Path(os.fsdecode(raw_target)), "gitdir")
+        if gd_err is not None or gd_fd is None:
+            return None, False, gd_err or f"failed to open gitdir referenced by {name} gitfile"
+        try:
+            if require_valid and not _is_valid_git_dir(
+                gd_fd, has_obj_dir_override=has_obj_dir_override
+            ):
+                os.close(gd_fd)
+                return None, False, f"invalid git directory referenced by {name} gitfile"
+            return gd_fd, False, None
+        except BaseException:
+            os.close(gd_fd)
+            raise
+
+    return None, False, f"unsupported {name} entry type"
+
+
+def _open_explicit_git_dir(
+    initial_fd: int, raw_git_dir: str, *, has_obj_dir_override: bool
+) -> tuple[int | None, bool, str | None]:
+    if not raw_git_dir or "\x00" in raw_git_dir:
+        return None, False, "invalid empty or NUL GIT_DIR"
+    gd_path = Path(raw_git_dir)
+    if _is_invalid_file_path_syntax(raw_git_dir):
+        # Trailing slash or `/.` / `/..` forces directory semantics (cannot be a gitfile).
+        gd_fd, gd_err = _open_dir_relative(initial_fd, gd_path, "GIT_DIR")
+        return gd_fd, gd_fd is not None, gd_err
+    if not gd_path.name:
+        gd_fd, gd_err = _open_dir_relative(initial_fd, gd_path, "GIT_DIR")
+        return gd_fd, gd_fd is not None, gd_err
+    if gd_path.is_absolute():
+        parent_fd, p_err = _open_dir_relative(None, gd_path.parent, "GIT_DIR parent")
+    elif gd_path.parent == Path("."):
+        try:
+            parent_fd, p_err = os.dup(initial_fd), None
+        except OSError as exc:
+            return None, False, f"failed to dup initial directory fd: {exc}"
+    else:
+        parent_fd, p_err = _open_dir_relative(initial_fd, gd_path.parent, "GIT_DIR parent")
+    if p_err is not None or parent_fd is None:
+        return None, False, p_err or "failed to open GIT_DIR parent"
+    try:
+        return _open_git_dir_entry(
+            parent_fd,
+            gd_path.name,
+            has_obj_dir_override=has_obj_dir_override,
+            allow_missing=False,
+            require_valid=False,
+        )
+    finally:
+        os.close(parent_fd)
+
+
+def _config_mentions_worktree(gd_fd: int) -> bool:
+    for cfg_name in ("config",):
+        raw, err = _read_bounded_regular_file(gd_fd, cfg_name, 512_000, follow_symlinks=True)
+        if err is None and raw is not None and b"worktree" in raw.lower():
+            return True
+    raw_cd, cd_err = _read_bounded_regular_file(gd_fd, "commondir", 65_536, follow_symlinks=True)
+    if cd_err is None and raw_cd is not None:
+        rel_cd = _strip_gitfile_line_ending(raw_cd).strip()
+        if rel_cd and b"\x00" not in rel_cd:
+            cd_fd, open_err = _open_dir_relative(gd_fd, Path(os.fsdecode(rel_cd)), "commondir")
+            if open_err is None and cd_fd is not None:
+                try:
+                    raw, err = _read_bounded_regular_file(
+                        cd_fd, "config", 512_000, follow_symlinks=True
+                    )
+                    if err is None and raw is not None and b"worktree" in raw.lower():
+                        return True
+                finally:
+                    os.close(cd_fd)
+    return False
+
+
+def _query_git_config_from_fd(
+    repo: Path, gd_fd: int, key: str, env: Mapping[str, str]
+) -> tuple[bytes | None, str | None]:
+    gd_fd_path = _fd_dir_path(gd_fd)
+    if gd_fd_path is None:
+        return None, "cannot bind git metadata to retained file descriptors on this platform"
+    cfg_env = dict(env)
+    cfg_env["GIT_DIR"] = os.fsdecode(gd_fd_path)
+    cfg_env.pop("GIT_WORK_TREE", None)
+    proc, err = _run_git(
+        repo,
+        ["config", "--get", key],
+        cwd_fd=gd_fd,
+        env=cfg_env,
+        extra_pass_fds=(gd_fd,),
+    )
+    if proc is not None and proc.returncode == 1:
+        return None, None
+    if err is not None or proc is None:
+        return None, err or f"git config --get {key} failed"
+    return _strip_git_line_ending(proc.stdout), None
+
+
+def _collect_ceiling_ids(raw_ceilings: str | None) -> set[tuple[int, int]]:
+    ids: set[tuple[int, int]] = set()
+    if not raw_ceilings:
+        return ids
+    for entry in raw_ceilings.split(os.pathsep):
+        if not entry:
+            continue
+        p = Path(entry)
+        if not p.is_absolute():
+            continue
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            ids.add((st.st_dev, st.st_ino))
+    return ids
+
+
+def _discover_repo_descriptors(
+    repo: Path, initial_fd: int, env: Mapping[str, str]
+) -> tuple[int | None, int | None, bool, Path | None, Path | None, str | None]:
+    """Discover and retain `(root_fd, git_dir_fd, set_work_tree_dot, gd_rel_from_root, gd_rel_from_init, err)`."""
+    env_git_dir = env.get("GIT_DIR")
+    env_work_tree = env.get("GIT_WORK_TREE")
+    env_common_dir = env.get("GIT_COMMON_DIR")
+    env_obj_dir = env.get("GIT_OBJECT_DIRECTORY")
+    has_obj_override = bool(env_obj_dir or env_common_dir)
+
+    if env_git_dir == "":
+        return None, None, False, None, None, "invalid empty GIT_DIR"
+    if env_work_tree == "":
+        return None, None, False, None, None, "invalid empty GIT_WORK_TREE"
+    if env_common_dir == "":
+        return None, None, False, None, None, "invalid empty GIT_COMMON_DIR"
+    if env_obj_dir == "":
+        return None, None, False, None, None, "invalid empty GIT_OBJECT_DIRECTORY"
+
+    if env_git_dir is not None:
+        gd_fd, opened_as_dir, gd_err = _open_explicit_git_dir(
+            initial_fd, env_git_dir, has_obj_dir_override=has_obj_override
+        )
+        if gd_err is not None or gd_fd is None:
+            return None, None, False, None, None, gd_err or "failed to open GIT_DIR"
+        gd_rel_init = (
+            Path(env_git_dir)
+            if opened_as_dir and not Path(env_git_dir).is_absolute()
+            else None
+        )
+        if env_work_tree is not None:
+            wt_fd, wt_err = _open_dir_relative(initial_fd, Path(env_work_tree), "GIT_WORK_TREE")
+            if wt_err is not None or wt_fd is None:
+                os.close(gd_fd)
+                return None, None, False, None, None, wt_err or "failed to open GIT_WORK_TREE"
+            return wt_fd, gd_fd, True, None, gd_rel_init, None
+
+        # GIT_DIR set without GIT_WORK_TREE: honor `core.worktree` (when GIT_COMMON_DIR is unset)
+        # and always honor `core.bare`.
+        if env_common_dir is None:
+            cw_raw, cw_err = _query_git_config_from_fd(repo, gd_fd, "core.worktree", env)
+            if cw_err is not None:
+                os.close(gd_fd)
+                return None, None, False, None, None, cw_err
+            if cw_raw is not None:
+                if not cw_raw:
+                    os.close(gd_fd)
+                    return None, None, False, None, None, "invalid empty core.worktree"
+                wt_fd, wt_err = _open_dir_relative(
+                    gd_fd, Path(os.fsdecode(cw_raw)), "core.worktree"
+                )
+                if wt_err is not None or wt_fd is None:
+                    os.close(gd_fd)
+                    return None, None, False, None, None, wt_err or "failed to open core.worktree"
+                return wt_fd, gd_fd, True, None, gd_rel_init, None
+
+        bare_raw, bare_err = _query_git_config_from_fd(repo, gd_fd, "core.bare", env)
+        if bare_err is not None:
+            os.close(gd_fd)
+            return None, None, False, None, None, bare_err
+        if bare_raw is not None and _git_env_bool(_json_safe(bare_raw)):
+            try:
+                dup_fd = os.dup(initial_fd)
+            except OSError as exc:
+                os.close(gd_fd)
+                return None, None, False, None, None, f"failed to dup initial fd: {exc}"
+            return dup_fd, gd_fd, False, None, gd_rel_init, None
+
+        try:
+            dup_fd = os.dup(initial_fd)
+        except OSError as exc:
+            os.close(gd_fd)
+            return None, None, False, None, None, f"failed to dup initial fd: {exc}"
+        return dup_fd, gd_fd, True, gd_rel_init, gd_rel_init, None
+
+    dir_flag = getattr(os, "O_DIRECTORY", 0)
+    ceiling_ids = _collect_ceiling_ids(env.get("GIT_CEILING_DIRECTORIES"))
+    allow_cross_fs = _git_env_bool(env.get("GIT_DISCOVERY_ACROSS_FILESYSTEM"))
+    try:
+        cur_fd = os.dup(initial_fd)
+    except OSError as exc:
+        return None, None, False, None, None, f"failed to dup initial fd: {exc}"
+
+    at_initial = True
+    try:
+        while True:
+            gd_fd, opened_as_dir, gd_err = _open_git_dir_entry(
+                cur_fd,
+                ".git",
+                has_obj_dir_override=has_obj_override,
+                allow_missing=True,
+                require_valid=True,
+            )
+            if gd_err is not None:
+                os.close(cur_fd)
+                return None, None, False, None, None, gd_err
+            if gd_fd is not None:
+                gd_init_anchor = Path(".git") if (at_initial and opened_as_dir) else None
+                if env_work_tree is not None:
+                    wt_fd, wt_err = _open_dir_relative(
+                        initial_fd, Path(env_work_tree), "GIT_WORK_TREE"
+                    )
+                    os.close(cur_fd)
+                    if wt_err is not None or wt_fd is None:
+                        os.close(gd_fd)
+                        return None, None, False, None, None, wt_err or "failed to open GIT_WORK_TREE"
+                    return wt_fd, gd_fd, True, None, gd_init_anchor, None
+
+                # Honor explicit `core.worktree` if configured (ignored by Git when GIT_COMMON_DIR is set).
+                if env_common_dir is None and (
+                    env.get("GIT_CONFIG_PARAMETERS")
+                    or env.get("GIT_CONFIG_COUNT")
+                    or _config_mentions_worktree(gd_fd)
+                ):
+                    cw_raw, cw_err = _query_git_config_from_fd(repo, gd_fd, "core.worktree", env)
+                    if cw_err is not None:
+                        os.close(gd_fd)
+                        os.close(cur_fd)
+                        return None, None, False, None, None, cw_err
+                    if cw_raw is not None:
+                        if not cw_raw:
+                            os.close(gd_fd)
+                            os.close(cur_fd)
+                            return None, None, False, None, None, "invalid empty core.worktree"
+                        wt_fd, wt_err = _open_dir_relative(
+                            gd_fd, Path(os.fsdecode(cw_raw)), "core.worktree"
+                        )
+                        os.close(cur_fd)
+                        if wt_err is not None or wt_fd is None:
+                            os.close(gd_fd)
+                            return (
+                                None,
+                                None,
+                                False,
+                                None,
+                                None,
+                                wt_err or "failed to open core.worktree",
+                            )
+                        return wt_fd, gd_fd, True, None, gd_init_anchor, None
+
+                gd_root_anchor = Path(".git") if opened_as_dir else None
+                return cur_fd, gd_fd, True, gd_root_anchor, gd_init_anchor, None
+
+            # Stop walking upward if `cur_fd` itself is a git directory (e.g. `repo/.git` or a
+            # nested bare repository): never escape upward into an enclosing worktree.
+            if _is_valid_git_dir(cur_fd, has_obj_dir_override=has_obj_override):
+                if env_work_tree is not None:
+                    wt_fd, wt_err = _open_dir_relative(
+                        initial_fd, Path(env_work_tree), "GIT_WORK_TREE"
+                    )
+                    if wt_err is not None or wt_fd is None:
+                        os.close(cur_fd)
+                        return None, None, False, None, None, wt_err or "failed to open GIT_WORK_TREE"
+                    return wt_fd, cur_fd, True, None, None, None
+                os.close(cur_fd)
+                return None, None, False, None, None, None
+
+            cur_st = os.fstat(cur_fd)
+            try:
+                parent_fd = os.open("..", os.O_RDONLY | dir_flag, dir_fd=cur_fd)
+            except OSError:
+                os.close(cur_fd)
+                return None, None, False, None, None, None
+            try:
+                parent_st = os.fstat(parent_fd)
+            except BaseException:
+                os.close(parent_fd)
+                raise
+            parent_id = (parent_st.st_dev, parent_st.st_ino)
+            if (
+                parent_id == (cur_st.st_dev, cur_st.st_ino)
+                or parent_id in ceiling_ids
+                or (not allow_cross_fs and parent_st.st_dev != cur_st.st_dev)
+            ):
+                os.close(parent_fd)
+                os.close(cur_fd)
+                return None, None, False, None, None, None
+            os.close(cur_fd)
+            cur_fd = parent_fd
+            at_initial = False
+    except BaseException:
+        os.close(cur_fd)
+        raise
+
+
+def _anchor_rel_path_to_git_dir(
+    rel_path: Path, git_dir_rel: Path | None
+) -> Path | None:
+    """If `rel_path` starts with `git_dir_rel` (without collapsing `..`), return remainder under `git_dir_fd`."""
+    if git_dir_rel is None or rel_path.is_absolute():
+        return None
+    rel_parts = rel_path.parts
+    gd_parts = git_dir_rel.parts
+    if not gd_parts or ".." in rel_parts or ".." in gd_parts:
+        return None
+    if len(rel_parts) < len(gd_parts) or rel_parts[: len(gd_parts)] != gd_parts:
+        return None
+    remainder = rel_parts[len(gd_parts) :]
+    return Path(*remainder) if remainder else Path(".")
+
+
+def _is_invalid_file_path_syntax(raw_val: str) -> bool:
+    if not raw_val or "\x00" in raw_val:
+        return True
+    if raw_val.endswith("/") or (os.sep != "/" and raw_val.endswith(os.sep)):
+        return True
+    stripped = raw_val.replace(os.sep, "/")
+    leaf = stripped.rsplit("/", 1)[-1]
+    return leaf in {"", ".", ".."}
+
+
+def _bind_git_env_descriptors(
+    initial_fd: int,
+    root_fd: int,
+    git_dir_fd: int,
+    set_work_tree_dot: bool,
+    gd_rel_from_root: Path | None,
+    gd_rel_from_init: Path | None,
+    env: Mapping[str, str],
+) -> tuple[dict[str, str] | None, list[int], str | None]:
+    """Bind GIT_DIR and all Git path env overrides to retained descriptors before Git runs."""
+    if not hasattr(os, "fchdir"):
+        return None, [], "cannot bind worktree to retained directory descriptor on this platform"
+
+    gd_fd_path = _fd_dir_path(git_dir_fd)
+    if gd_fd_path is None:
+        return None, [], "cannot bind git metadata to retained file descriptors on this platform"
+
+    pinned_env = dict(env)
+    pinned_env["GIT_DIR"] = os.fsdecode(gd_fd_path)
+    if set_work_tree_dot:
+        pinned_env["GIT_WORK_TREE"] = "."
+
+    extra_fds: list[int] = []
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+
+    def _cleanup_and_err(msg: str) -> tuple[dict[str, str] | None, list[int], str | None]:
+        for fd in extra_fds:
+            os.close(fd)
+        return None, [], msg
+
+    def _open_dir_anchored(
+        base_fd: int, target: Path, git_dir_rel: Path | None, label: str
+    ) -> tuple[int | None, str | None]:
+        sub = _anchor_rel_path_to_git_dir(target, git_dir_rel)
+        if sub is not None:
+            if sub == Path("."):
+                try:
+                    return os.dup(git_dir_fd), None
+                except OSError as exc:
+                    return None, f"failed to dup git_dir_fd for {label}: {exc}"
+            return _open_dir_relative(git_dir_fd, sub, label)
+        return _open_dir_relative(base_fd, target, label)
+
+    # Bind GIT_INDEX_FILE (relative to worktree root_fd, anchored to git_dir_fd when under `.git`).
+    idx_val = pinned_env.get("GIT_INDEX_FILE")
+    if idx_val:
+        if _is_invalid_file_path_syntax(idx_val):
+            return _cleanup_and_err(f"invalid GIT_INDEX_FILE: {idx_val}")
+        idx_path = Path(idx_val)
+        sub_idx = _anchor_rel_path_to_git_dir(idx_path, gd_rel_from_root)
+        if sub_idx is not None:
+            if sub_idx == Path("."):
+                return _cleanup_and_err(f"GIT_INDEX_FILE points to a directory: {idx_val}")
+            if sub_idx.parent == Path("."):
+                try:
+                    parent_fd, p_err = os.dup(git_dir_fd), None
+                except OSError as exc:
+                    return _cleanup_and_err(f"failed to dup git_dir_fd: {exc}")
+            else:
+                parent_fd, p_err = _open_dir_relative(
+                    git_dir_fd, sub_idx.parent, "GIT_INDEX_FILE parent"
+                )
+            leaf_name = sub_idx.name
+        elif idx_path.is_absolute():
+            parent_fd, p_err = _open_dir_relative(None, idx_path.parent, "GIT_INDEX_FILE parent")
+            leaf_name = idx_path.name
+        elif idx_path.parent == Path("."):
+            try:
+                parent_fd, p_err = os.dup(root_fd), None
+            except OSError as exc:
+                return _cleanup_and_err(f"failed to dup root_fd: {exc}")
+            leaf_name = idx_path.name
+        else:
+            parent_fd, p_err = _open_dir_relative(
+                root_fd, idx_path.parent, "GIT_INDEX_FILE parent"
+            )
+            leaf_name = idx_path.name
+
+        if p_err is not None or parent_fd is None:
+            return _cleanup_and_err(p_err or "failed to open GIT_INDEX_FILE parent directory")
+
+        try:
+            idx_fd = os.open(leaf_name, os.O_RDONLY | nonblock, dir_fd=parent_fd)
+        except FileNotFoundError:
+            # Reject dangling symlinks rather than treating them as unborn index files.
+            try:
+                os.lstat(leaf_name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                os.close(parent_fd)
+                return _cleanup_and_err(f"failed to stat GIT_INDEX_FILE {idx_val}: {exc}")
+            else:
+                os.close(parent_fd)
+                return _cleanup_and_err(f"GIT_INDEX_FILE is a dangling symlink: {idx_val}")
+
+            parent_fd_path = _fd_dir_path(parent_fd)
+            if parent_fd_path is None:
+                os.close(parent_fd)
+                return _cleanup_and_err("cannot bind GIT_INDEX_FILE parent to retained descriptor")
+            extra_fds.append(parent_fd)
+            pinned_env["GIT_INDEX_FILE"] = os.fsdecode(parent_fd_path / leaf_name)
+        except (OSError, ValueError) as exc:
+            os.close(parent_fd)
+            return _cleanup_and_err(f"failed to open GIT_INDEX_FILE {idx_val}: {exc}")
+        else:
+            os.close(parent_fd)
+            try:
+                idx_st = os.fstat(idx_fd)
+            except OSError as exc:
+                os.close(idx_fd)
+                return _cleanup_and_err(f"failed to stat GIT_INDEX_FILE {idx_val}: {exc}")
+            if not stat.S_ISREG(idx_st.st_mode):
+                os.close(idx_fd)
+                return _cleanup_and_err(f"GIT_INDEX_FILE is not a regular file: {idx_val}")
+            idx_fd_path = _fd_file_path(idx_fd)
+            if idx_fd_path is None:
+                os.close(idx_fd)
+                return _cleanup_and_err("cannot bind GIT_INDEX_FILE to retained descriptor")
+            extra_fds.append(idx_fd)
+            pinned_env["GIT_INDEX_FILE"] = os.fsdecode(idx_fd_path)
+
+    # Bind GIT_COMMON_DIR and GIT_OBJECT_DIRECTORY (anchoring only when relative to `initial_fd`).
+    for env_var in ("GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        val = pinned_env.get(env_var)
+        if not val:
+            continue
+        d_fd, d_err = _open_dir_anchored(initial_fd, Path(val), gd_rel_from_init, env_var)
+        if d_err is not None or d_fd is None:
+            return _cleanup_and_err(d_err or f"failed to open {env_var}")
+        d_fd_path = _fd_dir_path(d_fd)
+        if d_fd_path is None:
+            os.close(d_fd)
+            return _cleanup_and_err(f"cannot bind {env_var} to retained descriptor")
+        extra_fds.append(d_fd)
+        pinned_env[env_var] = os.fsdecode(d_fd_path)
+
+    # Defense-in-depth for linked worktrees: pin `commondir` only when GIT_COMMON_DIR is unset.
+    if "GIT_COMMON_DIR" not in pinned_env:
+        raw_cd, cd_err = _read_bounded_regular_file(
+            git_dir_fd, "commondir", 65_536, follow_symlinks=True
+        )
+        if cd_err is None and raw_cd is not None:
+            rel_cd = _strip_gitfile_line_ending(raw_cd).strip()
+            if rel_cd and b"\x00" not in rel_cd:
+                cd_fd, cd_open_err = _open_dir_relative(
+                    git_dir_fd, Path(os.fsdecode(rel_cd)), "commondir"
+                )
+                if cd_open_err is not None or cd_fd is None:
+                    return _cleanup_and_err(cd_open_err or "failed to open worktree commondir")
+                cd_fd_path = _fd_dir_path(cd_fd)
+                if cd_fd_path is None:
+                    os.close(cd_fd)
+                    return _cleanup_and_err("cannot bind worktree commondir to retained descriptor")
+                extra_fds.append(cd_fd)
+                pinned_env["GIT_COMMON_DIR"] = os.fsdecode(cd_fd_path)
+
+    # Bind each GIT_ALTERNATE_OBJECT_DIRECTORIES entry (relative to root_fd, anchored to git_dir_fd).
+    alt_objs = pinned_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+    if alt_objs:
+        sep = os.pathsep.encode("ascii")
+        try:
+            entries = _parse_git_alt_odb_entries(os.fsencode(alt_objs), sep)
+        except ValueError as exc:
+            return _cleanup_and_err(str(exc))
+        bound_alts: list[str] = []
+        for entry in entries:
+            if not entry:
+                continue
+            alt_fd, alt_err = _open_dir_anchored(
+                root_fd,
+                Path(os.fsdecode(entry)),
+                gd_rel_from_root,
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES entry",
+            )
+            if alt_err is not None or alt_fd is None:
+                return _cleanup_and_err(
+                    alt_err or "failed to open GIT_ALTERNATE_OBJECT_DIRECTORIES entry"
+                )
+            alt_fd_path = _fd_dir_path(alt_fd)
+            if alt_fd_path is None:
+                os.close(alt_fd)
+                return _cleanup_and_err(
+                    "cannot bind GIT_ALTERNATE_OBJECT_DIRECTORIES entry to retained descriptor"
+                )
+            extra_fds.append(alt_fd)
+            bound_alts.append(os.fsdecode(alt_fd_path))
+        pinned_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(bound_alts)
+
+    return pinned_env, extra_fds, None
 
 
 def _scan_file_for_secret(root_fd: int, rel_raw: bytes) -> tuple[bool, str | None]:
@@ -173,6 +967,12 @@ def _scan_file_for_secret(root_fd: int, rel_raw: bytes) -> tuple[bool, str | Non
         except OSError as exc:
             if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP):
                 return False, None
+            if exc.errno == errno.ENXIO:
+                try:
+                    if stat.S_ISSOCK(os.lstat(leaf, dir_fd=cur_fd).st_mode):
+                        return False, None
+                except OSError:
+                    pass
             return False, f"failed to scan {_json_safe(rel_raw)}: {exc}"
 
         try:
@@ -196,7 +996,10 @@ def _scan_file_for_secret(root_fd: int, rel_raw: bytes) -> tuple[bool, str | Non
 
         try:
             with fh:
-                txt = fh.read().decode("utf-8", errors="ignore")
+                raw = fh.read(512_001)
+                if len(raw) > 512_000:
+                    return False, None
+                txt = raw.decode("utf-8", errors="ignore")
                 return bool(SECRET_RE.search(txt)), None
         except OSError as exc:
             return False, f"failed to scan {_json_safe(rel_raw)}: {exc}"
@@ -205,164 +1008,11 @@ def _scan_file_for_secret(root_fd: int, rel_raw: bytes) -> tuple[bool, str | Non
             os.close(cur_fd)
 
 
-def _fd_identity(fd: int) -> tuple[int, int]:
-    st = os.fstat(fd)
-    return (st.st_dev, st.st_ino)
-
-
-def _fd_dir_path(fd: int) -> Path | None:
-    for prefix in ("/proc/self/fd", "/dev/fd"):
-        candidate = Path(f"{prefix}/{fd}")
-        if candidate.is_dir():
-            return candidate
-    return None
-
-
-_C_UNESCAPE_MAP: dict[bytes, bytes] = {
-    b"a": b"\a",
-    b"b": b"\b",
-    b"f": b"\f",
-    b"n": b"\n",
-    b"r": b"\r",
-    b"t": b"\t",
-    b"v": b"\v",
-    b"\\": b"\\",
-    b'"': b'"',
-}
-
-_C_ESCAPE_MAP: dict[int, bytes] = {
-    ord("\a"): b"\\a",
-    ord("\b"): b"\\b",
-    ord("\f"): b"\\f",
-    ord("\n"): b"\\n",
-    ord("\r"): b"\\r",
-    ord("\t"): b"\\t",
-    ord("\v"): b"\\v",
-    ord("\\"): b"\\\\",
-    ord('"'): b'\\"',
-}
-
-
-def _parse_git_alt_odb_entries(raw: bytes, sep: bytes) -> list[bytes]:
-    entries: list[bytes] = []
-    i = 0
-    n = len(raw)
-    while i < n:
-        if raw[i : i + 1] == b'"':
-            i += 1
-            buf = bytearray()
-            closed = False
-            while i < n:
-                ch = raw[i : i + 1]
-                if ch == b'"':
-                    i += 1
-                    closed = True
-                    break
-                if ch == b"\\":
-                    i += 1
-                    if i >= n:
-                        raise ValueError("unterminated escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
-                    esc = raw[i : i + 1]
-                    if esc in _C_UNESCAPE_MAP:
-                        buf.extend(_C_UNESCAPE_MAP[esc])
-                        i += 1
-                    elif i + 3 <= n and all(0x30 <= b <= 0x37 for b in raw[i : i + 3]):
-                        val = int(raw[i : i + 3], 8)
-                        if val > 255:
-                            raise ValueError("octal escape out of range in GIT_ALTERNATE_OBJECT_DIRECTORIES")
-                        buf.append(val)
-                        i += 3
-                    else:
-                        raise ValueError("invalid escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
-                else:
-                    buf.append(raw[i])
-                    i += 1
-            if not closed:
-                raise ValueError("unterminated quote in GIT_ALTERNATE_OBJECT_DIRECTORIES")
-            if i < n:
-                if raw[i : i + 1] != sep:
-                    raise ValueError(
-                        "unexpected characters after quoted entry in GIT_ALTERNATE_OBJECT_DIRECTORIES"
-                    )
-                i += 1
-            entries.append(bytes(buf))
-        else:
-            next_sep = raw.find(sep, i)
-            if next_sep == -1:
-                entries.append(raw[i:])
-                break
-            entries.append(raw[i:next_sep])
-            i = next_sep + 1
-    return entries
-
-
-def _quote_git_alt_odb_entry(entry: bytes, sep: bytes) -> bytes:
-    needs_quote = (
-        entry.startswith(b'"')
-        or sep in entry
-        or any(b < 0x20 or b == 0x7F or b in (ord('"'), ord("\\")) for b in entry)
-    )
-    if not needs_quote:
-        return entry
-    out = bytearray(b'"')
-    for b in entry:
-        if b in _C_ESCAPE_MAP:
-            out.extend(_C_ESCAPE_MAP[b])
-        elif b < 0x20 or b == 0x7F:
-            out.extend(f"\\{b:03o}".encode("ascii"))
-        else:
-            out.append(b)
-    out.append(ord('"'))
-    return bytes(out)
-
-
-def _rebase_git_alt_odb(raw_value: str, base_dir: Path) -> str:
-    sep = os.pathsep.encode("ascii")
-    entries = _parse_git_alt_odb_entries(os.fsencode(raw_value), sep)
-    rebased: list[bytes] = []
-    for entry in entries:
-        if not entry:
-            continue
-        entry_path = Path(os.fsdecode(entry))
-        if not entry_path.is_absolute():
-            entry = os.fsencode(base_dir / entry_path)
-        rebased.append(_quote_git_alt_odb_entry(entry, sep))
-    return os.fsdecode(sep.join(rebased))
-
-
-def _subdir_matches_identity(root_fd: int, rel_dir: Path, expected_id: tuple[int, int]) -> bool:
-    dir_flag = getattr(os, "O_DIRECTORY", 0)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    traverse_flags = getattr(os, "O_PATH", os.O_RDONLY) | dir_flag | nofollow
-    cur_fd = root_fd
-    owns_cur_fd = False
-    try:
-        for part in rel_dir.parts:
-            try:
-                next_fd = os.open(part, traverse_flags, dir_fd=cur_fd)
-            except OSError:
-                return False
-            if owns_cur_fd:
-                os.close(cur_fd)
-            cur_fd = next_fd
-            owns_cur_fd = True
-        return _fd_identity(cur_fd) == expected_id
-    except OSError:
-        return False
-    finally:
-        if owns_cur_fd:
-            os.close(cur_fd)
-
-
 def inspect_delivery_state(repo: Path) -> dict:
-    repo = repo.resolve()
     errors: list[str] = []
-
-    initial_fd, initial_err = _open_scan_root(repo)
-    if initial_fd is None:
-        errors.append(
-            initial_err or f"failed to open target directory: {_json_safe(os.fsencode(repo))}"
-        )
+    try:
+        resolved_repo = repo.resolve()
+    except (OSError, RuntimeError) as exc:
         return {
             "ok": False,
             "repo": _json_safe(os.fsencode(repo)),
@@ -370,178 +1020,84 @@ def inspect_delivery_state(repo: Path) -> dict:
             "changed_files": [],
             "untracked_files": [],
             "secret_hits": [],
+            "errors": [f"failed to resolve target path: {exc}"],
+        }
+
+    initial_fd, initial_err = _open_scan_root(resolved_repo)
+    if initial_fd is None:
+        errors.append(
+            initial_err
+            or f"failed to open target directory: {_json_safe(os.fsencode(resolved_repo))}"
+        )
+        return {
+            "ok": False,
+            "repo": _json_safe(os.fsencode(resolved_repo)),
+            "branches": [],
+            "changed_files": [],
+            "untracked_files": [],
+            "secret_hits": [],
             "errors": errors,
         }
 
+    base_env = dict(os.environ)
     root_fd: int | None = None
-    root_id: tuple[int, int] | None = None
-    scan_root: Path | None = None
     git_dir_fd: int | None = None
-    git_dir_id: tuple[int, int] | None = None
-    git_dir_path: Path | None = None
-    toplevel_err: str | None = None
-    root_binding_err: str | None = None
-    env_work_tree = os.environ.get("GIT_WORK_TREE")
-    env_wt_fd: int | None = None
-    env_wt_id: tuple[int, int] | None = None
+    extra_env_fds: list[int] = []
+    binding_err: str | None = None
+    pinned_env: dict[str, str] | None = None
 
     try:
-        initial_id = _fd_identity(initial_fd)
-        if env_work_tree is not None:
-            wt_path_init = Path(env_work_tree)
-            wt_dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-            try:
-                if wt_path_init.is_absolute():
-                    env_wt_fd = os.open(wt_path_init, wt_dir_flags)
-                else:
-                    env_wt_fd = os.open(wt_path_init, wt_dir_flags, dir_fd=initial_fd)
-                env_wt_id = _fd_identity(env_wt_fd)
-            except OSError as exc:
-                root_binding_err = (
-                    f"failed to open GIT_WORK_TREE {_json_safe(os.fsencode(wt_path_init))}: {exc}"
-                )
+        (
+            root_fd,
+            git_dir_fd,
+            set_work_tree_dot,
+            gd_rel_from_root,
+            gd_rel_from_init,
+            binding_err,
+        ) = _discover_repo_descriptors(resolved_repo, initial_fd, base_env)
 
-        raw_toplevel = b""
-        raw_git_dir = b""
-        toplevel, toplevel_err = _run_git(
-            repo,
-            ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
-            cwd_fd=initial_fd,
+        if binding_err is None and root_fd is not None and git_dir_fd is not None:
+            pinned_env, extra_env_fds, binding_err = _bind_git_env_descriptors(
+                initial_fd,
+                root_fd,
+                git_dir_fd,
+                set_work_tree_dot,
+                gd_rel_from_root,
+                gd_rel_from_init,
+                base_env,
+            )
+
+        if binding_err is not None:
+            errors.append(binding_err)
+            return {
+                "ok": False,
+                "repo": _json_safe(os.fsencode(resolved_repo)),
+                "branches": [],
+                "changed_files": [],
+                "untracked_files": [],
+                "secret_hits": [],
+                "errors": errors,
+            }
+
+        is_bound = root_fd is not None and git_dir_fd is not None and pinned_env is not None
+        git_cwd_fd = root_fd if is_bound else initial_fd
+        git_env: Mapping[str, str] = pinned_env if is_bound and pinned_env is not None else base_env
+        extra_pass_fds = (
+            tuple([git_dir_fd, *extra_env_fds]) if is_bound and git_dir_fd is not None else ()
         )
-        if toplevel_err is None and toplevel is not None:
-            rev_body = _strip_git_line_ending(toplevel.stdout)
-            rev_parts = rev_body.split(b"\n")
-            if len(rev_parts) == 2 and rev_parts[0] and rev_parts[1]:
-                raw_toplevel, raw_git_dir = rev_parts[0], rev_parts[1]
-            else:
-                # Embedded newline in path (e.g. `repo\n`): query toplevel alone to find the exact
-                # split point in `rev_body`, preserving `raw_git_dir` from the initial discovery.
-                solo_top, toplevel_err = _run_git(
-                    repo,
-                    ["rev-parse", "--show-toplevel"],
-                    cwd_fd=initial_fd,
-                )
-                if toplevel_err is None and solo_top is not None:
-                    raw_toplevel = _strip_git_line_ending(solo_top.stdout)
-                    prefix = raw_toplevel + b"\n"
-                    if not raw_toplevel or not rev_body.startswith(prefix):
-                        root_binding_err = (
-                            f"worktree root changed during inspection: "
-                            f"{_json_safe(raw_toplevel)}"
-                        )
-                    else:
-                        raw_git_dir = rev_body[len(prefix) :]
-
-        if toplevel_err is None:
-            if not raw_toplevel:
-                toplevel_err = "git rev-parse --show-toplevel returned empty path"
-            else:
-                candidate = Path(os.fsdecode(raw_toplevel))
-                if not candidate.is_absolute():
-                    toplevel_err = (
-                        f"git rev-parse --show-toplevel returned non-absolute path: "
-                        f"{_json_safe(raw_toplevel)}"
-                    )
-                elif root_binding_err is None:
-                    scan_root = candidate
-                    opened_fd, open_err = _open_scan_root(candidate)
-                    if open_err is not None or opened_fd is None:
-                        root_binding_err = open_err or "failed to open worktree root"
-                    else:
-                        opened_id = _fd_identity(opened_fd)
-                        if env_work_tree is not None:
-                            identity_ok = env_wt_id is not None and opened_id == env_wt_id
-                        elif candidate == repo:
-                            identity_ok = opened_id == initial_id
-                        elif repo.is_relative_to(candidate):
-                            identity_ok = _subdir_matches_identity(
-                                opened_fd, repo.relative_to(candidate), initial_id
-                            )
-                        else:
-                            identity_ok = False
-                        if not identity_ok:
-                            os.close(opened_fd)
-                            root_binding_err = (
-                                f"worktree root changed during inspection: "
-                                f"{_json_safe(raw_toplevel)}"
-                            )
-                        else:
-                            root_fd = opened_fd
-                            root_id = opened_id
-
-        pinned_env: dict[str, str] | None = None
-        git_cwd_fd = initial_fd
-        extra_pass_fds: tuple[int, ...] = ()
-        if root_fd is not None and root_binding_err is None:
-            needs_root_rebind = env_work_tree is not None or repo != scan_root
-            if needs_root_rebind and not hasattr(os, "fchdir"):
-                root_binding_err = (
-                    "cannot bind worktree to retained directory descriptor on this platform"
-                )
-            elif hasattr(os, "fchdir"):
-                if not raw_git_dir:
-                    root_binding_err = "git rev-parse --absolute-git-dir returned empty path"
-                else:
-                    gd_candidate = Path(os.fsdecode(raw_git_dir))
-                    if not gd_candidate.is_absolute():
-                        root_binding_err = (
-                            f"git rev-parse --absolute-git-dir returned non-absolute path: "
-                            f"{_json_safe(raw_git_dir)}"
-                        )
-                    else:
-                        opened_gd_fd, gd_open_err = _open_scan_root(gd_candidate)
-                        if gd_open_err is not None or opened_gd_fd is None:
-                            root_binding_err = gd_open_err or "failed to open git directory"
-                        else:
-                            git_dir_fd = opened_gd_fd
-                            git_dir_id = _fd_identity(git_dir_fd)
-                            git_dir_path = gd_candidate
-
-                if root_binding_err is None and git_dir_fd is not None and git_dir_path is not None:
-                    gd_fd_path = _fd_dir_path(git_dir_fd)
-                    init_fd_path = _fd_dir_path(initial_fd)
-                    if gd_fd_path is None or init_fd_path is None:
-                        root_binding_err = (
-                            "cannot bind git metadata to retained file descriptors on this platform"
-                        )
-                    else:
-                        pinned_env = dict(os.environ)
-                        pinned_env["GIT_DIR"] = os.fsdecode(gd_fd_path)
-                        pinned_env["GIT_WORK_TREE"] = "."
-                        pass_fd_list: list[int] = [git_dir_fd]
-                        uses_initial_fd = False
-                        for env_var in ("GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
-                            val = pinned_env.get(env_var)
-                            if val and not Path(val).is_absolute():
-                                pinned_env[env_var] = os.fsdecode(init_fd_path / val)
-                                uses_initial_fd = True
-                        alt_objs = pinned_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-                        if alt_objs:
-                            try:
-                                pinned_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = _rebase_git_alt_odb(
-                                    alt_objs, init_fd_path
-                                )
-                                uses_initial_fd = True
-                            except ValueError as exc:
-                                root_binding_err = str(exc)
-                        if root_binding_err is None:
-                            if uses_initial_fd and initial_fd not in pass_fd_list:
-                                pass_fd_list.append(initial_fd)
-                            extra_pass_fds = tuple(pass_fd_list)
-                            git_cwd_fd = root_fd
 
         status, status_err = _run_git(
-            repo,
+            resolved_repo,
             ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
             cwd_fd=git_cwd_fd,
-            env=pinned_env,
+            env=git_env,
             extra_pass_fds=extra_pass_fds,
         )
         branches, branches_err = _run_git(
-            repo,
+            resolved_repo,
             ["branch", "--no-column", "--format=%(refname:short)"],
             cwd_fd=git_cwd_fd,
-            env=pinned_env,
+            env=git_env,
             extra_pass_fds=extra_pass_fds,
         )
 
@@ -565,102 +1121,28 @@ def inspect_delivery_state(repo: Path) -> dict:
 
         secret_hits: list[str] = []
         scan_targets = list(dict.fromkeys([*changed_raw, *untracked_raw]))
-        if status_err is None and root_binding_err is not None:
-            errors.append(root_binding_err)
-        elif status_err is None:
-            if root_fd is not None and root_id is not None and scan_root is not None:
-                verify_fd, verify_err = _open_scan_root(scan_root)
-                if verify_err is not None or verify_fd is None:
-                    errors.append(
-                        verify_err or "worktree root became inaccessible during inspection"
-                    )
-                else:
-                    try:
-                        if _fd_identity(verify_fd) != root_id:
-                            errors.append(
-                                f"worktree root changed during inspection: "
-                                f"{_json_safe(os.fsencode(scan_root))}"
-                            )
-                    finally:
-                        os.close(verify_fd)
-                if repo != scan_root:
-                    if repo.is_relative_to(scan_root):
-                        if not _subdir_matches_identity(
-                            root_fd, repo.relative_to(scan_root), initial_id
-                        ):
-                            errors.append(
-                                f"invocation directory moved during inspection: "
-                                f"{_json_safe(os.fsencode(repo))}"
-                            )
-                    else:
-                        verify_repo_fd, verify_repo_err = _open_scan_root(repo)
-                        if verify_repo_err is not None or verify_repo_fd is None:
-                            errors.append(
-                                verify_repo_err
-                                or "invocation directory became inaccessible during inspection"
-                            )
-                        else:
-                            try:
-                                if _fd_identity(verify_repo_fd) != initial_id:
-                                    errors.append(
-                                        f"invocation directory changed during inspection: "
-                                        f"{_json_safe(os.fsencode(repo))}"
-                                    )
-                            finally:
-                                os.close(verify_repo_fd)
-                if env_work_tree is not None:
-                    wt_path = Path(env_work_tree)
-                    try:
-                        wt_st = (
-                            os.stat(wt_path)
-                            if wt_path.is_absolute()
-                            else os.stat(wt_path, dir_fd=initial_fd)
-                        )
-                    except OSError as exc:
-                        errors.append(
-                            f"worktree root became inaccessible during inspection: {exc}"
-                        )
-                    else:
-                        if (wt_st.st_dev, wt_st.st_ino) != root_id:
-                            errors.append(
-                                f"worktree root changed during inspection: "
-                                f"{_json_safe(os.fsencode(wt_path))}"
-                            )
-                if git_dir_path is not None and git_dir_id is not None:
-                    verify_gd_fd, verify_gd_err = _open_scan_root(git_dir_path)
-                    if verify_gd_err is not None or verify_gd_fd is None:
-                        errors.append(
-                            verify_gd_err or "git directory became inaccessible during inspection"
-                        )
-                    else:
-                        try:
-                            if _fd_identity(verify_gd_fd) != git_dir_id:
-                                errors.append(
-                                    f"git directory changed during inspection: "
-                                    f"{_json_safe(os.fsencode(git_dir_path))}"
-                                )
-                        finally:
-                            os.close(verify_gd_fd)
+        if status_err is None:
+            if not is_bound or root_fd is None:
+                errors.append("failed to bind repository descriptors before git status")
+            else:
                 for rel_raw in scan_targets:
                     hit, scan_err = _scan_file_for_secret(root_fd, rel_raw)
                     if scan_err is not None:
                         errors.append(scan_err)
                     elif hit:
                         secret_hits.append(_json_safe(rel_raw))
-            else:
-                errors.append(toplevel_err or "failed to open worktree root")
     finally:
+        for fd in extra_env_fds:
+            os.close(fd)
         if git_dir_fd is not None:
             os.close(git_dir_fd)
         if root_fd is not None:
             os.close(root_fd)
-        if env_wt_fd is not None:
-            os.close(env_wt_fd)
         os.close(initial_fd)
 
     return {
         "ok": len(errors) == 0 and len(secret_hits) == 0,
-        "repo": _json_safe(os.fsencode(repo)),
+        "repo": _json_safe(os.fsencode(resolved_repo)),
         "branches": branch_list,
         "changed_files": [_json_safe(p) for p in changed_raw],
         "untracked_files": [_json_safe(p) for p in untracked_raw],

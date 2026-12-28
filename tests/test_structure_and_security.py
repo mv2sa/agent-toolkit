@@ -1428,22 +1428,36 @@ def test_check_delivery_state_fails_closed_on_git_errors_and_non_repo(
     assert missing_out["ok"] is False
     assert any("failed to execute" in err for err in missing_out["errors"])
 
-    # Isolated `git rev-parse` failure on a clean tree (empty scan_targets) must still fail closed.
-    def fail_revparse(cmd, *args, **kwargs):
-        if "rev-parse" in cmd:
-            return subprocess.CompletedProcess(
-                cmd, 128, stdout=b"", stderr=b"fatal: simulated rev-parse failure"
-            )
-        return real_run(cmd, *args, **kwargs)
+    # Missing `git` executable on PATH (`shutil.which` returns None) must fail closed cleanly.
+    monkeypatch.setattr(check_delivery_state.shutil, "which", lambda *a, **kw: None)
+    rc_no_which = check_delivery_state.main([str(repo)])
+    no_which_out = json.loads(capsys.readouterr().out)
+    assert rc_no_which != 0
+    assert no_which_out["ok"] is False
+    assert any("git executable not found" in err for err in no_which_out["errors"])
 
-    monkeypatch.setattr(check_delivery_state.subprocess, "run", fail_revparse)
-    rc_revparse = check_delivery_state.main([str(repo)])
-    revparse_out = json.loads(capsys.readouterr().out)
-    assert rc_revparse != 0
-    assert revparse_out["ok"] is False
-    assert revparse_out["changed_files"] == []
-    assert revparse_out["untracked_files"] == []
-    assert any("git rev-parse" in err and "128" in err for err in revparse_out["errors"])
+    # Broken `.git` gitfile fails closed before spawning Git.
+    monkeypatch.undo()
+    broken_gf_repo = tmp_path / "broken-gitfile-repo"
+    broken_gf_repo.mkdir()
+    (broken_gf_repo / ".git").write_text("gitdir: /nonexistent/gitdir\n", encoding="utf-8")
+    cli_broken_gf = subprocess.run(
+        [sys.executable, str(script), str(broken_gf_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=clean_env,
+    )
+    assert cli_broken_gf.returncode != 0
+    broken_gf_data = json.loads(cli_broken_gf.stdout)
+    assert broken_gf_data["ok"] is False
+    assert any("gitdir" in err for err in broken_gf_data["errors"])
+
+    # Restore env for in-process SubprocessError check.
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
 
     # Failing `preexec_fn` (e.g. `fchdir` raising PermissionError -> SubprocessError) fails closed cleanly.
     def fail_fchdir_subprocess(cmd, *args, **kwargs):
@@ -1710,113 +1724,15 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert root_swap_res["errors"] == []
     assert root_swap_res["secret_hits"] == []
 
-    # 1c-bis. Root swapped to a symlink between `rev-parse --show-toplevel` and `_open_scan_root`:
-    # must fail closed instead of resolving the symlink and scanning an outside directory.
-    clean_outside = tmp_path / "clean-outside"
-    clean_outside.mkdir()
-    (clean_outside / "secret.txt").write_text("harmless\n", encoding="utf-8")
-    revparse_swap_repo = tmp_path / "revparse-swap-repo"
-    _init_disposable_repo(revparse_swap_repo)
-    (revparse_swap_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
-    for var in _GIT_ENV_STRIP:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    real_run_git = check_delivery_state._run_git
-    revparse_swapped = False
-    moved_revparse_root = tmp_path / "moved-revparse-swap-repo"
+    # 1c-bis. Symlinked ancestor of target root rejected by component-by-component O_NOFOLLOW.
+    anc_parent_link = tmp_path / "anc-link"
+    anc_parent_link.symlink_to(outside)
+    bad_anc_fd, bad_anc_err = check_delivery_state._open_scan_root(anc_parent_link / "child")
+    assert bad_anc_fd is None
+    assert bad_anc_err is not None and "failed to open worktree root" in bad_anc_err
 
-    def swap_root_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
-        nonlocal revparse_swapped
-        res = real_run_git(repo_arg, args, *a, **kw)
-        if not revparse_swapped and args and args[0] == "rev-parse":
-            revparse_swapped = True
-            revparse_swap_repo.rename(moved_revparse_root)
-            revparse_swap_repo.symlink_to(clean_outside)
-        return res
-
-    monkeypatch.setattr(check_delivery_state, "_run_git", swap_root_after_revparse)
-    revparse_swap_res = check_delivery_state.inspect_delivery_state(revparse_swap_repo)
-    monkeypatch.undo()
-    assert revparse_swapped is True
-    assert revparse_swap_res["ok"] is False
-    assert revparse_swap_res["secret_hits"] == []
-    assert any("failed to open worktree root" in err for err in revparse_swap_res["errors"])
-
-    # 1c-ter. Ancestor directory of `scan_root` swapped to a symlink after `rev-parse`:
-    # component-by-component O_NOFOLLOW traversal must fail closed and never scan outside.
-    anc_parent = tmp_path / "anc-parent"
-    anc_repo = anc_parent / "repo"
-    _init_disposable_repo(anc_repo)
-    (anc_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
-    outside_anc = tmp_path / "outside-anc"
-    (outside_anc / "repo").mkdir(parents=True)
-    (outside_anc / "repo" / "secret.txt").write_text("harmless\n", encoding="utf-8")
-    for var in _GIT_ENV_STRIP:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    real_run_git_anc = check_delivery_state._run_git
-    anc_swapped = False
-    moved_anc_parent = tmp_path / "moved-anc-parent"
-
-    def swap_ancestor_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
-        nonlocal anc_swapped
-        res = real_run_git_anc(repo_arg, args, *a, **kw)
-        if not anc_swapped and args and args[0] == "rev-parse":
-            anc_swapped = True
-            anc_parent.rename(moved_anc_parent)
-            anc_parent.symlink_to(outside_anc)
-        return res
-
-    monkeypatch.setattr(check_delivery_state, "_run_git", swap_ancestor_after_revparse)
-    anc_swap_res = check_delivery_state.inspect_delivery_state(anc_repo)
-    monkeypatch.undo()
-    assert anc_swapped is True
-    assert anc_swap_res["ok"] is False
-    assert anc_swap_res["secret_hits"] == []
-    assert any("failed to open worktree root" in err for err in anc_swap_res["errors"])
-
-    # 1c-quater. Worktree root swapped with another REAL directory (not a symlink) after
-    # `rev-parse`, both from the root and from a subdirectory: must fail closed via inode identity.
-    for mode in ("root", "subdir"):
-        real_swap_repo = tmp_path / f"real-swap-{mode}"
-        _init_disposable_repo(real_swap_repo)
-        (real_swap_repo / "sub").mkdir()
-        (real_swap_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
-
-        clean_real_replacement = tmp_path / f"clean-real-{mode}"
-        _init_disposable_repo(clean_real_replacement)
-        (clean_real_replacement / "sub").mkdir()
-        (clean_real_replacement / "secret.txt").write_text("harmless\n", encoding="utf-8")
-
-        for var in _GIT_ENV_STRIP:
-            monkeypatch.delenv(var, raising=False)
-        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-        real_run_git_dir = check_delivery_state._run_git
-        real_swapped = False
-        moved_real = tmp_path / f"moved-real-{mode}"
-
-        def swap_real_dir_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
-            nonlocal real_swapped
-            res = real_run_git_dir(repo_arg, args, *a, **kw)
-            if not real_swapped and args and args[0] == "rev-parse":
-                real_swapped = True
-                real_swap_repo.rename(moved_real)
-                clean_real_replacement.rename(real_swap_repo)
-            return res
-
-        monkeypatch.setattr(check_delivery_state, "_run_git", swap_real_dir_after_revparse)
-        target_arg = real_swap_repo if mode == "root" else (real_swap_repo / "sub")
-        real_swap_res = check_delivery_state.inspect_delivery_state(target_arg)
-        monkeypatch.undo()
-        assert real_swapped is True
-        assert real_swap_res["ok"] is False
-        assert any("worktree root changed during inspection" in err for err in real_swap_res["errors"])
-
-    # 1c-quinquies. Initial directory open failure must fail closed immediately without falling
-    # back to unpinned Git calls (even if a replacement repo appears afterwards).
+    # 1c-ter. Initial directory open failure must fail closed immediately without falling
+    # back to unpinned Git calls.
     missing_target = tmp_path / "vanished-repo"
     git_calls: list[list[str]] = []
 
@@ -1831,113 +1747,50 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert git_calls == []
     assert any("failed to open worktree root" in err for err in missing_res["errors"])
 
-    # 1c-sexies. Invocation subdirectory moved into another repository after root binding and
-    # before `git status`: revalidating subdir identity relative to `root_fd` must fail closed.
-    src_repo = tmp_path / "subdir-move-src"
-    _init_disposable_repo(src_repo)
-    src_sub = src_repo / "sub"
-    src_sub.mkdir()
-    dst_repo = tmp_path / "subdir-move-dst"
-    _init_disposable_repo(dst_repo)
-    (dst_repo / "other_secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    # 1c-quater. Swapping `.git` immediately after pre-Git descriptor discovery (before `status`)
+    # still reads the retained original `.git` descriptor and catches secrets in the worktree.
+    if os.name != "nt":
+        disc_repo_a = tmp_path / "disc-swap-a"
+        _init_disposable_repo(disc_repo_a)
+        (disc_repo_a / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        disc_repo_b = tmp_path / "disc-swap-b"
+        _init_disposable_repo(disc_repo_b)
+        (disc_repo_b / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        _git(disc_repo_b, "add", "both.txt")
+        _git(disc_repo_b, "commit", "-m", "commit matching secret index")
 
-    for var in _GIT_ENV_STRIP:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    real_run_git_move = check_delivery_state._run_git
-    subdir_moved = False
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        real_discover = check_delivery_state._discover_repo_descriptors
+        swapped_after_disc = False
+        disc_moved_git = tmp_path / "disc-moved-git"
 
-    def move_subdir_before_status(repo_arg: Path, args: list[str], *a, **kw):
-        nonlocal subdir_moved
-        if not subdir_moved and args and args[0] == "status":
-            subdir_moved = True
-            src_sub.rename(dst_repo / "moved_sub")
-        return real_run_git_move(repo_arg, args, *a, **kw)
-
-    monkeypatch.setattr(check_delivery_state, "_run_git", move_subdir_before_status)
-    subdir_move_res = check_delivery_state.inspect_delivery_state(src_sub)
-    monkeypatch.undo()
-    assert subdir_moved is True
-    assert subdir_move_res["ok"] is False
-    assert any("invocation directory moved during inspection" in err for err in subdir_move_res["errors"])
-
-    # 1c-septies. Retargeting a GIT_WORK_TREE symlink after `rev-parse` must fail closed and never
-    # let `git status` inspect the new target while scanning the original descriptor.
-    wt_git_repo = tmp_path / "wt-symlink-git"
-    _init_disposable_repo(wt_git_repo)
-    wt_a = tmp_path / "wt-target-a"
-    wt_a.mkdir()
-    wt_b = tmp_path / "wt-target-b"
-    wt_b.mkdir()
-    (wt_b / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
-    wt_link = tmp_path / "wt-link"
-    wt_link.symlink_to(wt_a)
-
-    for var in _GIT_ENV_STRIP:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_DIR", str(wt_git_repo / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(wt_link))
-    real_run_git_wt = check_delivery_state._run_git
-    wt_retargeted = False
-
-    def retarget_wt_symlink_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
-        nonlocal wt_retargeted
-        res = real_run_git_wt(repo_arg, args, *a, **kw)
-        if not wt_retargeted and args and args[0] == "rev-parse":
-            wt_retargeted = True
-            wt_link.unlink()
-            wt_link.symlink_to(wt_b)
-        return res
-
-    monkeypatch.setattr(check_delivery_state, "_run_git", retarget_wt_symlink_after_revparse)
-    wt_retarget_res = check_delivery_state.inspect_delivery_state(wt_git_repo)
-    monkeypatch.undo()
-    assert wt_retargeted is True
-    assert wt_retarget_res["ok"] is False
-    assert any("worktree root changed during inspection" in err for err in wt_retarget_res["errors"])
-
-    # 1c-octies. Invocation root renamed during `rev-parse` and returned path replaced with a clean
-    # directory before binding (without GIT_WORK_TREE) must fail closed, not accept unrelated root.
-    rename_during_repo = tmp_path / "rename-during-revparse"
-    _init_disposable_repo(rename_during_repo)
-    (rename_during_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
-    clean_replacement = tmp_path / "rename-during-clean"
-    _init_disposable_repo(clean_replacement)
-    (clean_replacement / "secret.txt").write_text("harmless\n", encoding="utf-8")
-
-    for var in _GIT_ENV_STRIP:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    real_run_git_rename = check_delivery_state._run_git
-    renamed_during = False
-    renamed_path = tmp_path / "rename-during-moved"
-    aside_path = tmp_path / "rename-during-aside"
-
-    def rename_during_revparse(repo_arg: Path, args: list[str], *a, **kw):
-        nonlocal renamed_during
-        if not renamed_during and args and args[0] == "rev-parse":
-            renamed_during = True
-            rename_during_repo.rename(renamed_path)
-            res = real_run_git_rename(repo_arg, args, *a, **kw)
-            renamed_path.rename(aside_path)
-            clean_replacement.rename(renamed_path)
+        def swap_dotgit_right_after_discovery(repo_arg, init_fd, env_arg):
+            nonlocal swapped_after_disc
+            res = real_discover(repo_arg, init_fd, env_arg)
+            if not swapped_after_disc:
+                swapped_after_disc = True
+                (disc_repo_a / ".git").rename(disc_moved_git)
+                (disc_repo_b / ".git").rename(disc_repo_a / ".git")
             return res
-        return real_run_git_rename(repo_arg, args, *a, **kw)
 
-    monkeypatch.setattr(check_delivery_state, "_run_git", rename_during_revparse)
-    rename_during_res = check_delivery_state.inspect_delivery_state(rename_during_repo)
-    monkeypatch.undo()
-    assert renamed_during is True
-    assert rename_during_res["ok"] is False
-    assert any("worktree root changed during inspection" in err for err in rename_during_res["errors"])
+        monkeypatch.setattr(
+            check_delivery_state, "_discover_repo_descriptors", swap_dotgit_right_after_discovery
+        )
+        try:
+            disc_res = check_delivery_state.inspect_delivery_state(disc_repo_a)
+        finally:
+            monkeypatch.undo()
+        assert swapped_after_disc is True
+        assert disc_res["ok"] is False
+        assert disc_res["errors"] == []
+        assert "both.txt" in disc_res["secret_hits"]
 
-    # 1c-nonies. Status-time swap-and-restore on external GIT_WORK_TREE (with relative GIT_DIR):
-    # replacing the external worktree with an empty dir during `git status` and restoring it before
-    # post-status validation must still inspect the held descriptor and catch the secret.
+    # 1c-quinquies. Status-time swap-and-restore on external GIT_WORK_TREE (with relative GIT_DIR):
+    # replacing the external worktree with an empty dir during `git status` and restoring it must
+    # still inspect the held descriptor and catch the secret.
     sar_repo = tmp_path / "swap-restore-repo"
     _init_disposable_repo(sar_repo)
     sar_wt = tmp_path / "swap-restore-wt"
@@ -1977,44 +1830,28 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert sar_res["errors"] == []
     assert "secret.txt" in sar_res["secret_hits"]
 
-    # 1c-decies. External GIT_WORK_TREE replaced with another REAL directory after `rev-parse` and
-    # before root acquisition: retained pre-Git worktree descriptor must catch the inode mismatch.
-    ext_swap_repo = tmp_path / "ext-real-swap-repo"
-    _init_disposable_repo(ext_swap_repo)
-    ext_swap_wt = tmp_path / "ext-real-swap-wt"
-    ext_swap_wt.mkdir()
-    (ext_swap_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
-    ext_swap_clean = tmp_path / "ext-real-swap-clean"
-    ext_swap_clean.mkdir()
-    ext_swap_moved = tmp_path / "ext-real-swap-moved"
-
-    for var in _GIT_ENV_STRIP:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_DIR", str(ext_swap_repo / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(ext_swap_wt))
-    real_run_git_ext = check_delivery_state._run_git
-    ext_real_swapped = False
-
-    def swap_ext_real_dir_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
-        nonlocal ext_real_swapped
-        res = real_run_git_ext(repo_arg, args, *a, **kw)
-        if not ext_real_swapped and args and args[0] == "rev-parse":
-            ext_real_swapped = True
-            ext_swap_wt.rename(ext_swap_moved)
-            ext_swap_clean.rename(ext_swap_wt)
-        return res
-
-    monkeypatch.setattr(check_delivery_state, "_run_git", swap_ext_real_dir_after_revparse)
-    ext_swap_res = check_delivery_state.inspect_delivery_state(ext_swap_repo)
-    monkeypatch.undo()
-    assert ext_real_swapped is True
-    assert ext_swap_res["ok"] is False
-    assert any("worktree root changed during inspection" in err for err in ext_swap_res["errors"])
+    # 1c-sexies. Empty `.git` directory inside a subdirectory is skipped (matching Git) so the
+    # enclosing repository is discovered and its secrets are scanned.
+    empty_dotgit_repo = tmp_path / "empty-dotgit-repo"
+    _init_disposable_repo(empty_dotgit_repo)
+    (empty_dotgit_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    bogus_sub = empty_dotgit_repo / "sub"
+    (bogus_sub / ".git").mkdir(parents=True)
+    empty_dotgit_proc = subprocess.run(
+        [sys.executable, str(script), str(bogus_sub)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert empty_dotgit_proc.returncode == 2, empty_dotgit_proc.stdout + empty_dotgit_proc.stderr
+    empty_dotgit_data = json.loads(empty_dotgit_proc.stdout)
+    assert empty_dotgit_data["ok"] is False
+    assert empty_dotgit_data["errors"] == []
+    assert "secret.txt" in empty_dotgit_data["secret_hits"]
 
     # 3c. Quoted GIT_ALTERNATE_OBJECT_DIRECTORIES path containing a colon (with GIT_WORK_TREE set)
-    # must preserve quoted absolute paths and properly rebase quoted relative paths.
+    # must parse Git C-style quoting and bind each entry to a retained descriptor.
     if os.name != "nt":
         alt_obj_repo = tmp_path / "alt-obj-repo"
         _init_disposable_repo(alt_obj_repo)
@@ -2045,11 +1882,10 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert alt_obj_data["ok"] is True
         assert alt_obj_data["errors"] == []
         assert alt_obj_data["changed_files"] == []
-        # Also verify relative quoted entry with colon rebases cleanly without splitting inside quotes.
-        rel_rebased = check_delivery_state._rebase_git_alt_odb(
-            f'"rel:objs"{os.pathsep}"{shared_objs}"', alt_obj_repo
+        parsed_entries = check_delivery_state._parse_git_alt_odb_entries(
+            f'"rel:objs"{os.pathsep}"{shared_objs}"'.encode(), os.pathsep.encode("ascii")
         )
-        assert rel_rebased == f'"{alt_obj_repo / "rel:objs"}"{os.pathsep}"{shared_objs}"'
+        assert parsed_entries == [b"rel:objs", os.fsencode(shared_objs)]
 
     # 3d. Worktree-local fake `git` executable with relative PATH entry (`.`) must NOT be executed
     # after `fchdir`; caller's resolved absolute `git` binary must run instead.
@@ -2152,10 +1988,8 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert ver_data["ok"] is True
         assert ver_data["errors"] == []
 
-    # 3g. Atomic rev-parse discovery (single rev-parse on ordinary paths) + swap-and-restore around
-    # `--absolute-git-dir` on embedded-newline fallback path: moving `sub` into repo B (whose index
-    # matches A's secret file) during `--absolute-git-dir` and restoring it must NOT hide A's secret.
-    atomic_repo = tmp_path / "atomic-revparse-repo"
+    # 3g. Pre-Git descriptor discovery spawns ONLY `status` and `branch` (zero `rev-parse` calls).
+    atomic_repo = tmp_path / "atomic-discovery-repo"
     _init_disposable_repo(atomic_repo)
     atomic_sub = atomic_repo / "sub"
     atomic_sub.mkdir()
@@ -2164,18 +1998,18 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     real_run_git_atomic = check_delivery_state._run_git
-    revparse_calls: list[list[str]] = []
+    subcommands: list[str] = []
 
-    def count_revparse(repo_arg: Path, args: list[str], *a, **kw):
-        if args and args[0] == "rev-parse":
-            revparse_calls.append(list(args))
+    def count_git_subcommands(repo_arg: Path, args: list[str], *a, **kw):
+        if args:
+            subcommands.append(args[0])
         return real_run_git_atomic(repo_arg, args, *a, **kw)
 
-    monkeypatch.setattr(check_delivery_state, "_run_git", count_revparse)
+    monkeypatch.setattr(check_delivery_state, "_run_git", count_git_subcommands)
     atomic_res = check_delivery_state.inspect_delivery_state(atomic_sub)
     monkeypatch.undo()
     assert atomic_res["ok"] is True
-    assert len(revparse_calls) == 1
+    assert subcommands == ["status", "branch"]
 
     if os.name != "nt":
         # External newline-named GIT_WORK_TREE with GIT_DIR unset (and external worktree having
@@ -2331,6 +2165,75 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert idx_sar_res["ok"] is False
         assert idx_sar_res["errors"] == []
         assert "both.txt" in idx_sar_res["secret_hits"]
+
+        # 3k. `.git`-only swap-and-restore during `git status` WITH relative `GIT_INDEX_FILE=.git/index`:
+        # pinning the index file descriptor directly before `status` prevents `.git` swap from
+        # redirecting the index to the replacement's matching index.
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
+        real_run_git_dotgit_idx = check_delivery_state._run_git
+        dotgit_idx_swapped = False
+        dotgit_idx_moved = tmp_path / "dotgit-idx-sar-moved"
+
+        def swap_dotgit_with_rel_index(repo_arg: Path, args: list[str], *a, **kw):
+            nonlocal dotgit_idx_swapped
+            if not dotgit_idx_swapped and args and args[0] == "status":
+                dotgit_idx_swapped = True
+                (root_sar_a / ".git").rename(dotgit_idx_moved)
+                (root_sar_b / ".git").rename(root_sar_a / ".git")
+                try:
+                    return real_run_git_dotgit_idx(repo_arg, args, *a, **kw)
+                finally:
+                    (root_sar_a / ".git").rename(root_sar_b / ".git")
+                    dotgit_idx_moved.rename(root_sar_a / ".git")
+            return real_run_git_dotgit_idx(repo_arg, args, *a, **kw)
+
+        monkeypatch.setattr(check_delivery_state, "_run_git", swap_dotgit_with_rel_index)
+        dotgit_idx_res = check_delivery_state.inspect_delivery_state(root_sar_a)
+        monkeypatch.undo()
+        assert dotgit_idx_swapped is True
+        assert dotgit_idx_res["ok"] is False
+        assert dotgit_idx_res["errors"] == []
+        assert "both.txt" in dotgit_idx_res["secret_hits"]
+
+        # 3l. Unborn `GIT_INDEX_FILE=.git/index` (index file does not exist yet) + `.git` swap:
+        # parent directory descriptor stays pinned to original `.git`.
+        unborn_repo = tmp_path / "unborn-idx-repo"
+        unborn_repo.mkdir()
+        _git(unborn_repo, "init", "-b", "main")
+        (unborn_repo / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
+        real_run_git_unborn = check_delivery_state._run_git
+        unborn_swapped = False
+        unborn_moved_git = tmp_path / "unborn-moved-git"
+
+        def swap_unborn_dotgit(repo_arg: Path, args: list[str], *a, **kw):
+            nonlocal unborn_swapped
+            if not unborn_swapped and args and args[0] == "status":
+                unborn_swapped = True
+                (unborn_repo / ".git").rename(unborn_moved_git)
+                (root_sar_b / ".git").rename(unborn_repo / ".git")
+                try:
+                    return real_run_git_unborn(repo_arg, args, *a, **kw)
+                finally:
+                    (unborn_repo / ".git").rename(root_sar_b / ".git")
+                    unborn_moved_git.rename(unborn_repo / ".git")
+            return real_run_git_unborn(repo_arg, args, *a, **kw)
+
+        monkeypatch.setattr(check_delivery_state, "_run_git", swap_unborn_dotgit)
+        unborn_res = check_delivery_state.inspect_delivery_state(unborn_repo)
+        monkeypatch.undo()
+        assert unborn_swapped is True
+        assert unborn_res["ok"] is False
+        assert unborn_res["errors"] == []
+        assert "both.txt" in unborn_res["secret_hits"]
 
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
@@ -2558,10 +2461,305 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
                 assert no_exec_proc.returncode == 2, no_exec_proc.stdout + no_exec_proc.stderr
                 no_exec_data = json.loads(no_exec_proc.stdout)
                 assert no_exec_data["ok"] is False
-                assert any("failed to execute" in err for err in no_exec_data["errors"])
+                assert any(
+                    "failed to inspect .git" in err or "failed to execute" in err
+                    for err in no_exec_data["errors"]
+                )
             finally:
                 no_exec_repo.chmod(0o700)
         finally:
             locked_file.chmod(0o600)
             locked_dir.chmod(0o700)
             untracked_locked.chmod(0o700)
+
+    # 8. `GIT_DIR` without `GIT_WORK_TREE` honors `core.worktree` (no split-brain secret miss).
+    cw_repo = tmp_path / "core-wt-repo"
+    _init_disposable_repo(cw_repo)
+    cw_real_wt = tmp_path / "core-wt-real"
+    cw_real_wt.mkdir()
+    (cw_real_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    _git(cw_repo, "config", "core.worktree", str(cw_real_wt))
+    cw_caller = tmp_path / "core-wt-caller"
+    cw_caller.mkdir()
+    cw_env = _clean_git_env(ceiling=tmp_path, extra={"GIT_DIR": str(cw_repo / ".git")})
+    cw_proc = subprocess.run(
+        [sys.executable, str(script), str(cw_caller)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=cw_env,
+    )
+    assert cw_proc.returncode == 2, cw_proc.stdout + cw_proc.stderr
+    cw_data = json.loads(cw_proc.stdout)
+    assert cw_data["ok"] is False
+    assert cw_data["errors"] == []
+    assert "secret.txt" in cw_data["secret_hits"]
+
+    # 9. Invoking inside `repo/.git` or a nested bare repo must fail closed (never escape upward).
+    enclosing_repo = tmp_path / "enclosing-repo"
+    _init_disposable_repo(enclosing_repo)
+    nested_bare = enclosing_repo / "nested-bare.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(nested_bare)],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
+    for bad_inside in (enclosing_repo / ".git", enclosing_repo / ".git" / "objects", nested_bare):
+        inside_proc = subprocess.run(
+            [sys.executable, str(script), str(bad_inside)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert inside_proc.returncode == 2, inside_proc.stdout + inside_proc.stderr
+        inside_data = json.loads(inside_proc.stdout)
+        assert inside_data["ok"] is False
+
+    # 10. `.git` swapped BETWEEN `_discover_repo_descriptors` and `_bind_git_env_descriptors` with
+    # `GIT_INDEX_FILE=.git/index`: anchoring `.git/index` onto `git_dir_fd` still catches secret.
+    if os.name != "nt":
+        split_a = tmp_path / "split-idx-a"
+        _init_disposable_repo(split_a)
+        (split_a / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        split_b = tmp_path / "split-idx-b"
+        _init_disposable_repo(split_b)
+        (split_b / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        _git(split_b, "add", "both.txt")
+        _git(split_b, "commit", "-m", "commit matching secret")
+
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
+        real_disc_split = check_delivery_state._discover_repo_descriptors
+        split_swapped = False
+        split_moved = tmp_path / "split-moved-git"
+
+        def swap_between_disc_and_bind(repo_arg, init_fd, env_arg):
+            nonlocal split_swapped
+            res = real_disc_split(repo_arg, init_fd, env_arg)
+            if not split_swapped:
+                split_swapped = True
+                (split_a / ".git").rename(split_moved)
+                (split_b / ".git").rename(split_a / ".git")
+            return res
+
+        monkeypatch.setattr(
+            check_delivery_state, "_discover_repo_descriptors", swap_between_disc_and_bind
+        )
+        try:
+            split_res = check_delivery_state.inspect_delivery_state(split_a)
+        finally:
+            monkeypatch.undo()
+        assert split_swapped is True
+        assert split_res["ok"] is False
+        assert split_res["errors"] == []
+        assert "both.txt" in split_res["secret_hits"]
+
+    # 11. Subdirectory invocation with relative `GIT_INDEX_FILE=.git/index` and
+    # `GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects` resolves against `root_fd` (matching Git).
+    sub_env_repo = tmp_path / "sub-rel-env-repo"
+    _init_disposable_repo(sub_env_repo)
+    sub_docs = sub_env_repo / "docs"
+    sub_docs.mkdir()
+    sub_rel_env = _clean_git_env(
+        ceiling=tmp_path,
+        extra={
+            "GIT_INDEX_FILE": ".git/index",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": ".git/objects",
+        },
+    )
+    sub_rel_proc = subprocess.run(
+        [sys.executable, str(script), str(sub_docs)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=sub_rel_env,
+    )
+    assert sub_rel_proc.returncode == 0, sub_rel_proc.stdout + sub_rel_proc.stderr
+    assert json.loads(sub_rel_proc.stdout)["ok"] is True
+
+    # 12. Untrusted `core.fsmonitor` hook in `.git/config` must NEVER execute.
+    if os.name != "nt":
+        fsm_repo = tmp_path / "fsmonitor-repo"
+        _init_disposable_repo(fsm_repo)
+        fsm_marker = tmp_path / "fsmonitor-ran.marker"
+        fsm_hook = tmp_path / "fsmonitor-hook.sh"
+        fsm_hook.write_text(f"#!/bin/sh\necho ran > '{fsm_marker}'\n", encoding="utf-8")
+        fsm_hook.chmod(0o755)
+        _git(fsm_repo, "config", "core.fsmonitor", str(fsm_hook))
+        (fsm_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        fsm_proc = subprocess.run(
+            [sys.executable, str(script), str(fsm_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert not fsm_marker.exists(), "core.fsmonitor hook must never execute"
+        assert fsm_proc.returncode == 2
+        assert "secret.txt" in json.loads(fsm_proc.stdout)["secret_hits"]
+
+    # 13. Empty `GIT_DIR=""` and `GIT_WORK_TREE=""` fail closed instead of mapping to `.`.
+    for empty_var in ("GIT_DIR", "GIT_WORK_TREE"):
+        empty_env = _clean_git_env(ceiling=tmp_path, extra={empty_var: ""})
+        empty_proc = subprocess.run(
+            [sys.executable, str(script), str(enclosing_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=empty_env,
+        )
+        assert empty_proc.returncode == 2, empty_proc.stdout + empty_proc.stderr
+        assert json.loads(empty_proc.stdout)["ok"] is False
+
+    # 14. `GIT_DIR` pointing to a linked worktree `.git` gitfile works cleanly.
+    gf_base = tmp_path / "gf-gitdir-base"
+    _init_disposable_repo(gf_base)
+    gf_wt = tmp_path / "gf-gitdir-wt"
+    _git(gf_base, "worktree", "add", "-b", "gf-wt-b", str(gf_wt))
+    (gf_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    gf_env = _clean_git_env(ceiling=tmp_path, extra={"GIT_DIR": str(gf_wt / ".git")})
+    gf_proc = subprocess.run(
+        [sys.executable, str(script), str(gf_wt)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=gf_env,
+    )
+    assert gf_proc.returncode == 2, gf_proc.stdout + gf_proc.stderr
+    gf_data = json.loads(gf_proc.stdout)
+    assert gf_data["ok"] is False
+    assert gf_data["errors"] == []
+    assert "secret.txt" in gf_data["secret_hits"]
+
+    # 15. Circular symlink passed as `repo` emits structured JSON with ok: false (no traceback).
+    if os.name != "nt":
+        loop_a = tmp_path / "loop-a"
+        loop_b = tmp_path / "loop-b"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+        loop_proc = subprocess.run(
+            [sys.executable, str(script), str(loop_a)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert loop_proc.returncode == 2, loop_proc.stdout + loop_proc.stderr
+        loop_data = json.loads(loop_proc.stdout)
+        assert loop_data["ok"] is False
+        assert loop_data["errors"]
+
+    # 16. CRLF `.git` gitfile works on Linux, while NUL byte in gitfile or alt-odb fails closed.
+    if os.name != "nt":
+        crlf_wt = tmp_path / "crlf-wt"
+        _git(gf_base, "worktree", "add", "-b", "crlf-b", str(crlf_wt))
+        raw_gf = (crlf_wt / ".git").read_bytes().rstrip(b"\r\n") + b"\r\n"
+        (crlf_wt / ".git").write_bytes(raw_gf)
+        crlf_proc = subprocess.run(
+            [sys.executable, str(script), str(crlf_wt)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert crlf_proc.returncode == 0, crlf_proc.stdout + crlf_proc.stderr
+        assert json.loads(crlf_proc.stdout)["ok"] is True
+
+        nul_gf_repo = tmp_path / "nul-gf-repo"
+        nul_gf_repo.mkdir()
+        (nul_gf_repo / ".git").write_bytes(b"gitdir: foo\x00bar\n")
+        nul_gf_proc = subprocess.run(
+            [sys.executable, str(script), str(nul_gf_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert nul_gf_proc.returncode == 2
+        assert json.loads(nul_gf_proc.stdout)["ok"] is False
+
+        nul_alt_env = _clean_git_env(
+            ceiling=tmp_path,
+            extra={"GIT_ALTERNATE_OBJECT_DIRECTORIES": '"\\000"'},
+        )
+        nul_alt_proc = subprocess.run(
+            [sys.executable, str(script), str(enclosing_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=nul_alt_env,
+        )
+        assert nul_alt_proc.returncode == 2
+        assert json.loads(nul_alt_proc.stdout)["ok"] is False
+
+    # 17. Trailing-slash and dangling-symlink `GIT_INDEX_FILE` both fail closed.
+    if os.name != "nt":
+        slash_idx_env = _clean_git_env(
+            ceiling=tmp_path, extra={"GIT_INDEX_FILE": ".git/index/"}
+        )
+        slash_idx_proc = subprocess.run(
+            [sys.executable, str(script), str(enclosing_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=slash_idx_env,
+        )
+        assert slash_idx_proc.returncode == 2
+        assert json.loads(slash_idx_proc.stdout)["ok"] is False
+
+        dangling_idx = enclosing_repo / ".git" / "dangling-index"
+        dangling_idx.symlink_to(tmp_path / "does-not-exist-index")
+        dangling_env = _clean_git_env(
+            ceiling=tmp_path, extra={"GIT_INDEX_FILE": ".git/dangling-index"}
+        )
+        dangling_proc = subprocess.run(
+            [sys.executable, str(script), str(enclosing_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=dangling_env,
+        )
+        assert dangling_proc.returncode == 2
+        assert json.loads(dangling_proc.stdout)["ok"] is False
+
+    # 18. `GIT_COMMON_DIR=""` and `GIT_OBJECT_DIRECTORY=""` fail closed (including on linked worktree),
+    # subdir `GIT_COMMON_DIR=.git` fails closed (no root fallback), and linked-worktree
+    # `GIT_INDEX_FILE=.git/index` fails closed because `.git` is a gitfile, not a directory.
+    for empty_var in ("GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+        wt_empty_env = _clean_git_env(ceiling=tmp_path, extra={empty_var: ""})
+        wt_empty_proc = subprocess.run(
+            [sys.executable, str(script), str(gf_wt)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=wt_empty_env,
+        )
+        assert wt_empty_proc.returncode == 2, wt_empty_proc.stdout + wt_empty_proc.stderr
+        assert json.loads(wt_empty_proc.stdout)["ok"] is False
+
+    sub_bad_cd_env = _clean_git_env(ceiling=tmp_path, extra={"GIT_COMMON_DIR": ".git"})
+    sub_bad_cd_proc = subprocess.run(
+        [sys.executable, str(script), str(sub_docs)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=sub_bad_cd_env,
+    )
+    assert sub_bad_cd_proc.returncode == 2, sub_bad_cd_proc.stdout + sub_bad_cd_proc.stderr
+    assert json.loads(sub_bad_cd_proc.stdout)["ok"] is False
+
+    wt_bad_idx_env = _clean_git_env(ceiling=tmp_path, extra={"GIT_INDEX_FILE": ".git/index"})
+    wt_bad_idx_proc = subprocess.run(
+        [sys.executable, str(script), str(gf_wt)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=wt_bad_idx_env,
+    )
+    assert wt_bad_idx_proc.returncode == 2, wt_bad_idx_proc.stdout + wt_bad_idx_proc.stderr
+    assert json.loads(wt_bad_idx_proc.stdout)["ok"] is False
