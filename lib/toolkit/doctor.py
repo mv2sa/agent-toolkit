@@ -43,6 +43,27 @@ def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> 
     return dict(found)
 
 
+def _is_valid_profile_id(profile: Any) -> bool:
+    """Match attach_profile's basename-only profile ID validation (no traversal or NULs)."""
+    return (
+        isinstance(profile, str)
+        and bool(profile)
+        and "/" not in profile
+        and "\\" not in profile
+        and "\x00" not in profile
+        and profile not in (".", "..")
+    )
+
+
+def _is_valid_attachment_key(repo_key: Any) -> bool:
+    return (
+        isinstance(repo_key, str)
+        and bool(repo_key)
+        and "\x00" not in repo_key
+        and Path(repo_key).is_absolute()
+    )
+
+
 def _validate_attached_rel_path(check_root: Path, rel_posix: str) -> str | None:
     """Validate that an attached managed path stays inside check_root without symlinked parents."""
     if "\x00" in rel_posix:
@@ -50,18 +71,18 @@ def _validate_attached_rel_path(check_root: Path, rel_posix: str) -> str | None:
     rel = Path(rel_posix)
     if not rel.parts or rel.is_absolute() or ".." in rel.parts:
         return f"unsafe relative path {rel_posix!r}"
-    cur = check_root
-    for part in rel.parts[:-1]:
-        cur = cur / part
-        if cur.is_symlink():
-            return f"symlinked parent directory {cur}"
-    parent = (check_root / rel).parent
-    if parent.exists():
-        try:
+    try:
+        cur = check_root
+        for part in rel.parts[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                return f"symlinked parent directory {cur}"
+        parent = (check_root / rel).parent
+        if parent.exists():
             if not parent.resolve().is_relative_to(check_root.resolve()):
                 return f"parent escapes repository boundary: {parent.resolve()}"
-        except OSError as exc:
-            return f"unresolvable parent directory {parent}: {exc}"
+    except OSError as exc:
+        return f"could not inspect parent directory for {rel_posix}: {exc}"
     return None
 
 
@@ -78,25 +99,34 @@ def _check_repo_attachments(
         return
 
     for repo_key, rec in sorted(attachments.items()):
-        if not isinstance(repo_key, str) or not repo_key or "\x00" in repo_key or not Path(repo_key).is_absolute():
+        if not _is_valid_attachment_key(repo_key):
             issues.append(f"Malformed attachment key in attachments.json: {repo_key!r}")
             continue
         if not isinstance(rec, dict):
             issues.append(f"Malformed attachment record for {repo_key} in attachments.json.")
             continue
         raw_profiles = rec.get("profiles")
-        if raw_profiles is not None and (
-            not isinstance(raw_profiles, list) or not all(isinstance(p, str) for p in raw_profiles)
-        ):
+        if not isinstance(raw_profiles, list) or not all(_is_valid_profile_id(p) for p in raw_profiles):
             issues.append(f"Malformed profiles list for attached repo {repo_key}.")
+        recorded_profiles = (
+            {p for p in raw_profiles if _is_valid_profile_id(p)}
+            if isinstance(raw_profiles, list)
+            else set()
+        )
 
         # Preserve bind-mount alias handling: when --repo matches repo_key via (st_dev, st_ino),
         # inspect the live caller-supplied repo path rather than the aliased path string.
-        check_root = repo.resolve() if (repo is not None and repo_key == att_key) else Path(repo_key)
-        if not check_root.exists():
+        try:
+            check_root = repo.resolve() if (repo is not None and repo_key == att_key) else Path(repo_key)
+            root_exists = check_root.exists()
+            root_is_dir = root_exists and check_root.is_dir()
+        except OSError as exc:
+            issues.append(f"Could not inspect attached repo {repo_key}: {exc}")
+            continue
+        if not root_exists:
             issues.append(f"Attached repo path is missing (moved or deleted): {repo_key}")
             continue
-        if not check_root.is_dir():
+        if not root_is_dir:
             issues.append(f"Attached repo path is not a directory: {repo_key}")
             continue
 
@@ -111,6 +141,16 @@ def _check_repo_attachments(
                     f"Malformed managed path entry in attached repo {repo_key}: {rel_posix!r}"
                 )
                 continue
+            entry_profile = meta.get("profile")
+            if not _is_valid_profile_id(entry_profile):
+                issues.append(
+                    f"Missing or invalid profile metadata in attachments.json for {repo_key}:{rel_posix}"
+                )
+            elif entry_profile not in recorded_profiles:
+                issues.append(
+                    f"Managed path profile {entry_profile!r} is not in recorded profiles "
+                    f"for {repo_key}:{rel_posix}"
+                )
             expected_target = meta.get("target")
             if not isinstance(expected_target, str) or not expected_target:
                 issues.append(
@@ -124,31 +164,34 @@ def _check_repo_attachments(
                 continue
 
             link = check_root / rel_posix
-            if not link.is_symlink():
-                if os.path.lexists(link):
-                    issues.append(
-                        f"Attached skill path was replaced (expected symlink) in {repo_key}: "
-                        f"{rel_posix} ({link})"
-                    )
-                else:
-                    issues.append(
-                        f"Missing attached skill symlink in {repo_key}: {rel_posix} ({link})"
-                    )
-                continue
-
             try:
+                is_link = link.is_symlink()
+                if not is_link:
+                    if os.path.lexists(link):
+                        issues.append(
+                            f"Attached skill path was replaced (expected symlink) in {repo_key}: "
+                            f"{rel_posix} ({link})"
+                        )
+                    else:
+                        issues.append(
+                            f"Missing attached skill symlink in {repo_key}: {rel_posix} ({link})"
+                        )
+                    continue
+
                 actual = os.readlink(link)
+                target_exists = link.exists()
             except OSError as exc:
                 issues.append(
-                    f"Could not read attached skill symlink in {repo_key}: {rel_posix} ({exc})"
+                    f"Could not inspect attached skill symlink in {repo_key}: {rel_posix} ({exc})"
                 )
                 continue
+
             if actual != expected_target:
                 issues.append(
                     f"Attached skill symlink target drift in {repo_key} on {rel_posix}: "
                     f"{actual} != {expected_target}"
                 )
-            if not link.exists():
+            if not target_exists:
                 issues.append(
                     f"Broken attached skill symlink in {repo_key}: {rel_posix} ({link} -> {actual})"
                 )
@@ -268,11 +311,14 @@ def run_doctor(
         attachments = {}
     att_key: str | None = None
     if isinstance(attachments, dict) and repo is not None:
-        att_key = find_attachment_key(attachments, repo)
-        att_rec = attachments.get(att_key) if att_key else None
+        safe_attachments = {
+            k: v for k, v in attachments.items() if _is_valid_attachment_key(k)
+        }
+        att_key = find_attachment_key(safe_attachments, repo)
+        att_rec = safe_attachments.get(att_key) if att_key else None
         raw_profiles = att_rec.get("profiles") if isinstance(att_rec, dict) else None
         attached_profiles = (
-            {p for p in raw_profiles if isinstance(p, str)}
+            {p for p in raw_profiles if _is_valid_profile_id(p)}
             if isinstance(raw_profiles, list)
             else set()
         )

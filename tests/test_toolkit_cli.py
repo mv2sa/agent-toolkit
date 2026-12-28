@@ -819,6 +819,63 @@ def test_doctor_reports_stale_repo_attachments_and_managed_skill_link_drift(tmp_
     assert any("missing" in i.lower() and str(repo_b.resolve()) in i for i in d_deleted["issues"])
     assert paths.attachments_file.read_bytes() == att_snapshot
 
+    # 9. Malformed attachment metadata: traversal profile ID, missing/mismatched managed profile,
+    # embedded-NUL key under --repo inode lookup, and unstat'able path (ENAMETOOLONG) all report JSON issues without crashing
+    base_att = json.loads(att_snapshot.decode("utf-8"))
+    base_att.pop(str(repo_b.resolve()), None)
+    repo_a_key = str(repo_a.resolve())
+
+    # 9a. Traversal-style profile ID fails both global and --repo doctor even with healthy symlink
+    trav_att = json.loads(json.dumps(base_att))
+    trav_att[repo_a_key]["profiles"] = ["../profiles/science"]
+    paths.attachments_file.write_text(json.dumps(trav_att, indent=2) + "\n", encoding="utf-8")
+    d_trav_global = run_doctor(paths, check_opencode_cli=False)
+    assert not d_trav_global["ok"]
+    assert any("Malformed profiles list" in i for i in d_trav_global["issues"])
+    d_trav_repo = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
+    assert not d_trav_repo["ok"]
+    assert any("Malformed profiles list" in i for i in d_trav_repo["issues"])
+
+    # 9b. Managed-path entry missing or mismatched `profile` fails doctor even with healthy symlink
+    no_prof_att = json.loads(json.dumps(base_att))
+    no_prof_att[repo_a_key]["managed_paths"][".opencode/skills/sciencejournal-safety"].pop("profile")
+    paths.attachments_file.write_text(json.dumps(no_prof_att, indent=2) + "\n", encoding="utf-8")
+    d_no_prof = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
+    assert not d_no_prof["ok"]
+    assert any("profile metadata" in i for i in d_no_prof["issues"])
+
+    mismatch_prof_att = json.loads(json.dumps(base_att))
+    mismatch_prof_att[repo_a_key]["managed_paths"][".opencode/skills/sciencejournal-safety"]["profile"] = "vector"
+    paths.attachments_file.write_text(json.dumps(mismatch_prof_att, indent=2) + "\n", encoding="utf-8")
+    d_mismatch = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
+    assert not d_mismatch["ok"]
+    assert any("not in recorded profiles" in i for i in d_mismatch["issues"])
+
+    # 9c. Embedded NUL key + ENAMETOOLONG repo path do not crash --repo doctor; CLI still prints 4-key JSON
+    unattached_repo = tmp_path / "unattached-repo"
+    unattached_repo.mkdir()
+    corrupt_att = json.loads(json.dumps(base_att))
+    corrupt_att["/bad\x00repo"] = {"profiles": ["science"], "managed_paths": {}}
+    long_component_repo = "/" + ("a" * 300)
+    corrupt_att[long_component_repo] = {"profiles": ["science"], "managed_paths": {}}
+    corrupt_att[repo_a_key]["managed_paths"][".opencode/skills/" + ("b" * 300)] = {
+        "profile": "science",
+        "target": expected_target_a,
+    }
+    paths.attachments_file.write_text(json.dumps(corrupt_att, indent=2) + "\n", encoding="utf-8")
+    p_corrupt = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "doctor", "--skip-cli", "--repo", str(unattached_repo)],
+        capture_output=True,
+        text=True,
+    )
+    assert p_corrupt.returncode == 1, p_corrupt.stderr
+    corrupt_payload = json.loads(p_corrupt.stdout)
+    assert corrupt_payload["ok"] is False
+    assert set(corrupt_payload.keys()) == {"ok", "issues", "warnings", "info"}
+    assert any("Malformed attachment key" in i for i in corrupt_payload["issues"])
+    assert any("Could not inspect attached repo" in i for i in corrupt_payload["issues"])
+    assert any("Could not inspect attached skill symlink" in i for i in corrupt_payload["issues"])
+
 
 def test_uninstall_detach_all_and_remaining_attachments_notice(tmp_path: Path):
     src_repo = _make_source_git_repo(tmp_path / "src-repo")
