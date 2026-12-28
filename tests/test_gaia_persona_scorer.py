@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -12,6 +16,27 @@ sys.path.insert(0, str(REPO_ROOT / "benchmarks" / "scripts"))
 from score_gaia_review import extract_review_json, score_review  # noqa: E402
 
 GT_PATH = REPO_ROOT / "benchmarks" / "tasks" / "gaia-personas" / "ground_truth.json"
+
+
+@contextlib.contextmanager
+def _short_unix_socket_path(tmp_path: Path, filename: str = "r.sock") -> Iterator[Path]:
+    """Yield an isolated Unix socket path guaranteed to stay within Linux's 107-byte sun_path limit."""
+    max_sun_path = 107
+    sample_suffix = os.path.join("ag-12345678", filename)
+    for candidate in (tempfile.gettempdir(), "/tmp"):
+        if not candidate or not os.path.isdir(candidate) or not os.access(candidate, os.W_OK | os.X_OK):
+            continue
+        if len(os.fsencode(os.path.join(candidate, sample_suffix))) <= max_sun_path:
+            with tempfile.TemporaryDirectory(prefix="ag-", dir=candidate) as td:
+                sock_path = Path(td) / filename
+                assert len(os.fsencode(str(sock_path))) <= max_sun_path
+                yield sock_path
+                return
+    with tempfile.TemporaryDirectory(prefix="ag-", dir=str(tmp_path)) as td:
+        with contextlib.chdir(td):
+            sock_path = Path(filename)
+            assert len(os.fsencode(str(sock_path))) <= max_sun_path
+            yield sock_path
 
 
 def test_ground_truth_fixtures_and_patches_present():
@@ -789,62 +814,61 @@ def test_scorer_negation_line_window_and_runner_hardening(tmp_path: Path):
     t_up = threading.Thread(target=httpd.serve_forever, daemon=True)
     t_up.start()
     try:
-        sock_r = tmp_path / "reverse.sock"
-        brk_r = ProviderEgressBroker(
-            sock_r,
-            reverse_upstream_url=f"http://127.0.0.1:{up_port}",
-            api_key="host-secret-999",
-            allow_loopback_upstream=True,
-        )
-        brk_r.start()
-        try:
-            for bad_req in (
-                b"CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n",
-                b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
-                b"GET http://example.com/v1/models HTTP/1.1\r\nHost: example.com\r\n\r\n",
-                b"GET /v1/billing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-                b"DELETE /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-                b"POST /v1/../admin/keys HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-            ):
+        with _short_unix_socket_path(tmp_path, "r.sock") as sock_r:
+            brk_r = ProviderEgressBroker(
+                sock_r,
+                reverse_upstream_url=f"http://127.0.0.1:{up_port}",
+                api_key="host-secret-999",
+                allow_loopback_upstream=True,
+            )
+            brk_r.start()
+            try:
+                for bad_req in (
+                    b"CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n",
+                    b"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n",
+                    b"GET http://example.com/v1/models HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                    b"GET /v1/billing HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                    b"DELETE /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                    b"POST /v1/../admin/keys HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                ):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.connect(str(sock_r))
+                        s.sendall(bad_req)
+                        assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace"), f"Expected 403 for {bad_req!r}"
+
+                # Ambiguous framing (Transfer-Encoding or duplicate/invalid Content-Length) rejected with 400
+                for bad_frame in (
+                    b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                    b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+                    b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\n\r\n",
+                ):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.connect(str(sock_r))
+                        s.sendall(bad_frame)
+                        assert "400 Bad Request" in s.recv(512).decode("iso-8859-1", errors="replace"), f"Expected 400 for {bad_frame!r}"
+
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                     s.connect(str(sock_r))
-                    s.sendall(bad_req)
-                    assert "403 Forbidden" in s.recv(512).decode("iso-8859-1", errors="replace"), f"Expected 403 for {bad_req!r}"
-
-            # Ambiguous framing (Transfer-Encoding or duplicate/invalid Content-Length) rejected with 400
-            for bad_frame in (
-                b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-                b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
-                b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\n\r\n",
-            ):
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                    s.connect(str(sock_r))
-                    s.sendall(bad_frame)
-                    assert "400 Bad Request" in s.recv(512).decode("iso-8859-1", errors="replace"), f"Expected 400 for {bad_frame!r}"
-
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.connect(str(sock_r))
-                s.sendall(
-                    b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer bench-broker-placeholder\r\n\r\n"
-                )
-                chunks = []
-                while True:
-                    c = s.recv(1024)
-                    if not c:
-                        break
-                    chunks.append(c)
-                resp = b"".join(chunks).decode("iso-8859-1", errors="replace")
-                assert "200 OK" in resp and "Transfer-Encoding: chunked" in resp and '{"ok":true}' in resp
-                assert seen_auth == ["Bearer host-secret-999"]
-                assert brk_r.request_count == 1
-        finally:
-            brk_r.stop()
+                    s.sendall(
+                        b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer bench-broker-placeholder\r\n\r\n"
+                    )
+                    chunks = []
+                    while True:
+                        c = s.recv(1024)
+                        if not c:
+                            break
+                        chunks.append(c)
+                    resp = b"".join(chunks).decode("iso-8859-1", errors="replace")
+                    assert "200 OK" in resp and "Transfer-Encoding: chunked" in resp and '{"ok":true}' in resp
+                    assert seen_auth == ["Bearer host-secret-999"]
+                    assert brk_r.request_count == 1
+            finally:
+                brk_r.stop()
     finally:
         httpd.shutdown()
         httpd.server_close()
 
     # 11. Additional Round 5 scorer & runner regression checks
-    import os
     from scripts.run_gaia_persona_eval import (
         _docker_client_env,
         read_regular_file_nofollow,

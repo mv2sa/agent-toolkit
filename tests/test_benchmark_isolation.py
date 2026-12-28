@@ -612,6 +612,7 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
         mod.validate_and_filter_schedule(1, 42, "nonexistent_task")
 
     # 3h. Multi-session child step counts preserve max per-session steps per role (retries never erase cap hit)
+    monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "nonexistent-parent" / "opencode")
     multi_db = tmp_path / "multi-child.db"
     mconn = sqlite3.connect(multi_db)
     mconn.execute("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, agent TEXT, model TEXT)")
@@ -691,8 +692,6 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     conn.execute("INSERT INTO session_message VALUES ('m1', 's1', 'assistant', '{not-json', 1, 1)")
     conn.commit()
     conn.close()
-    monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "missing-parent" / "opencode")
-    monkeypatch.setattr(mod, "TEMP_PARENT", tmp_path / "nonexistent-parent" / "opencode")
     tel = mod.collect_db_telemetry(bad_db, mod.load_pricing(), "github-copilot/claude-sonnet-5.5#high")
     assert tel["ok"] is False
 
@@ -1231,17 +1230,68 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
     # 4. bwrap wrapper clears env, isolates user/pid/mount/net namespaces, and mounts ONLY narrow node binary
     fake_node = tmp_path / "node-bin"
     fake_node.write_text("#!/bin/sh\n", encoding="utf-8")
+    sandbox_dir = tmp_path / "sbx"
     bcmd = mod.build_bwrap_node_cmd(
         bwrap_bin="/usr/bin/bwrap",
         node_bin=fake_node,
         npm_pkg_dir=None,
-        sandbox_dir=tmp_path / "sbx",
+        sandbox_dir=sandbox_dir,
         unshare_net=True,
         inner_args=["/opt/node/bin/node", "/sandbox/pkg/node_modules/.bin/context", "serve"],
     )
     assert "--clearenv" in bcmd and "--unshare-user" in bcmd and "--unshare-pid" in bcmd and "--unshare-net" in bcmd
     assert "/etc/resolv.conf" not in bcmd and "/opt/node/lib/node_modules/npm" not in bcmd
-    assert "/opt/node/bin/node" in bcmd and "/sandbox" in bcmd and str(Path.home()) not in " ".join(bcmd)
+
+    bwrap_opts = bcmd[1 : bcmd.index("--")]
+    binds: list[tuple[str, str, str]] = []
+    setenvs: dict[str, str] = {}
+    chdir_target: str | None = None
+    idx = 0
+    while idx < len(bwrap_opts):
+        tok = bwrap_opts[idx]
+        if tok in ("--bind", "--ro-bind", "--bind-try", "--ro-bind-try", "--dev-bind", "--dev-bind-try"):
+            binds.append((tok, bwrap_opts[idx + 1], bwrap_opts[idx + 2]))
+            idx += 3
+        elif tok == "--setenv":
+            setenvs[bwrap_opts[idx + 1]] = bwrap_opts[idx + 2]
+            idx += 3
+        elif tok == "--symlink":
+            idx += 3
+        elif tok == "--chdir":
+            chdir_target = bwrap_opts[idx + 1]
+            idx += 2
+        elif tok in ("--tmpfs", "--proc", "--dev", "--dir", "--unsetenv"):
+            idx += 2
+        else:
+            assert tok in ("--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net", "--clearenv"), (
+                f"Unexpected bwrap option in audit: {tok!r}"
+            )
+            idx += 1
+
+    assert ("--ro-bind", str(fake_node), "/opt/node/bin/node") in binds
+    assert ("--bind", str(sandbox_dir), "/sandbox") in binds
+    assert [b for b in binds if b[0] in ("--bind", "--bind-try", "--dev-bind", "--dev-bind-try")] == [
+        ("--bind", str(sandbox_dir), "/sandbox")
+    ]
+    assert setenvs.get("HOME") == "/sandbox/home"
+    assert chdir_target == "/sandbox/work"
+
+    home_resolved = Path.home().resolve()
+    allowed_fixture_binds = {
+        ("--ro-bind", fake_node.resolve(), "/opt/node/bin/node"),
+        ("--bind", sandbox_dir.resolve(), "/sandbox"),
+    }
+    for flag, src, dst in binds:
+        src_p = Path(src).resolve(strict=False)
+        dst_p = Path(dst).resolve(strict=False)
+        assert not home_resolved.is_relative_to(src_p), f"Broad home mount in bwrap bind: {(flag, src, dst)}"
+        assert not dst_p.is_relative_to(home_resolved), f"Home destination mount in bwrap bind: {(flag, src, dst)}"
+        if (flag, src_p, dst) in allowed_fixture_binds:
+            continue
+        assert flag == "--ro-bind" and src == dst, f"Unexpected non-system bind: {(flag, src, dst)}"
+        assert src in ("/usr", "/lib", "/lib64", "/bin", "/sbin") or src.startswith("/etc/"), (
+            f"Unexpected bind source outside minimal system set: {(flag, src, dst)}"
+        )
 
     # 5. Incremental SSE reader handles >65KiB split lines without truncation, stops before EOF,
     # and plain JSON rejects mismatched request IDs
