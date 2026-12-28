@@ -30,16 +30,29 @@ def _strip_git_line_ending(raw: bytes) -> bytes:
 
 
 def _run_git(
-    repo: Path, args: list[str]
+    repo: Path, args: list[str], *, cwd_fd: int | None = None
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
-    cmd = ["git", "--no-optional-locks", "--no-advice", "-C", os.fsdecode(repo), *args]
+    use_fd = cwd_fd is not None and hasattr(os, "fchdir")
+    if use_fd:
+        cmd = ["git", "--no-optional-locks", "--no-advice", *args]
+    else:
+        cmd = ["git", "--no-optional-locks", "--no-advice", "-C", os.fsdecode(repo), *args]
+    run_kwargs: dict = {
+        "capture_output": True,
+        "text": False,
+        "check": False,
+    }
+    if use_fd:
+        assert cwd_fd is not None
+
+        def _chdir_fd() -> None:
+            os.fchdir(cwd_fd)
+            os.close(cwd_fd)
+
+        run_kwargs["pass_fds"] = (cwd_fd,)
+        run_kwargs["preexec_fn"] = _chdir_fd
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=False,
-            check=False,
-        )
+        proc = subprocess.run(cmd, **run_kwargs)
     except OSError as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
     if proc.returncode != 0:
@@ -168,71 +181,152 @@ def _scan_file_for_secret(root_fd: int, rel_raw: bytes) -> tuple[bool, str | Non
             os.close(cur_fd)
 
 
+def _fd_identity(fd: int) -> tuple[int, int]:
+    st = os.fstat(fd)
+    return (st.st_dev, st.st_ino)
+
+
+def _subdir_matches_identity(root_fd: int, rel_dir: Path, expected_id: tuple[int, int]) -> bool:
+    dir_flag = getattr(os, "O_DIRECTORY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    traverse_flags = getattr(os, "O_PATH", os.O_RDONLY) | dir_flag | nofollow
+    cur_fd = root_fd
+    owns_cur_fd = False
+    try:
+        for part in rel_dir.parts:
+            try:
+                next_fd = os.open(part, traverse_flags, dir_fd=cur_fd)
+            except OSError:
+                return False
+            if owns_cur_fd:
+                os.close(cur_fd)
+            cur_fd = next_fd
+            owns_cur_fd = True
+        return _fd_identity(cur_fd) == expected_id
+    except OSError:
+        return False
+    finally:
+        if owns_cur_fd:
+            os.close(cur_fd)
+
+
 def inspect_delivery_state(repo: Path) -> dict:
     repo = repo.resolve()
     errors: list[str] = []
 
-    status, status_err = _run_git(
-        repo,
-        ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )
-    branches, branches_err = _run_git(
-        repo,
-        ["branch", "--no-column", "--format=%(refname:short)"],
-    )
+    initial_fd, _ = _open_scan_root(repo)
+    initial_id = _fd_identity(initial_fd) if initial_fd is not None else None
+    root_fd: int | None = None
+    root_id: tuple[int, int] | None = None
+    scan_root: Path | None = None
+    toplevel_err: str | None = None
+    root_binding_err: str | None = None
 
-    changed_raw: list[bytes] = []
-    untracked_raw: list[bytes] = []
-    if status_err is not None or status is None:
-        errors.append(status_err or "git status failed")
-    else:
-        changed_raw, untracked_raw = _parse_porcelain_z(status.stdout)
-        status_stderr = _json_safe(status.stderr).strip()
-        if status_stderr:
-            errors.append(f"git status reported warnings: {status_stderr}")
-
-    branch_list: list[str] = []
-    if branches_err is not None or branches is None:
-        errors.append(branches_err or "git branch failed")
-    else:
-        branch_list = [
-            b.strip() for b in _json_safe(branches.stdout).splitlines() if b.strip()
-        ]
-
-    scan_root = repo
-    can_scan = status_err is None
-    if can_scan and (changed_raw or untracked_raw):
-        toplevel, toplevel_err = _run_git(repo, ["rev-parse", "--show-toplevel"])
-        raw_toplevel = _strip_git_line_ending(toplevel.stdout) if toplevel is not None else b""
-        if toplevel_err is not None or not raw_toplevel:
-            errors.append(toplevel_err or "git rev-parse --show-toplevel returned empty path")
-            can_scan = False
-        else:
-            candidate = Path(os.fsdecode(raw_toplevel))
-            if not candidate.is_absolute():
-                errors.append(
-                    f"git rev-parse --show-toplevel returned non-absolute path: {_json_safe(raw_toplevel)}"
-                )
-                can_scan = False
+    try:
+        toplevel, toplevel_err = _run_git(
+            repo,
+            ["rev-parse", "--show-toplevel"],
+            cwd_fd=initial_fd,
+        )
+        if toplevel_err is None and toplevel is not None:
+            raw_toplevel = _strip_git_line_ending(toplevel.stdout)
+            if not raw_toplevel:
+                toplevel_err = "git rev-parse --show-toplevel returned empty path"
             else:
-                scan_root = candidate
+                candidate = Path(os.fsdecode(raw_toplevel))
+                if not candidate.is_absolute():
+                    toplevel_err = (
+                        f"git rev-parse --show-toplevel returned non-absolute path: "
+                        f"{_json_safe(raw_toplevel)}"
+                    )
+                else:
+                    scan_root = candidate
+                    opened_fd, open_err = _open_scan_root(candidate)
+                    if open_err is not None or opened_fd is None:
+                        root_binding_err = open_err or "failed to open worktree root"
+                    else:
+                        opened_id = _fd_identity(opened_fd)
+                        identity_ok = True
+                        if initial_id is not None:
+                            if candidate == repo:
+                                identity_ok = opened_id == initial_id
+                            elif repo.is_relative_to(candidate):
+                                identity_ok = _subdir_matches_identity(
+                                    opened_fd, repo.relative_to(candidate), initial_id
+                                )
+                        if not identity_ok:
+                            os.close(opened_fd)
+                            root_binding_err = (
+                                f"worktree root changed during inspection: "
+                                f"{_json_safe(raw_toplevel)}"
+                            )
+                        else:
+                            root_fd = opened_fd
+                            root_id = opened_id
 
-    secret_hits: list[str] = []
-    scan_targets = list(dict.fromkeys([*changed_raw, *untracked_raw]))
-    if can_scan and scan_targets:
-        root_fd, root_err = _open_scan_root(scan_root)
-        if root_err is not None or root_fd is None:
-            errors.append(root_err or "failed to open worktree root")
+        git_cwd_fd = root_fd if root_fd is not None else initial_fd
+        status, status_err = _run_git(
+            repo,
+            ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            cwd_fd=git_cwd_fd,
+        )
+        branches, branches_err = _run_git(
+            repo,
+            ["branch", "--no-column", "--format=%(refname:short)"],
+            cwd_fd=git_cwd_fd,
+        )
+
+        changed_raw: list[bytes] = []
+        untracked_raw: list[bytes] = []
+        if status_err is not None or status is None:
+            errors.append(status_err or "git status failed")
         else:
-            try:
+            changed_raw, untracked_raw = _parse_porcelain_z(status.stdout)
+            status_stderr = _json_safe(status.stderr).strip()
+            if status_stderr:
+                errors.append(f"git status reported warnings: {status_stderr}")
+
+        branch_list: list[str] = []
+        if branches_err is not None or branches is None:
+            errors.append(branches_err or "git branch failed")
+        else:
+            branch_list = [
+                b.strip() for b in _json_safe(branches.stdout).splitlines() if b.strip()
+            ]
+
+        secret_hits: list[str] = []
+        scan_targets = list(dict.fromkeys([*changed_raw, *untracked_raw]))
+        if status_err is None and root_binding_err is not None:
+            errors.append(root_binding_err)
+        elif status_err is None:
+            if root_fd is not None and root_id is not None and scan_root is not None:
+                verify_fd, verify_err = _open_scan_root(scan_root)
+                if verify_err is not None or verify_fd is None:
+                    errors.append(
+                        verify_err or "worktree root became inaccessible during inspection"
+                    )
+                else:
+                    try:
+                        if _fd_identity(verify_fd) != root_id:
+                            errors.append(
+                                f"worktree root changed during inspection: "
+                                f"{_json_safe(os.fsencode(scan_root))}"
+                            )
+                    finally:
+                        os.close(verify_fd)
                 for rel_raw in scan_targets:
                     hit, scan_err = _scan_file_for_secret(root_fd, rel_raw)
                     if scan_err is not None:
                         errors.append(scan_err)
                     elif hit:
                         secret_hits.append(_json_safe(rel_raw))
-            finally:
-                os.close(root_fd)
+            elif scan_targets:
+                errors.append(toplevel_err or "failed to open worktree root")
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
+        if initial_fd is not None:
+            os.close(initial_fd)
 
     return {
         "ok": len(errors) == 0 and len(secret_hits) == 0,

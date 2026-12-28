@@ -1698,9 +1698,9 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     revparse_swapped = False
     moved_revparse_root = tmp_path / "moved-revparse-swap-repo"
 
-    def swap_root_after_revparse(repo_arg: Path, args: list[str]):
+    def swap_root_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
         nonlocal revparse_swapped
-        res = real_run_git(repo_arg, args)
+        res = real_run_git(repo_arg, args, *a, **kw)
         if not revparse_swapped and args and args[0] == "rev-parse":
             revparse_swapped = True
             revparse_swap_repo.rename(moved_revparse_root)
@@ -1732,9 +1732,9 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     anc_swapped = False
     moved_anc_parent = tmp_path / "moved-anc-parent"
 
-    def swap_ancestor_after_revparse(repo_arg: Path, args: list[str]):
+    def swap_ancestor_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
         nonlocal anc_swapped
-        res = real_run_git_anc(repo_arg, args)
+        res = real_run_git_anc(repo_arg, args, *a, **kw)
         if not anc_swapped and args and args[0] == "rev-parse":
             anc_swapped = True
             anc_parent.rename(moved_anc_parent)
@@ -1748,6 +1748,44 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert anc_swap_res["ok"] is False
     assert anc_swap_res["secret_hits"] == []
     assert any("failed to open worktree root" in err for err in anc_swap_res["errors"])
+
+    # 1c-quater. Worktree root swapped with another REAL directory (not a symlink) after
+    # `rev-parse`, both from the root and from a subdirectory: must fail closed via inode identity.
+    for mode in ("root", "subdir"):
+        real_swap_repo = tmp_path / f"real-swap-{mode}"
+        _init_disposable_repo(real_swap_repo)
+        (real_swap_repo / "sub").mkdir()
+        (real_swap_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+
+        clean_real_replacement = tmp_path / f"clean-real-{mode}"
+        _init_disposable_repo(clean_real_replacement)
+        (clean_real_replacement / "sub").mkdir()
+        (clean_real_replacement / "secret.txt").write_text("harmless\n", encoding="utf-8")
+
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        real_run_git_dir = check_delivery_state._run_git
+        real_swapped = False
+        moved_real = tmp_path / f"moved-real-{mode}"
+
+        def swap_real_dir_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
+            nonlocal real_swapped
+            res = real_run_git_dir(repo_arg, args, *a, **kw)
+            if not real_swapped and args and args[0] == "rev-parse":
+                real_swapped = True
+                real_swap_repo.rename(moved_real)
+                clean_real_replacement.rename(real_swap_repo)
+            return res
+
+        monkeypatch.setattr(check_delivery_state, "_run_git", swap_real_dir_after_revparse)
+        target_arg = real_swap_repo if mode == "root" else (real_swap_repo / "sub")
+        real_swap_res = check_delivery_state.inspect_delivery_state(target_arg)
+        monkeypatch.undo()
+        assert real_swapped is True
+        assert real_swap_res["ok"] is False
+        assert any("worktree root changed during inspection" in err for err in real_swap_res["errors"])
 
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
