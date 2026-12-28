@@ -2039,7 +2039,8 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert ver_data["ok"] is True
         assert ver_data["errors"] == []
 
-    # 3g. Pre-Git descriptor discovery never invokes `rev-parse` (only `config`, `status`, `branch`).
+    # 3g. Pre-Git descriptor discovery never invokes `rev-parse` (only `config`, `status`, `branch`),
+    # and never passes Git 2.26+-only `--show-scope`.
     atomic_repo = tmp_path / "atomic-discovery-repo"
     _init_disposable_repo(atomic_repo)
     atomic_sub = atomic_repo / "sub"
@@ -2050,10 +2051,12 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     real_run_git_atomic = check_delivery_state._run_git
     subcommands: list[str] = []
+    recorded_args: list[list[str]] = []
 
     def count_git_subcommands(repo_arg: Path, args: list[str], *a, **kw):
         if args:
             subcommands.append(args[0])
+            recorded_args.append(list(args))
         return real_run_git_atomic(repo_arg, args, *a, **kw)
 
     monkeypatch.setattr(check_delivery_state, "_run_git", count_git_subcommands)
@@ -2061,6 +2064,7 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     monkeypatch.undo()
     assert atomic_res["ok"] is True
     assert subcommands == ["config", "status", "branch"]
+    assert all("--show-scope" not in argv for argv in recorded_args)
 
     if os.name != "nt":
         # External newline-named GIT_WORK_TREE with GIT_DIR unset (and external worktree having
@@ -2945,3 +2949,93 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert bare_ov_data["ok"] is False
     assert bare_ov_data["errors"] == []
     assert "secret.txt" in bare_ov_data["secret_hits"]
+
+    # 21. `GIT_CONFIG=/dev/null` must not hide repository `core.worktree`, and relative
+    # `GIT_OBJECT_DIRECTORY` (`.git/objects` at root, `../.git/objects` from subdir) must resolve
+    # against `initial_fd` rather than `gd_fd`.
+    gc_repo = tmp_path / "git-config-env-repo"
+    _init_disposable_repo(gc_repo)
+    gc_wt = tmp_path / "git-config-env-real-wt"
+    gc_wt.mkdir()
+    (gc_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    _git(gc_repo, "config", "core.worktree", str(gc_wt))
+    gc_env = _clean_git_env(ceiling=tmp_path, extra={"GIT_CONFIG": os.devnull})
+    gc_proc = subprocess.run(
+        [sys.executable, str(script), str(gc_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=gc_env,
+    )
+    assert gc_proc.returncode == 2, gc_proc.stdout + gc_proc.stderr
+    gc_data = json.loads(gc_proc.stdout)
+    assert gc_data["ok"] is False
+    assert gc_data["errors"] == []
+    assert "secret.txt" in gc_data["secret_hits"]
+
+    rel_obj_repo = tmp_path / "rel-obj-repo"
+    _init_disposable_repo(rel_obj_repo)
+    rel_obj_sub = rel_obj_repo / "sub"
+    rel_obj_sub.mkdir()
+    (rel_obj_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    for target, obj_rel in ((rel_obj_repo, ".git/objects"), (rel_obj_sub, "../.git/objects")):
+        rel_obj_env = _clean_git_env(
+            ceiling=tmp_path, extra={"GIT_OBJECT_DIRECTORY": obj_rel}
+        )
+        rel_obj_proc = subprocess.run(
+            [sys.executable, str(script), str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=rel_obj_env,
+        )
+        assert rel_obj_proc.returncode == 2, rel_obj_proc.stdout + rel_obj_proc.stderr
+        rel_obj_data = json.loads(rel_obj_proc.stdout)
+        assert rel_obj_data["ok"] is False
+        assert rel_obj_data["errors"] == []
+        assert "secret.txt" in rel_obj_data["secret_hits"]
+
+    # 22. Linked worktree with shared `core.worktree`: ignored when `extensions.worktreeConfig`
+    # is disabled, honored when `extensions.worktreeConfig = true` (with no worktree override).
+    lwt_main = tmp_path / "lwt-shared-cw-main"
+    _init_disposable_repo(lwt_main)
+    lwt_linked = tmp_path / "lwt-shared-cw-linked"
+    _git(lwt_main, "worktree", "add", "-b", "lwt-shared-cw", str(lwt_linked))
+    shared_cw_target = tmp_path / "lwt-shared-cw-target"
+    shared_cw_target.mkdir()
+    (shared_cw_target / "shared_secret.txt").write_text(
+        f"token={synthetic_secret}\n", encoding="utf-8"
+    )
+    (lwt_linked / "linked_secret.txt").write_text(
+        f"token={synthetic_secret}\n", encoding="utf-8"
+    )
+    _git(lwt_main, "config", "core.worktree", str(shared_cw_target))
+
+    # Disabled: scans `lwt_linked` (catches `linked_secret.txt`, ignores `shared_cw_target`).
+    lwt_off_proc = subprocess.run(
+        [sys.executable, str(script), str(lwt_linked)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert lwt_off_proc.returncode == 2, lwt_off_proc.stdout + lwt_off_proc.stderr
+    lwt_off_data = json.loads(lwt_off_proc.stdout)
+    assert lwt_off_data["ok"] is False
+    assert lwt_off_data["errors"] == []
+    assert lwt_off_data["secret_hits"] == ["linked_secret.txt"]
+
+    # Enabled: inherits shared `core.worktree` (catches `shared_secret.txt`).
+    _git(lwt_main, "config", "extensions.worktreeConfig", "true")
+    lwt_on_proc = subprocess.run(
+        [sys.executable, str(script), str(lwt_linked)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert lwt_on_proc.returncode == 2, lwt_on_proc.stdout + lwt_on_proc.stderr
+    lwt_on_data = json.loads(lwt_on_proc.stdout)
+    assert lwt_on_data["ok"] is False
+    assert lwt_on_data["errors"] == []
+    assert lwt_on_data["secret_hits"] == ["shared_secret.txt"]
