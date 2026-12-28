@@ -1428,6 +1428,34 @@ def test_check_delivery_state_fails_closed_on_git_errors_and_non_repo(
     assert missing_out["ok"] is False
     assert any("failed to execute" in err for err in missing_out["errors"])
 
+    # Isolated `git rev-parse` failure on a clean tree (empty scan_targets) must still fail closed.
+    def fail_revparse(cmd, *args, **kwargs):
+        if "rev-parse" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 128, stdout=b"", stderr=b"fatal: simulated rev-parse failure"
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(check_delivery_state.subprocess, "run", fail_revparse)
+    rc_revparse = check_delivery_state.main([str(repo)])
+    revparse_out = json.loads(capsys.readouterr().out)
+    assert rc_revparse != 0
+    assert revparse_out["ok"] is False
+    assert revparse_out["changed_files"] == []
+    assert revparse_out["untracked_files"] == []
+    assert any("git rev-parse" in err and "128" in err for err in revparse_out["errors"])
+
+    # Failing `preexec_fn` (e.g. `fchdir` raising PermissionError -> SubprocessError) fails closed cleanly.
+    def fail_fchdir_subprocess(cmd, *args, **kwargs):
+        raise subprocess.SubprocessError("Exception occurred in preexec_fn: fchdir permission denied")
+
+    monkeypatch.setattr(check_delivery_state.subprocess, "run", fail_fchdir_subprocess)
+    rc_fchdir = check_delivery_state.main([str(repo)])
+    fchdir_out = json.loads(capsys.readouterr().out)
+    assert rc_fchdir != 0
+    assert fchdir_out["ok"] is False
+    assert any("failed to execute" in err for err in fchdir_out["errors"])
+
     # Also verify a real bare repo (where `git status` fails while `git branch` succeeds).
     monkeypatch.undo()
     bare = tmp_path / "bare.git"
@@ -1846,6 +1874,32 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert override_data["ok"] is False
     assert "alt_secret.txt" in override_data["secret_hits"]
 
+    # 3b. Absolute GIT_DIR + relative GIT_WORK_TREE=alt resolves consistently even when
+    # `<repo>/alt/alt` also exists (must scan `<repo>/alt`, not `<repo>/alt/alt`).
+    rel_wt_repo = tmp_path / "rel-wt-repo"
+    _init_disposable_repo(rel_wt_repo)
+    rel_alt = rel_wt_repo / "alt"
+    rel_alt.mkdir()
+    (rel_alt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    (rel_alt / "alt").mkdir()
+    (rel_alt / "alt" / "secret.txt").write_text("harmless\n", encoding="utf-8")
+    rel_wt_env = _clean_git_env(
+        ceiling=tmp_path,
+        extra={"GIT_DIR": str(rel_wt_repo / ".git"), "GIT_WORK_TREE": "alt"},
+    )
+    rel_wt_proc = subprocess.run(
+        [sys.executable, str(script), str(rel_wt_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=rel_wt_env,
+    )
+    assert rel_wt_proc.returncode == 2, rel_wt_proc.stdout + rel_wt_proc.stderr
+    rel_wt_data = json.loads(rel_wt_proc.stdout)
+    assert rel_wt_data["ok"] is False
+    assert rel_wt_data["errors"] == []
+    assert "secret.txt" in rel_wt_data["secret_hits"]
+
     # 4. Worktree root names ending in newline or carriage return preserve trailing bytes.
     if os.name != "nt":
         for suffix in ("\n", "\r"):
@@ -1971,6 +2025,25 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
             untracked_dir_data = json.loads(untracked_dir_proc.stdout)
             assert untracked_dir_data["ok"] is False
             assert any("could not open directory" in err for err in untracked_dir_data["errors"])
+
+            # Readable directory without search permission (0o400) fails fchdir -> emits JSON with ok: false.
+            no_exec_repo = tmp_path / "no-exec-repo"
+            _init_disposable_repo(no_exec_repo)
+            try:
+                no_exec_repo.chmod(0o400)
+                no_exec_proc = subprocess.run(
+                    [sys.executable, str(script), str(no_exec_repo)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=env,
+                )
+                assert no_exec_proc.returncode == 2, no_exec_proc.stdout + no_exec_proc.stderr
+                no_exec_data = json.loads(no_exec_proc.stdout)
+                assert no_exec_data["ok"] is False
+                assert any("failed to execute" in err for err in no_exec_data["errors"])
+            finally:
+                no_exec_repo.chmod(0o700)
         finally:
             locked_file.chmod(0o600)
             locked_dir.chmod(0o700)

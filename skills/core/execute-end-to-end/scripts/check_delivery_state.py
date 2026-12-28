@@ -53,7 +53,7 @@ def _run_git(
         run_kwargs["preexec_fn"] = _chdir_fd
     try:
         proc = subprocess.run(cmd, **run_kwargs)
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
     if proc.returncode != 0:
         detail = _json_safe(proc.stderr or proc.stdout).strip()
@@ -264,16 +264,15 @@ def inspect_delivery_state(repo: Path) -> dict:
                             root_fd = opened_fd
                             root_id = opened_id
 
-        git_cwd_fd = root_fd if root_fd is not None else initial_fd
         status, status_err = _run_git(
             repo,
             ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            cwd_fd=git_cwd_fd,
+            cwd_fd=initial_fd,
         )
         branches, branches_err = _run_git(
             repo,
             ["branch", "--no-column", "--format=%(refname:short)"],
-            cwd_fd=git_cwd_fd,
+            cwd_fd=initial_fd,
         )
 
         changed_raw: list[bytes] = []
@@ -320,7 +319,7 @@ def inspect_delivery_state(repo: Path) -> dict:
                         errors.append(scan_err)
                     elif hit:
                         secret_hits.append(_json_safe(rel_raw))
-            elif scan_targets:
+            else:
                 errors.append(toplevel_err or "failed to open worktree root")
     finally:
         if root_fd is not None:
