@@ -362,7 +362,9 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         stack: list[Path] = []
         for sub in ("archived_sessions", "sessions"):
             base = store / sub
-            if not base.is_symlink() and base.is_dir():
+            if base.is_symlink():
+                scan_truncated = True
+            elif base.is_dir():
                 stack.append(base)
         while stack:
             cur_dir = stack.pop()
@@ -375,6 +377,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                             return idx, True
                         try:
                             if entry.is_symlink():
+                                scan_truncated = True
                                 continue
                             if entry.is_dir(follow_symlinks=False):
                                 subdirs.append(Path(entry.path))
@@ -542,7 +545,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
 
         for rec in iter_external_jsonl(fh, skip_head_re=self._SKIP_RE, stats=scan_stats):
             valid_records += 1
-            if scan_stats["decode_error"]:
+            if scan_stats["truncated"] or scan_stats["decode_error"]:
                 baseline_uncertain = True
             rtype = rec.get("type")
             p = rec.get("payload")
@@ -626,8 +629,6 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                     if current is not None and current in turns:
                         turns[current]["token_corrupt"] = True
                     continue
-                if "total_token_usage" not in info or info.get("total_token_usage") is None:
-                    continue
                 total = self._usage_vector(info.get("total_token_usage"))
                 if total is None:
                     baseline_uncertain = True
@@ -684,7 +685,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         rows: list[dict[str, Any]] = []
         user_turns: list[tuple[int, str]] = []
         zero_tokens = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
-        decode_damaged = scan_stats["decode_error"]
+        scan_damaged = scan_stats["truncated"] or scan_stats["decode_error"]
         for tid in order:
             t = turns[tid]
             start_ms = t["start"] if t["start"] is not None else t["done"]
@@ -693,8 +694,8 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
             if t["outcome"] is None or t["done"] is None:
                 continue
             ref = sanitize_external_model_ref(provider, t["model"], t["effort"], parse_ref=parse_ref)
-            # Never fabricate zero tokens for terminal turns lacking observed usage (or when JSONL decoding failed).
-            if decode_damaged or t["token_corrupt"]:
+            # Never fabricate zero tokens for terminal turns lacking observed usage (or when non-skipped JSONL records were dropped/damaged).
+            if scan_damaged or t["token_corrupt"]:
                 turn_tokens: dict[str, int] | None = None
             elif t["has_tokens"]:
                 turn_tokens = t["tokens"]
@@ -705,7 +706,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                 # attributing only observed tokens consumed before each error so recovery never double-counts.
                 err_items = t["errors"] or [(t["done"], t["fcat"] or "unknown", turn_tokens)]
                 for eidx, (err_ms, err_cat, err_tok) in enumerate(err_items):
-                    row_tok = None if (decode_damaged or t["token_corrupt"]) else err_tok
+                    row_tok = None if (scan_damaged or t["token_corrupt"]) else err_tok
                     rows.append(
                         make_external_row(
                             client=self.client,
@@ -723,7 +724,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                 continue
             if t["errors"]:
                 for eidx, (err_ms, err_cat, err_tok) in enumerate(t["errors"]):
-                    if decode_damaged or t["token_corrupt"]:
+                    if scan_damaged or t["token_corrupt"]:
                         row_tok = None
                     elif err_tok is not None:
                         row_tok = err_tok
@@ -926,13 +927,17 @@ def finalize_external_collection(
         if sess.get("parent_id") in sessions:
             children_of[sess["parent_id"]].append(key)
     root_of: dict[str, str] = {}
+    roots_of: dict[str, list[str]] = defaultdict(list)
     for root in raw["roots"]:
+        visited: set[str] = set()
         stack = [root]
         while stack:
             cur = stack.pop(0)
-            if cur in root_of:
+            if cur in visited:
                 continue
-            root_of[cur] = root
+            visited.add(cur)
+            root_of.setdefault(cur, root)
+            roots_of[cur].append(root)
             stack.extend(children_of.get(cur, []))
     all_rows = [r for r in raw["rows"] if r["session_id"] in root_of]
     dev_sessions = {r["session_id"] for r in all_rows if r["agent"] not in _REVIEW_AGENT_LABELS}
@@ -943,12 +948,14 @@ def finalize_external_collection(
     else:
         rows = [r for r in all_rows if _row_done_ms(r) > since_ms]
     ambiguous = since_ms is not None and any(since_ms - 1000 < _row_done_ms(r) <= since_ms for r in all_rows)
-    rows.sort(key=lambda r: (int(r["time_created"] or 0), _row_done_ms(r), str(r["id"])))
+    # Timsort is stable: keying without row id preserves within-session emission order (e.g. error before same-ms recovery).
+    rows.sort(key=lambda r: (int(r["time_created"] or 0), _row_done_ms(r), str(r["session_id"] or "")))
     return {
         "found": True,
         "root_ids": list(raw["roots"]),
         "missing_roots": list(raw.get("missing_roots") or []),
         "root_of": root_of,
+        "roots_of": dict(roots_of),
         "dev_sessions": dev_sessions,
         "ambiguous_boundary": ambiguous,
         "truncated": bool(raw.get("truncated")),
@@ -1018,6 +1025,7 @@ def merge_collected_telemetry(parts: list[dict[str, Any]]) -> dict[str, Any]:
         "root_ids": [],
         "missing_roots": missing,
         "root_of": {},
+        "roots_of": {},
         "dev_sessions": set(),
         "ambiguous_boundary": False,
         "truncated": False,
@@ -1028,11 +1036,16 @@ def merge_collected_telemetry(parts: list[dict[str, Any]]) -> dict[str, Any]:
     for p in found_parts:
         merged["root_ids"].extend(p.get("root_ids") or [])
         merged["root_of"].update(p.get("root_of") or {})
+        for sid, rlist in (p.get("roots_of") or {}).items():
+            existing = merged["roots_of"].setdefault(sid, [])
+            for r in rlist:
+                if r not in existing:
+                    existing.append(r)
         merged["dev_sessions"].update(p.get("dev_sessions") or set())
         merged["ambiguous_boundary"] = merged["ambiguous_boundary"] or bool(p.get("ambiguous_boundary"))
         merged["truncated"] = merged["truncated"] or bool(p.get("truncated"))
         merged["sessions"].update(p.get("sessions") or {})
         merged["messages"].extend(p.get("messages") or [])
         merged["user_turns_by_session"].update(p.get("user_turns_by_session") or {})
-    merged["messages"].sort(key=lambda r: (int(r.get("time_created") or 0), _row_done_ms(r), str(r.get("id") or "")))
+    merged["messages"].sort(key=lambda r: (int(r.get("time_created") or 0), _row_done_ms(r), str(r.get("session_id") or "")))
     return merged

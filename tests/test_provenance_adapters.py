@@ -797,3 +797,152 @@ def test_pluggable_interface_mixed_opencode_missing_corrupt_symlinks_and_privacy
         collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, external_sessions=[f"codex:{ids['root']}"])
     with pytest.raises(ValueError, match="missing-telemetry"):
         collect_pr_provenance(repo=repo, base_ref="main", missing_telemetry="external_client", external_sessions=[f"codex:{ids['root']}"])
+
+    # 5. Copilot/CodeRabbit/HeyDeer edge cases: oversized token_count drop, null/missing total_token_usage after valid reading,
+    #    symlinked child rollout in _index, same-ms error+recovery order, overlapping root arg-order invariance, and 3-revision same-ms replay.
+    ov_home = tmp_path / "ov_codex"
+    ov_id = "019a0000-0000-7000-8000-000000000091"
+    _write_jsonl(
+        ov_home / "sessions" / f"rollout-2026-12-28T10-00-00-{ov_id}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": ov_id, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("o1", 0, usage={"input_tokens": 100, "output_tokens": 20}),
+            {"timestamp": "2026-12-28T10:00:05Z", "type": "event_msg", "payload": {"type": "token_count", "pad": "Z" * 1024, "info": {"total_token_usage": {"input_tokens": 200, "output_tokens": 40}}}},
+            *_turn_events("o2", 10, usage={"input_tokens": 500, "output_tokens": 90}),
+        ],
+    )
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINE_BYTES", 512)
+    res_ov = collect_pr_provenance(
+        repo=repo, base_ref="main", since_iso="2026-12-28T10:00:06Z", external_sessions=[f"codex:{ov_id}"], external_stores={"codex": ov_home}
+    )
+    monkeypatch.undo()
+    assert res_ov["payload"]["telemetry_status"] == "partial"
+    assert res_ov["payload"]["current"]["coarse_tokens"] is None
+    assert res_ov["local_metrics"]["exact_tokens"] is None
+
+    for label, bad_info in (("null_total", {"total_token_usage": None}), ("missing_total", {})):
+        mt_home = tmp_path / f"mt_{label}"
+        mt_id = "019a0000-0000-7000-8000-000000000092"
+        _write_jsonl(
+            mt_home / "sessions" / f"rollout-2026-12-28T10-00-00-{mt_id}.jsonl",
+            [
+                {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": mt_id, "source": "cli", "model_provider": "openai"}},
+                {"timestamp": "2026-12-28T10:00:01Z", "type": "turn_context", "payload": {"turn_id": "m1", "model": "gpt-6.3-astra", "effort": "high"}},
+                {"timestamp": "2026-12-28T10:00:02Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 100, "output_tokens": 20}}}},
+                {"timestamp": "2026-12-28T10:00:03Z", "type": "event_msg", "payload": {"type": "token_count", "info": bad_info}},
+                {"timestamp": "2026-12-28T10:00:04Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "m1"}},
+                *_turn_events("m2", 10, usage={"input_tokens": 500, "output_tokens": 90}),
+            ],
+        )
+        r_mt = collect_pr_provenance(
+            repo=repo, base_ref="main", since_iso="2026-12-28T10:00:05Z", external_sessions=[f"codex:{mt_id}"], external_stores={"codex": mt_home}
+        )
+        assert r_mt["payload"]["current"]["coarse_tokens"] is None, label
+        assert r_mt["local_metrics"]["exact_tokens"] is None, label
+
+    sym_child_home = tmp_path / "sym_child_codex"
+    sc_root = "019a0000-0000-7000-8000-000000000093"
+    sc_child = "019a0000-0000-7000-8000-000000000094"
+    _write_jsonl(
+        sym_child_home / "sessions" / f"rollout-2026-12-28T10-00-00-{sc_root}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": sc_root, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("s1", 0, usage={"input_tokens": 100, "output_tokens": 20}),
+        ],
+    )
+    outside_child = tmp_path / f"outside-{sc_child}.jsonl"
+    _write_jsonl(
+        outside_child,
+        [{"timestamp": "2026-12-28T10:00:05Z", "type": "session_meta", "payload": {"id": sc_child, "source": {"subagent": {"thread_spawn": {"parent_thread_id": sc_root, "agent_role": "reviewer"}}}}}],
+    )
+    (sym_child_home / "sessions" / f"rollout-2026-12-28T10-00-05-{sc_child}.jsonl").symlink_to(outside_child)
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{sc_root}"], external_stores={"codex": sym_child_home}
+    )["payload"]["telemetry_status"] == "partial"
+
+    # Overlapping explicit roots: parent has no post-since row while child does -> argument order must not flip telemetry_status.
+    ov_roots_home = tmp_path / "ov_roots"
+    or_par = "019a0000-0000-7000-8000-000000000095"
+    or_ch = "019a0000-0000-7000-8000-000000000096"
+    _write_jsonl(
+        ov_roots_home / "sessions" / f"rollout-2026-12-28T10-00-00-{or_par}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": or_par, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("p1", 0, usage={"input_tokens": 100, "output_tokens": 20}),
+        ],
+    )
+    _write_jsonl(
+        ov_roots_home / "sessions" / f"rollout-2026-12-28T10-00-10-{or_ch}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:10Z", "type": "session_meta", "payload": {"id": or_ch, "source": {"subagent": {"thread_spawn": {"parent_thread_id": or_par, "agent_role": "worker"}}}, "model_provider": "openai"}},
+            *_turn_events("c1", 20, usage={"input_tokens": 200, "output_tokens": 30}),
+        ],
+    )
+    r_pc = collect_pr_provenance(
+        repo=repo, base_ref="main", since_iso="2026-12-28T10:00:15Z",
+        external_sessions=[f"codex:{or_par}", f"codex:{or_ch}"], external_stores={"codex": ov_roots_home},
+    )
+    r_cp = collect_pr_provenance(
+        repo=repo, base_ref="main", since_iso="2026-12-28T10:00:15Z",
+        external_sessions=[f"codex:{or_ch}", f"codex:{or_par}"], external_stores={"codex": ov_roots_home},
+    )
+    assert r_pc["payload"]["telemetry_status"] == "auto_collected"
+    assert r_cp["payload"]["telemetry_status"] == "auto_collected"
+    assert r_pc["local_metrics"]["exact_tokens"] == r_cp["local_metrics"]["exact_tokens"]
+
+    # Same-ms error + recovery: (a) combined collection preserves [failed, succeeded] order,
+    # and (b) 3-revision chain (A=error@t, B=recovery@t, C=no new rows / later turn) never replays A's error.
+    sm_home = tmp_path / "sm_codex"
+    sm_id = "019a0000-0000-7000-8000-000000000097"
+    sm_rollout = sm_home / "sessions" / f"rollout-2026-12-28T10-00-00-{sm_id}.jsonl"
+    sm_events_a = [
+        {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": sm_id, "source": "cli", "model_provider": "openai"}},
+        {"timestamp": "2026-12-28T10:00:05.000Z", "type": "turn_context", "payload": {"turn_id": "t1", "model": "gpt-6.3-astra", "effort": "high"}},
+        {"timestamp": "2026-12-28T10:00:05.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 100, "output_tokens": 10}}}},
+        {"timestamp": "2026-12-28T10:00:05.000Z", "type": "event_msg", "payload": {"type": "error", "turn_id": "t1", "codex_error_info": "rate_limit"}},
+    ]
+    sm_events_b = [
+        *sm_events_a,
+        {"timestamp": "2026-12-28T10:00:05.000Z", "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1"}},
+    ]
+    _write_jsonl(sm_rollout, sm_events_b)
+    r_combined = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{sm_id}"], external_stores={"codex": sm_home}
+    )
+    assert [a["outcome"] for a in r_combined["payload"]["current"]["development"][0]["attempts"]] == ["failed", "succeeded"]
+
+    sm_paths = ToolkitPaths.from_env(tmp_path / "sm_home_cfg")
+    _write_jsonl(sm_rollout, sm_events_a)
+    r_a = collect_pr_provenance(
+        repo=repo, base_ref="main", paths=sm_paths, external_sessions=[f"codex:{sm_id}"], external_stores={"codex": sm_home}
+    )
+    append_local_provenance_ledger(sm_paths, payload=r_a["payload"], pr_ref="o/r#97", local_metrics=r_a["local_metrics"])
+    body_a = render_pr_provenance_markdown(r_a["payload"])
+
+    (repo / "sm_b.txt").write_text("b\n", encoding="utf-8")
+    subprocess.run(["git", "add", "sm_b.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "rev B"], cwd=repo, check=True)
+    _write_jsonl(sm_rollout, sm_events_b)
+    r_b = collect_pr_provenance(
+        repo=repo, base_ref="main", paths=sm_paths, prior_body=body_a, external_sessions=[f"codex:{sm_id}"], external_stores={"codex": sm_home}
+    )
+    assert r_b["local_metrics"]["exact_tokens"]["input"] == 0
+    append_local_provenance_ledger(sm_paths, payload=r_b["payload"], pr_ref="o/r#97", local_metrics=r_b["local_metrics"])
+    body_b = render_pr_provenance_markdown(r_b["payload"])
+
+    (repo / "sm_c.txt").write_text("c\n", encoding="utf-8")
+    subprocess.run(["git", "add", "sm_c.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "rev C"], cwd=repo, check=True)
+    r_c_empty = collect_pr_provenance(
+        repo=repo, base_ref="main", paths=sm_paths, prior_body=body_b, external_sessions=[f"codex:{sm_id}"], external_stores={"codex": sm_home}
+    )
+    assert r_c_empty["payload"]["telemetry_status"] == "missing"
+
+    _write_jsonl(sm_rollout, [*sm_events_b, *_turn_events("t2", 20, usage={"input_tokens": 160, "output_tokens": 35})])
+    r_c_new = collect_pr_provenance(
+        repo=repo, base_ref="main", paths=sm_paths, prior_body=body_b, external_sessions=[f"codex:{sm_id}"], external_stores={"codex": sm_home}
+    )
+    assert r_c_new["payload"]["telemetry_status"] == "auto_collected"
+    assert [a["outcome"] for a in r_c_new["payload"]["current"]["development"][0]["attempts"]] == ["succeeded"]
+    assert r_c_new["local_metrics"]["exact_tokens"]["input"] == 60
+    assert r_c_new["local_metrics"]["exact_tokens"]["output"] == 25

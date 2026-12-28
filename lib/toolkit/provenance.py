@@ -1187,7 +1187,12 @@ def _hash_msg_id(msg_id: str) -> str:
     return hashlib.sha256(msg_id.encode("utf-8")).hexdigest()[:16]
 
 
-def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> tuple[int | None, set[str]]:
+def _load_local_watermark(
+    paths: ToolkitPaths | None,
+    head_sha: str | None,
+    *,
+    chain_head_shas: list[str] | None = None,
+) -> tuple[int | None, set[str]]:
     """Read exact millisecond completion watermark & hashed message IDs from private 0600 ledger if present."""
     if paths is None or not head_sha:
         return None, set()
@@ -1196,6 +1201,8 @@ def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> t
         return None, set()
     watermark_ms: int | None = None
     seen_hashes: set[str] = set()
+    chain_set = set(chain_head_shas or ())
+    chain_by_wm: dict[int, set[str]] = defaultdict(set)
     try:
         for line in ledger.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -1204,15 +1211,22 @@ def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> t
             prov = row.get("provenance") if isinstance(row, dict) else None
             cur = prov.get("current") if isinstance(prov, dict) else None
             lm = row.get("local_metrics") if isinstance(row, dict) else None
-            if isinstance(cur, dict) and cur.get("head_sha") == head_sha and isinstance(lm, dict):
-                wm = lm.get("watermark_done_ms")
+            if not (isinstance(cur, dict) and isinstance(lm, dict)):
+                continue
+            r_head = cur.get("head_sha")
+            wm = lm.get("watermark_done_ms")
+            hashes = lm.get("included_msg_hashes")
+            valid_hashes = [h for h in hashes if isinstance(h, str)] if isinstance(hashes, list) else []
+            if r_head == head_sha:
                 if _is_int(wm):
                     watermark_ms = wm
-                hashes = lm.get("included_msg_hashes")
-                if isinstance(hashes, list):
-                    seen_hashes.update(h for h in hashes if isinstance(h, str))
+                seen_hashes.update(valid_hashes)
+            elif r_head in chain_set and _is_int(wm) and valid_hashes:
+                chain_by_wm[wm].update(valid_hashes)
     except Exception:
         return None, set()
+    if watermark_ms is not None and watermark_ms in chain_by_wm:
+        seen_hashes.update(chain_by_wm[watermark_ms])
     return watermark_ms, seen_hashes
 
 
@@ -1721,7 +1735,14 @@ def collect_pr_provenance(
         prior_cur = prior_payload["current"]
         boundary_rev = prior_cur if prior_cur["head_sha"] != shas["head_sha"] else (revisions[-1] if revisions else None)
         if boundary_rev is not None:
-            wm_ms, wm_hashes = _load_local_watermark(paths, boundary_rev.get("head_sha"))
+            prior_chain_shas = [
+                str(r.get("head_sha"))
+                for r in revisions
+                if isinstance(r, dict) and isinstance(r.get("head_sha"), str)
+            ]
+            wm_ms, wm_hashes = _load_local_watermark(
+                paths, boundary_rev.get("head_sha"), chain_head_shas=prior_chain_shas
+            )
             if wm_ms is not None:
                 since_ms = wm_ms
                 excluded_msg_hashes = wm_hashes
@@ -1960,6 +1981,7 @@ def collect_pr_provenance(
     sessions_map: dict[str, dict[str, Any]] = collected["sessions"]
     dev_sessions: set[str] = collected.get("dev_sessions") or set()
     root_of: dict[str, str] = collected["root_of"]
+    roots_of: dict[str, list[str]] = collected.get("roots_of") or {}
     present_roots: list[str] = collected["root_ids"]
     missing_roots: list[str] = collected.get("missing_roots") or []
     user_turns_by_session: dict[str, list[tuple[int, str]]] = collected.get("user_turns_by_session") or {}
@@ -2008,7 +2030,9 @@ def collect_pr_provenance(
             max_included_done_ms = done_ms
 
         sid = row["session_id"]
-        if sid in root_of:
+        if sid in roots_of:
+            roots_with_terminal_rows.update(roots_of[sid])
+        elif sid in root_of:
             roots_with_terminal_rows.add(root_of[sid])
         if sid in root_ids_set:
             roots_with_terminal_rows.add(sid)
@@ -2268,6 +2292,12 @@ def collect_pr_provenance(
         "revisions": revisions,
     }
 
+    recorded_msg_hashes = (
+        list(dict.fromkeys([*included_msg_hashes, *sorted(excluded_msg_hashes)]))
+        if (since_ms is not None and max_included_done_ms == since_ms and excluded_msg_hashes)
+        else included_msg_hashes
+    )
+
     return {
         "payload": payload,
         "digest": compute_digest12(payload),
@@ -2275,7 +2305,7 @@ def collect_pr_provenance(
             "exact_tokens": exact_tokens if all_rows_have_tokens else None,
             "exact_cost_usd": None if (contributing_sources - {"opencode"}) else round(exact_cost_usd, 6),
             "watermark_done_ms": max_included_done_ms,
-            "included_msg_hashes": included_msg_hashes,
+            "included_msg_hashes": recorded_msg_hashes,
             "telemetry_sources": sorted(contributing_sources),
         },
     }
