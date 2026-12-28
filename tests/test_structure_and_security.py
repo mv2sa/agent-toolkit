@@ -1579,7 +1579,7 @@ def test_check_delivery_state_reports_worktree_changes_and_secrets(tmp_path: Pat
             assert sorted(secret_data["secret_hits"]) == ["both.txt", "sub/nested_untracked.txt"]
 
 
-def test_check_delivery_state_security_edge_cases(tmp_path: Path):
+def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, capsys):
     script = REPO_ROOT / "skills/core/execute-end-to-end/scripts/check_delivery_state.py"
     synthetic_secret = "sk-" + "b" * 24
     env = _clean_git_env(ceiling=tmp_path)
@@ -1614,6 +1614,31 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path):
     sym_data = json.loads(sym_proc.stdout)
     assert sym_data["ok"] is True
     assert sym_data["secret_hits"] == []
+
+    # 1b. Parent-directory swap mid-traversal: held dir_fd stays pinned to the original worktree dir.
+    swap_repo = tmp_path / "swap-repo"
+    _init_disposable_repo(swap_repo)
+    (swap_repo / "sub").mkdir()
+    (swap_repo / "sub" / "config.txt").write_text("clean\n", encoding="utf-8")
+    real_os_open = os.open
+    swapped = False
+
+    def swap_parent_after_open(path, flags, *args, **kwargs):
+        nonlocal swapped
+        fd = real_os_open(path, flags, *args, **kwargs)
+        if not swapped and path == "sub" and "dir_fd" in kwargs:
+            swapped = True
+            moved = tmp_path / "moved-sub"
+            (swap_repo / "sub").rename(moved)
+            (swap_repo / "sub").symlink_to(outside)
+        return fd
+
+    monkeypatch.setattr(check_delivery_state.os, "open", swap_parent_after_open)
+    hit, scan_err = check_delivery_state._scan_file_for_secret(swap_repo, b"sub/config.txt")
+    monkeypatch.undo()
+    assert swapped is True
+    assert scan_err is None
+    assert hit is False
 
     # 2. Staged deletion + untracked replacement at same path deduplicates secret_hits.
     dup_repo = tmp_path / "dup-repo"
@@ -1653,7 +1678,26 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path):
     assert override_data["ok"] is False
     assert "alt_secret.txt" in override_data["secret_hits"]
 
-    # 4. Non-UTF-8 filename on Linux is scanned losslessly and produces valid JSON.
+    # 4. Worktree root names ending in newline or carriage return preserve trailing bytes.
+    if os.name != "nt":
+        for suffix in ("\n", "\r"):
+            special_root = tmp_path / f"repo{suffix}"
+            _init_disposable_repo(special_root)
+            (special_root / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+            special_proc = subprocess.run(
+                [sys.executable, str(script), str(special_root)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            assert special_proc.returncode == 2, special_proc.stdout + special_proc.stderr
+            special_data = json.loads(special_proc.stdout)
+            assert special_data["ok"] is False
+            assert special_data["errors"] == []
+            assert special_data["secret_hits"] == ["secret.txt"]
+
+    # 5. Non-UTF-8 filename on Linux is scanned losslessly and produces valid JSON.
     utf8_repo = tmp_path / "non-utf8-repo"
     _init_disposable_repo(utf8_repo)
     raw_name = os.fsdecode(b"bad_\xff_name.txt")
@@ -1675,7 +1719,34 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path):
         assert non_utf8_data["errors"] == []
         assert non_utf8_data["secret_hits"] == ["bad_\ufffd_name.txt"]
 
-    # 5. Unreadable modified file / parent dir fails closed (when not running as root).
+    # 6. `git status` exiting 0 with stderr warning (e.g. unreadable directory) fails closed.
+    warn_repo = tmp_path / "warn-repo"
+    _init_disposable_repo(warn_repo)
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run = subprocess.run
+
+    def status_warns_unreadable(cmd, *args, **kwargs):
+        if "status" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=b"",
+                stderr=b"warning: could not open directory 'secret_dir/': Permission denied\n",
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(check_delivery_state.subprocess, "run", status_warns_unreadable)
+    rc_warn = check_delivery_state.main([str(warn_repo)])
+    warn_out = json.loads(capsys.readouterr().out)
+    monkeypatch.undo()
+    assert rc_warn != 0
+    assert warn_out["ok"] is False
+    assert any("could not open directory" in err for err in warn_out["errors"])
+
+    # 7. Real unreadable modified file, staged-under-locked-dir, and untracked locked dir fail closed.
     if hasattr(os, "geteuid") and os.geteuid() != 0:
         perm_repo = tmp_path / "perm-repo"
         _init_disposable_repo(perm_repo)
@@ -1688,6 +1759,9 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path):
         _git(perm_repo, "commit", "-m", "add locked_dir")
         (locked_dir / "nested.txt").write_text("edited\n", encoding="utf-8")
         _git(perm_repo, "add", "locked_dir/nested.txt")
+        untracked_locked = perm_repo / "untracked_locked"
+        untracked_locked.mkdir()
+        (untracked_locked / "hidden.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
         try:
             locked_file.chmod(0o000)
             perm_proc = subprocess.run(
@@ -1715,6 +1789,21 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path):
             dir_data = json.loads(dir_proc.stdout)
             assert dir_data["ok"] is False
             assert any("failed to scan" in err or "git status" in err for err in dir_data["errors"])
+
+            locked_dir.chmod(0o700)
+            untracked_locked.chmod(0o000)
+            untracked_dir_proc = subprocess.run(
+                [sys.executable, str(script), str(perm_repo)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            assert untracked_dir_proc.returncode == 2
+            untracked_dir_data = json.loads(untracked_dir_proc.stdout)
+            assert untracked_dir_data["ok"] is False
+            assert any("could not open directory" in err for err in untracked_dir_data["errors"])
         finally:
             locked_file.chmod(0o600)
             locked_dir.chmod(0o700)
+            untracked_locked.chmod(0o700)
