@@ -470,49 +470,148 @@ def _open_explicit_git_dir(
         os.close(parent_fd)
 
 
-def _config_mentions_worktree(gd_fd: int) -> bool:
-    for cfg_name in ("config",):
-        raw, err = _read_bounded_regular_file(gd_fd, cfg_name, 512_000, follow_symlinks=True)
-        if err is None and raw is not None and b"worktree" in raw.lower():
-            return True
-    raw_cd, cd_err = _read_bounded_regular_file(gd_fd, "commondir", 65_536, follow_symlinks=True)
-    if cd_err is None and raw_cd is not None:
-        rel_cd = _strip_gitfile_line_ending(raw_cd).strip()
-        if rel_cd and b"\x00" not in rel_cd:
-            cd_fd, open_err = _open_dir_relative(gd_fd, Path(os.fsdecode(rel_cd)), "commondir")
-            if open_err is None and cd_fd is not None:
-                try:
-                    raw, err = _read_bounded_regular_file(
-                        cd_fd, "config", 512_000, follow_symlinks=True
-                    )
-                    if err is None and raw is not None and b"worktree" in raw.lower():
-                        return True
-                finally:
-                    os.close(cd_fd)
-    return False
+def _parse_git_bool_strict(raw: bytes) -> tuple[bool, bool]:
+    """Parse a Git config boolean; returns `(value, is_valid)`."""
+    val = _json_safe(raw).strip().lower()
+    if val in {"true", "yes", "on"}:
+        return True, True
+    if val in {"", "false", "no", "off"}:
+        return False, True
+    try:
+        return int(val, 0) != 0, True
+    except ValueError:
+        return False, False
 
 
-def _query_git_config_from_fd(
-    repo: Path, gd_fd: int, key: str, env: Mapping[str, str]
-) -> tuple[bytes | None, str | None]:
+def _query_effective_core_config(
+    repo: Path,
+    initial_fd: int,
+    gd_fd: int,
+    gd_rel_from_init: Path | None,
+    env: Mapping[str, str],
+) -> tuple[bytes | None, bool, str | None]:
+    """Query repository/worktree `core.worktree` and `core.bare` from pinned `gd_fd`.
+
+    Matches Git's `setup.c` repository-format bootstrap (`respect_includes = 0`): only `local`
+    and `worktree` (`extensions.worktreeConfig`) scopes affect `core.worktree` / `core.bare`,
+    and linked worktrees (`commondir` present) ignore `local` `core.worktree`.
+    """
     gd_fd_path = _fd_dir_path(gd_fd)
     if gd_fd_path is None:
-        return None, "cannot bind git metadata to retained file descriptors on this platform"
+        return None, False, "cannot bind git metadata to retained file descriptors on this platform"
+
     cfg_env = dict(env)
     cfg_env["GIT_DIR"] = os.fsdecode(gd_fd_path)
-    cfg_env.pop("GIT_WORK_TREE", None)
-    proc, err = _run_git(
-        repo,
-        ["config", "--get", key],
-        cwd_fd=gd_fd,
-        env=cfg_env,
-        extra_pass_fds=(gd_fd,),
-    )
+    cfg_env["GIT_WORK_TREE"] = "."
+    cfg_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    cfg_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    cfg_env.pop("GIT_CONFIG_SYSTEM", None)
+    cfg_env.pop("GIT_CONFIG_PARAMETERS", None)
+    cfg_env.pop("GIT_CONFIG_COUNT", None)
+    pass_fds: list[int] = [gd_fd]
+    temp_fds: list[int] = []
+    is_linked_worktree = False
+
+    try:
+        env_common = cfg_env.get("GIT_COMMON_DIR")
+        if env_common:
+            sub = _anchor_rel_path_to_git_dir(Path(env_common), gd_rel_from_init)
+            if sub is not None:
+                if sub == Path("."):
+                    try:
+                        cd_fd, cd_err = os.dup(gd_fd), None
+                    except OSError as exc:
+                        cd_fd, cd_err = None, f"failed to dup git dir fd: {exc}"
+                else:
+                    cd_fd, cd_err = _open_dir_relative(gd_fd, sub, "GIT_COMMON_DIR")
+            else:
+                cd_fd, cd_err = _open_dir_relative(initial_fd, Path(env_common), "GIT_COMMON_DIR")
+            if cd_err is not None or cd_fd is None:
+                return None, False, cd_err or "failed to open GIT_COMMON_DIR"
+            temp_fds.append(cd_fd)
+            cd_fd_path = _fd_dir_path(cd_fd)
+            if cd_fd_path is None:
+                return None, False, "cannot bind GIT_COMMON_DIR to retained descriptor"
+            cfg_env["GIT_COMMON_DIR"] = os.fsdecode(cd_fd_path)
+            pass_fds.append(cd_fd)
+        else:
+            raw_cd, cd_read_err = _read_bounded_regular_file(
+                gd_fd, "commondir", 65_536, follow_symlinks=True
+            )
+            if cd_read_err is None and raw_cd is not None:
+                rel_cd = _strip_gitfile_line_ending(raw_cd).strip()
+                if rel_cd and b"\x00" not in rel_cd:
+                    is_linked_worktree = True
+                    cd_fd, cd_open_err = _open_dir_relative(
+                        gd_fd, Path(os.fsdecode(rel_cd)), "commondir"
+                    )
+                    if cd_open_err is not None or cd_fd is None:
+                        return None, False, cd_open_err or "failed to open worktree commondir"
+                    temp_fds.append(cd_fd)
+                    cd_fd_path = _fd_dir_path(cd_fd)
+                    if cd_fd_path is None:
+                        return None, False, "cannot bind worktree commondir to retained descriptor"
+                    cfg_env["GIT_COMMON_DIR"] = os.fsdecode(cd_fd_path)
+                    pass_fds.append(cd_fd)
+
+        proc, err = _run_git(
+            repo,
+            [
+                "config",
+                "--no-includes",
+                "--show-scope",
+                "-z",
+                "--get-regexp",
+                r"^core\.(worktree|bare)$",
+            ],
+            cwd_fd=gd_fd,
+            env=cfg_env,
+            extra_pass_fds=tuple(pass_fds),
+        )
+    finally:
+        for fd in temp_fds:
+            os.close(fd)
+
     if proc is not None and proc.returncode == 1:
-        return None, None
+        return None, False, None
     if err is not None or proc is None:
-        return None, err or f"git config --get {key} failed"
-    return _strip_git_line_ending(proc.stdout), None
+        return None, False, err or "git config failed"
+
+    tokens = proc.stdout.split(b"\0")
+    if tokens and tokens[-1] == b"":
+        tokens.pop()
+    if len(tokens) % 2 != 0:
+        return None, False, "malformed git config --show-scope -z output"
+
+    core_worktree: bytes | None = None
+    is_bare = False
+    for idx in range(0, len(tokens), 2):
+        scope = tokens[idx].lower()
+        rec = tokens[idx + 1]
+        if scope not in {b"local", b"worktree"}:
+            continue
+        if b"\n" in rec:
+            key, val = rec.split(b"\n", 1)
+            has_val = True
+        else:
+            key, val = rec, b""
+            has_val = False
+        low_key = key.lower()
+        if low_key == b"core.worktree":
+            if is_linked_worktree and scope == b"local":
+                continue
+            if not has_val:
+                return None, False, "invalid boolean core.worktree"
+            core_worktree = val
+        elif low_key == b"core.bare":
+            if not has_val:
+                is_bare = True
+            else:
+                parsed_bare, valid = _parse_git_bool_strict(val)
+                if not valid:
+                    return None, False, f"invalid core.bare value: {_json_safe(val)}"
+                is_bare = parsed_bare
+    return core_worktree, is_bare, None
 
 
 def _collect_ceiling_ids(raw_ceilings: str | None) -> set[tuple[int, int]]:
@@ -571,42 +670,36 @@ def _discover_repo_descriptors(
                 return None, None, False, None, None, wt_err or "failed to open GIT_WORK_TREE"
             return wt_fd, gd_fd, True, None, gd_rel_init, None
 
-        # GIT_DIR set without GIT_WORK_TREE: honor `core.worktree` (when GIT_COMMON_DIR is unset)
-        # and always honor `core.bare`.
-        if env_common_dir is None:
-            cw_raw, cw_err = _query_git_config_from_fd(repo, gd_fd, "core.worktree", env)
-            if cw_err is not None:
-                os.close(gd_fd)
-                return None, None, False, None, None, cw_err
-            if cw_raw is not None:
-                if not cw_raw:
-                    os.close(gd_fd)
-                    return None, None, False, None, None, "invalid empty core.worktree"
-                wt_fd, wt_err = _open_dir_relative(
-                    gd_fd, Path(os.fsdecode(cw_raw)), "core.worktree"
-                )
-                if wt_err is not None or wt_fd is None:
-                    os.close(gd_fd)
-                    return None, None, False, None, None, wt_err or "failed to open core.worktree"
-                return wt_fd, gd_fd, True, None, gd_rel_init, None
-
-        bare_raw, bare_err = _query_git_config_from_fd(repo, gd_fd, "core.bare", env)
-        if bare_err is not None:
+        # GIT_DIR set without GIT_WORK_TREE: honor effective `core.worktree` (when GIT_COMMON_DIR
+        # is unset) and effective `core.bare`.
+        cw_raw, is_bare, cfg_err = _query_effective_core_config(
+            repo, initial_fd, gd_fd, gd_rel_init, env
+        )
+        if cfg_err is not None:
             os.close(gd_fd)
-            return None, None, False, None, None, bare_err
-        if bare_raw is not None and _git_env_bool(_json_safe(bare_raw)):
-            try:
-                dup_fd = os.dup(initial_fd)
-            except OSError as exc:
+            return None, None, False, None, None, cfg_err
+        effective_cw = cw_raw if env_common_dir is None else None
+        if is_bare and effective_cw is not None:
+            os.close(gd_fd)
+            return None, None, False, None, None, "core.bare and core.worktree cannot both be set"
+        if effective_cw is not None:
+            if not effective_cw:
                 os.close(gd_fd)
-                return None, None, False, None, None, f"failed to dup initial fd: {exc}"
-            return dup_fd, gd_fd, False, None, gd_rel_init, None
-
+                return None, None, False, None, None, "invalid empty core.worktree"
+            wt_fd, wt_err = _open_dir_relative(
+                gd_fd, Path(os.fsdecode(effective_cw)), "core.worktree"
+            )
+            if wt_err is not None or wt_fd is None:
+                os.close(gd_fd)
+                return None, None, False, None, None, wt_err or "failed to open core.worktree"
+            return wt_fd, gd_fd, True, None, gd_rel_init, None
         try:
             dup_fd = os.dup(initial_fd)
         except OSError as exc:
             os.close(gd_fd)
             return None, None, False, None, None, f"failed to dup initial fd: {exc}"
+        if is_bare:
+            return dup_fd, gd_fd, False, None, gd_rel_init, None
         return dup_fd, gd_fd, True, gd_rel_init, gd_rel_init, None
 
     dir_flag = getattr(os, "O_DIRECTORY", 0)
@@ -642,37 +735,49 @@ def _discover_repo_descriptors(
                         return None, None, False, None, None, wt_err or "failed to open GIT_WORK_TREE"
                     return wt_fd, gd_fd, True, None, gd_init_anchor, None
 
-                # Honor explicit `core.worktree` if configured (ignored by Git when GIT_COMMON_DIR is set).
-                if env_common_dir is None and (
-                    env.get("GIT_CONFIG_PARAMETERS")
-                    or env.get("GIT_CONFIG_COUNT")
-                    or _config_mentions_worktree(gd_fd)
-                ):
-                    cw_raw, cw_err = _query_git_config_from_fd(repo, gd_fd, "core.worktree", env)
-                    if cw_err is not None:
+                # Honor effective `core.worktree` (ignored by Git when GIT_COMMON_DIR is set) and
+                # effective `core.bare` across repository local and worktree scopes.
+                cw_raw, is_bare, cfg_err = _query_effective_core_config(
+                    repo, initial_fd, gd_fd, gd_init_anchor, env
+                )
+                if cfg_err is not None:
+                    os.close(gd_fd)
+                    os.close(cur_fd)
+                    return None, None, False, None, None, cfg_err
+                effective_cw = cw_raw if env_common_dir is None else None
+                if is_bare and effective_cw is not None:
+                    os.close(gd_fd)
+                    os.close(cur_fd)
+                    return (
+                        None,
+                        None,
+                        False,
+                        None,
+                        None,
+                        "core.bare and core.worktree cannot both be set",
+                    )
+                if effective_cw is not None:
+                    if not effective_cw:
                         os.close(gd_fd)
                         os.close(cur_fd)
-                        return None, None, False, None, None, cw_err
-                    if cw_raw is not None:
-                        if not cw_raw:
-                            os.close(gd_fd)
-                            os.close(cur_fd)
-                            return None, None, False, None, None, "invalid empty core.worktree"
-                        wt_fd, wt_err = _open_dir_relative(
-                            gd_fd, Path(os.fsdecode(cw_raw)), "core.worktree"
+                        return None, None, False, None, None, "invalid empty core.worktree"
+                    wt_fd, wt_err = _open_dir_relative(
+                        gd_fd, Path(os.fsdecode(effective_cw)), "core.worktree"
+                    )
+                    os.close(cur_fd)
+                    if wt_err is not None or wt_fd is None:
+                        os.close(gd_fd)
+                        return (
+                            None,
+                            None,
+                            False,
+                            None,
+                            None,
+                            wt_err or "failed to open core.worktree",
                         )
-                        os.close(cur_fd)
-                        if wt_err is not None or wt_fd is None:
-                            os.close(gd_fd)
-                            return (
-                                None,
-                                None,
-                                False,
-                                None,
-                                None,
-                                wt_err or "failed to open core.worktree",
-                            )
-                        return wt_fd, gd_fd, True, None, gd_init_anchor, None
+                    return wt_fd, gd_fd, True, None, gd_init_anchor, None
+                if is_bare:
+                    return cur_fd, gd_fd, False, None, gd_init_anchor, None
 
                 gd_root_anchor = Path(".git") if opened_as_dir else None
                 return cur_fd, gd_fd, True, gd_root_anchor, gd_init_anchor, None

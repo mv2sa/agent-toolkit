@@ -1988,7 +1988,7 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert ver_data["ok"] is True
         assert ver_data["errors"] == []
 
-    # 3g. Pre-Git descriptor discovery spawns ONLY `status` and `branch` (zero `rev-parse` calls).
+    # 3g. Pre-Git descriptor discovery never invokes `rev-parse` (only `config`, `status`, `branch`).
     atomic_repo = tmp_path / "atomic-discovery-repo"
     _init_disposable_repo(atomic_repo)
     atomic_sub = atomic_repo / "sub"
@@ -2009,7 +2009,7 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     atomic_res = check_delivery_state.inspect_delivery_state(atomic_sub)
     monkeypatch.undo()
     assert atomic_res["ok"] is True
-    assert subcommands == ["status", "branch"]
+    assert subcommands == ["config", "status", "branch"]
 
     if os.name != "nt":
         # External newline-named GIT_WORK_TREE with GIT_DIR unset (and external worktree having
@@ -2763,3 +2763,134 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     )
     assert wt_bad_idx_proc.returncode == 2, wt_bad_idx_proc.stdout + wt_bad_idx_proc.stderr
     assert json.loads(wt_bad_idx_proc.stdout)["ok"] is False
+
+    # 19. `core.worktree` in `config.worktree` (`extensions.worktreeConfig = true`) is honored
+    # even when absent from `.git/config`, while `[include]` / global `core.worktree` are ignored
+    # (matching native Git's `setup.c` `read_repository_format` with `respect_includes = 0`).
+    wtcfg_repo = tmp_path / "wtcfg-cw-repo"
+    _init_disposable_repo(wtcfg_repo)
+    wtcfg_wt = tmp_path / "wtcfg-cw-real-wt"
+    wtcfg_wt.mkdir()
+    (wtcfg_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    _git(wtcfg_repo, "config", "extensions.worktreeConfig", "true")
+    _git(wtcfg_repo, "config", "--worktree", "core.worktree", str(wtcfg_wt))
+    wtcfg_proc = subprocess.run(
+        [sys.executable, str(script), str(wtcfg_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert wtcfg_proc.returncode == 2, wtcfg_proc.stdout + wtcfg_proc.stderr
+    wtcfg_data = json.loads(wtcfg_proc.stdout)
+    assert wtcfg_data["ok"] is False
+    assert wtcfg_data["errors"] == []
+    assert "secret.txt" in wtcfg_data["secret_hits"]
+
+    # `[include]` and global `core.worktree` are ignored by native Git; helper must scan the repo
+    # itself (not the ignored included/global path).
+    inc_repo = tmp_path / "inc-cw-repo"
+    _init_disposable_repo(inc_repo)
+    (inc_repo / "real_secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    decoy_wt = tmp_path / "inc-cw-decoy-wt"
+    decoy_wt.mkdir()
+    inc_cfg = tmp_path / "extra-worktree.cfg"
+    inc_cfg.write_text(f"[core]\n\tworktree = {decoy_wt}\n", encoding="utf-8")
+    _git(inc_repo, "config", "include.path", str(inc_cfg))
+    inc_env = _clean_git_env(ceiling=tmp_path, extra={"GIT_CONFIG_GLOBAL": str(inc_cfg)})
+    inc_proc = subprocess.run(
+        [sys.executable, str(script), str(inc_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=inc_env,
+    )
+    assert inc_proc.returncode == 2, inc_proc.stdout + inc_proc.stderr
+    inc_data = json.loads(inc_proc.stdout)
+    assert inc_data["ok"] is False
+    assert inc_data["errors"] == []
+    assert "real_secret.txt" in inc_data["secret_hits"]
+
+    # 20. Effective `core.bare = true` discovered through a `.git` directory, `.git` gitfile, or
+    # `config.worktree` fails closed (matching native `git status`), while explicit `GIT_WORK_TREE`
+    # overrides and linked worktrees of a bare repo still work and scan secrets accurately.
+    bare_dotgit = tmp_path / "bare-dotgit-repo"
+    _init_disposable_repo(bare_dotgit)
+    _git(bare_dotgit, "config", "core.bare", "true")
+    bare_dg_proc = subprocess.run(
+        [sys.executable, str(script), str(bare_dotgit)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert bare_dg_proc.returncode == 2, bare_dg_proc.stdout + bare_dg_proc.stderr
+    bare_dg_data = json.loads(bare_dg_proc.stdout)
+    assert bare_dg_data["ok"] is False
+    assert any("git status" in err for err in bare_dg_data["errors"])
+
+    # Same bare metadata referenced through a `.git` gitfile also fails closed without GIT_WORK_TREE.
+    bare_gf_wrapper = tmp_path / "bare-gf-wrapper"
+    bare_gf_wrapper.mkdir()
+    (bare_gf_wrapper / ".git").write_text(f"gitdir: {bare_dotgit / '.git'}\n", encoding="utf-8")
+    bare_gf_proc = subprocess.run(
+        [sys.executable, str(script), str(bare_gf_wrapper)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert bare_gf_proc.returncode == 2, bare_gf_proc.stdout + bare_gf_proc.stderr
+    assert json.loads(bare_gf_proc.stdout)["ok"] is False
+
+    # `core.bare = true` in `config.worktree` (`extensions.worktreeConfig = true`) also fails closed.
+    wt_bare_repo = tmp_path / "wtcfg-bare-repo"
+    _init_disposable_repo(wt_bare_repo)
+    _git(wt_bare_repo, "config", "extensions.worktreeConfig", "true")
+    _git(wt_bare_repo, "config", "--worktree", "core.bare", "true")
+    wt_bare_proc = subprocess.run(
+        [sys.executable, str(script), str(wt_bare_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert wt_bare_proc.returncode == 2, wt_bare_proc.stdout + wt_bare_proc.stderr
+    assert json.loads(wt_bare_proc.stdout)["ok"] is False
+
+    # Linked worktree of a bare repository still works (including from a subdirectory) and detects secrets.
+    bare_linked_wt = tmp_path / "bare-linked-wt"
+    _git(bare_dotgit, "worktree", "add", "-b", "bare-wt-branch", str(bare_linked_wt))
+    bare_linked_sub = bare_linked_wt / "nested"
+    bare_linked_sub.mkdir()
+    (bare_linked_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    bare_lwt_proc = subprocess.run(
+        [sys.executable, str(script), str(bare_linked_sub)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert bare_lwt_proc.returncode == 2, bare_lwt_proc.stdout + bare_lwt_proc.stderr
+    bare_lwt_data = json.loads(bare_lwt_proc.stdout)
+    assert bare_lwt_data["ok"] is False
+    assert bare_lwt_data["errors"] == []
+    assert "secret.txt" in bare_lwt_data["secret_hits"]
+
+    # Explicit `GIT_WORK_TREE` override on `bare_dotgit` still succeeds and scans that worktree.
+    bare_override_wt = tmp_path / "bare-override-wt"
+    bare_override_wt.mkdir()
+    (bare_override_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    bare_ov_env = _clean_git_env(ceiling=tmp_path, extra={"GIT_WORK_TREE": str(bare_override_wt)})
+    bare_ov_proc = subprocess.run(
+        [sys.executable, str(script), str(bare_dotgit)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=bare_ov_env,
+    )
+    assert bare_ov_proc.returncode == 2, bare_ov_proc.stdout + bare_ov_proc.stderr
+    bare_ov_data = json.loads(bare_ov_proc.stdout)
+    assert bare_ov_data["ok"] is False
+    assert bare_ov_data["errors"] == []
+    assert "secret.txt" in bare_ov_data["secret_hits"]
