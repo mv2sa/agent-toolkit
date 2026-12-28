@@ -64,7 +64,7 @@ def _is_valid_attachment_key(repo_key: Any) -> bool:
     if not isinstance(repo_key, str) or not repo_key or "\x00" in repo_key:
         return False
     try:
-        repo_key.encode("utf-8")
+        os.fsencode(repo_key)
     except UnicodeEncodeError:
         return False
     return Path(repo_key).is_absolute()
@@ -75,7 +75,7 @@ def _validate_attached_rel_path(check_root: Path, rel_posix: str) -> str | None:
     if "\x00" in rel_posix:
         return f"unsafe relative path {rel_posix!r}"
     try:
-        rel_posix.encode("utf-8")
+        os.fsencode(rel_posix)
     except UnicodeEncodeError:
         return f"unsafe relative path {rel_posix!r}"
     rel = Path(rel_posix)

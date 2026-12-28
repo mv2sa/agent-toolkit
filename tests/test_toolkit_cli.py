@@ -826,11 +826,14 @@ def test_doctor_reports_stale_repo_attachments_and_managed_skill_link_drift(tmp_
     repo_a_key = str(repo_a.resolve())
 
     # 9a. Traversal-style, >255-byte, and lone-surrogate profile IDs fail both global and --repo doctor
-    from lib.toolkit.doctor import _is_valid_profile_id
+    from lib.toolkit.doctor import _is_valid_attachment_key, _is_valid_profile_id
 
     assert _is_valid_profile_id("p" * 255) is True
     assert _is_valid_profile_id("p" * 256) is False
     assert _is_valid_profile_id("\ud800") is False
+    assert _is_valid_attachment_key(os.fsdecode(b"/tmp/repo-\xff")) is True
+    assert _is_valid_attachment_key("/bad\ud800repo") is False
+    assert _is_valid_attachment_key("/bad\x00repo") is False
     trav_att = json.loads(json.dumps(base_att))
     trav_att[repo_a_key]["profiles"] = ["../profiles/science", "p" * 256, "\ud800"]
     trav_att[repo_a_key]["managed_paths"][".opencode/skills/sciencejournal-safety"]["profile"] = "\ud800"
