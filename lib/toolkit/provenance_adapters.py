@@ -276,6 +276,19 @@ def _copy_store_file_to_private(src_path: Path, store_root: Path, dst_path: Path
         return False
 
 
+def _regular_file_sig(path: Path) -> tuple[bool, tuple[int, int, int, int] | None]:
+    """Return (ok, (dev, ino, size, mtime_ns)|None). Fails closed on symlinks, special files, or OSError."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return True, None
+    except OSError:
+        return False, None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return False, None
+    return True, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 @contextlib.contextmanager
 def open_readonly_sqlite(path: Path, store_root: Path) -> Any:
     """Open a SQLite file under store_root with strictly zero writes or checkpoints against the client store."""
@@ -284,18 +297,20 @@ def open_readonly_sqlite(path: Path, store_root: Path) -> Any:
         yield None
         return
     wal_path = path.with_name(path.name + "-wal")
+    journal_path = path.with_name(path.name + "-journal")
     wal_nonempty = False
     for suffix in ("-wal", "-shm", "-journal"):
         sidecar = path.with_name(path.name + suffix)
-        try:
-            if sidecar.is_symlink():
-                yield None
-                return
-            if suffix == "-wal" and sidecar.is_file() and sidecar.stat().st_size > 0:
-                wal_nonempty = True
-        except OSError:
+        ok, sig = _regular_file_sig(sidecar)
+        if not ok:
             yield None
             return
+        if suffix == "-journal" and sig is not None and sig[2] > 0:
+            # Active/hot rollback journal: immutable=1 could read un-rolled-back pages; fail closed.
+            yield None
+            return
+        if suffix == "-wal" and sig is not None and sig[2] > 0:
+            wal_nonempty = True
 
     snap_dir: Path | None = None
     conn: sqlite3.Connection | None = None
@@ -325,10 +340,45 @@ def open_readonly_sqlite(path: Path, store_root: Path) -> Any:
             os.chmod(snap_dir, 0o700)
             snap_db = snap_dir / "snap.sqlite"
             snap_wal = snap_dir / "snap.sqlite-wal"
-            if not _copy_store_file_to_private(path, store_root, snap_db, _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES):
-                yield None
-                return
-            if not _copy_store_file_to_private(wal_path, store_root, snap_wal, _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES):
+            snap_ok = False
+            for _attempt in range(3):
+                for tmp_f in (snap_db, snap_wal):
+                    try:
+                        tmp_f.unlink()
+                    except FileNotFoundError:
+                        pass
+                ok_db, before_db = _regular_file_sig(path)
+                ok_wal, before_wal = _regular_file_sig(wal_path)
+                ok_jrn, before_jrn = _regular_file_sig(journal_path)
+                if not (ok_db and ok_wal and ok_jrn) or before_db is None:
+                    break
+                if before_jrn is not None and before_jrn[2] > 0:
+                    break
+                if before_db[2] > _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES or (
+                    before_wal is not None and before_wal[2] > _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES
+                ):
+                    break
+                if not _copy_store_file_to_private(path, store_root, snap_db, _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES):
+                    continue
+                if before_wal is not None and before_wal[2] > 0:
+                    if not _copy_store_file_to_private(
+                        wal_path, store_root, snap_wal, _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES
+                    ):
+                        continue
+                ok_db2, after_db = _regular_file_sig(path)
+                ok_wal2, after_wal = _regular_file_sig(wal_path)
+                ok_jrn2, after_jrn = _regular_file_sig(journal_path)
+                if (
+                    ok_db2
+                    and ok_wal2
+                    and ok_jrn2
+                    and after_db == before_db
+                    and after_wal == before_wal
+                    and after_jrn == before_jrn
+                ):
+                    snap_ok = True
+                    break
+            if not snap_ok:
                 yield None
                 return
             uri = f"{snap_db.as_uri()}?mode=ro"
@@ -1137,7 +1187,7 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
         user_turns: list[tuple[int, str]] = []
         first_ms: int | None = None
         valid = 0
-        scan_stats: dict[str, bool] = {"truncated": False}
+        scan_stats: dict[str, bool] = {"truncated": False, "decode_error": False}
         for rec in iter_external_jsonl(fh, skip_head_re=self._SKIP_RE, stats=scan_stats):
             valid += 1
             rtype = rec.get("type")
@@ -1184,8 +1234,11 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
             corrupt_flags.append(tok_corrupt)
         if valid == 0:
             return None
-        # Only clean failed/aborted rows without usage inherit 0-token accounting when the transcript reports tokens.
-        if any(r.get("has_tokens") for r in rows):
+        # Any truncated/malformed JSONL line may have omitted token-bearing responses -> suppress exact/coarse totals.
+        if scan_stats["truncated"] or scan_stats["decode_error"]:
+            for r in rows:
+                r["has_tokens"] = False
+        elif any(r.get("has_tokens") for r in rows):
             for r, is_corrupt in zip(rows, corrupt_flags):
                 if not is_corrupt and not r.get("has_tokens") and r.get("finish") in ("error", "aborted"):
                     r["has_tokens"] = True

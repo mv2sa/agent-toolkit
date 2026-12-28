@@ -1282,5 +1282,83 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
                 assert sorted(p.name for p in nest_dir.iterdir()) == before_names
         finally:
             os.chmod(nest_dir, 0o755)
+        monkeypatch.undo()
+
+        # 8. Concurrent WAL checkpoint/mutation between DB and WAL snapshot copies retries and fails closed -> partial.
+        real_copy = adapters_mod._copy_store_file_to_private
+        ndb_wal = ndb.with_name(ndb.name + "-wal")
+        copy_calls = {"n": 0}
+
+        def _racy_copy_once(src: Path, root: Path, dst: Path, max_b: int) -> bool:
+            ok = real_copy(src, root, dst, max_b)
+            if src == ndb:
+                copy_calls["n"] += 1
+                if copy_calls["n"] == 1:
+                    st = ndb_wal.stat()
+                    os.utime(ndb_wal, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            return ok
+
+        monkeypatch.setattr(adapters_mod, "_copy_store_file_to_private", _racy_copy_once)
+        with adapters_mod.open_readonly_sqlite(ndb, nest_dir) as rconn_retry:
+            assert rconn_retry is not None
+        assert copy_calls["n"] == 2
+
+        def _racy_copy_always(src: Path, root: Path, dst: Path, max_b: int) -> bool:
+            ok = real_copy(src, root, dst, max_b)
+            if src == ndb:
+                st = ndb_wal.stat()
+                os.utime(ndb_wal, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            return ok
+
+        monkeypatch.setattr(adapters_mod, "_copy_store_file_to_private", _racy_copy_always)
+        with adapters_mod.open_readonly_sqlite(ndb, nest_dir) as rconn_fail:
+            assert rconn_fail is None
+        res_race = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{n_mid}"], external_stores={"antigravity": nest_dir}
+        )
+        assert res_race["payload"]["telemetry_status"] == "partial"
+        monkeypatch.undo()
     finally:
         nc_live.close()
+
+    # 9. Non-empty rollback -journal fails closed (never opens immutable=1 over un-rolled-back pages -> partial).
+    jrn_dir = tmp_path / "jrn_agy"
+    jid = "84164faa-6728-4f80-a252-4d46dbf30201"
+    _write_jsonl(
+        jrn_dir / "brain" / jid / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 100, "output_tokens": 20}],
+    )
+    jdb = jrn_dir / "conversation_summaries.db"
+    jc = sqlite3.connect(str(jdb))
+    jc.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, parent_conversation_id TEXT, agent_name TEXT)")
+    jc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', '', '')", (jid,))
+    jc.commit()
+    jc.close()
+    jrn_file = jdb.with_name(jdb.name + "-journal")
+    jrn_file.write_bytes(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + b"\x00" * 504)
+    with adapters_mod.open_readonly_sqlite(jdb, jrn_dir) as rconn_jrn:
+        assert rconn_jrn is None
+    res_jrn = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{jid}"], external_stores={"antigravity": jrn_dir}
+    )
+    assert res_jrn["payload"]["telemetry_status"] == "partial"
+
+    # 10. Malformed JSON or invalid UTF-8 line in Antigravity transcript marks partial and suppresses token totals.
+    for label, raw_bad in (("bad_json", b"{corrupt-json\n"), ("bad_utf8", b"\xff\xfe\n")):
+        dmg_dir = tmp_path / f"dmg_agy_{label}"
+        did = "84164faa-6728-4f80-a252-4d46dbf30202"
+        dmg_path = dmg_dir / "brain" / did / ".system_generated" / "logs" / "transcript.jsonl"
+        dmg_path.parent.mkdir(parents=True, exist_ok=True)
+        good_line = json.dumps(
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 2000, "output_tokens": 400}
+        ).encode("utf-8") + b"\n"
+        dmg_path.write_bytes(good_line + raw_bad)
+        res_dmg = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{did}"], external_stores={"antigravity": dmg_dir}
+        )
+        assert res_dmg["payload"]["telemetry_status"] == "partial", label
+        assert res_dmg["payload"]["current"]["coarse_tokens"] is None, label
+        assert res_dmg["local_metrics"]["exact_tokens"] is None, label
+        assert res_dmg["payload"]["current"]["development"][0]["succeeded"] == [
+            {"provider": "antigravity", "model": "gemini-4-neon", "effort": "high"}
+        ], label
