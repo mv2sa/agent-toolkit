@@ -214,8 +214,21 @@ def inspect_delivery_state(repo: Path) -> dict:
     repo = repo.resolve()
     errors: list[str] = []
 
-    initial_fd, _ = _open_scan_root(repo)
-    initial_id = _fd_identity(initial_fd) if initial_fd is not None else None
+    initial_fd, initial_err = _open_scan_root(repo)
+    if initial_fd is None:
+        errors.append(
+            initial_err or f"failed to open target directory: {_json_safe(os.fsencode(repo))}"
+        )
+        return {
+            "ok": False,
+            "repo": _json_safe(os.fsencode(repo)),
+            "branches": [],
+            "changed_files": [],
+            "untracked_files": [],
+            "secret_hits": [],
+            "errors": errors,
+        }
+
     root_fd: int | None = None
     root_id: tuple[int, int] | None = None
     scan_root: Path | None = None
@@ -223,6 +236,7 @@ def inspect_delivery_state(repo: Path) -> dict:
     root_binding_err: str | None = None
 
     try:
+        initial_id = _fd_identity(initial_fd)
         toplevel, toplevel_err = _run_git(
             repo,
             ["rev-parse", "--show-toplevel"],
@@ -247,13 +261,12 @@ def inspect_delivery_state(repo: Path) -> dict:
                     else:
                         opened_id = _fd_identity(opened_fd)
                         identity_ok = True
-                        if initial_id is not None:
-                            if candidate == repo:
-                                identity_ok = opened_id == initial_id
-                            elif repo.is_relative_to(candidate):
-                                identity_ok = _subdir_matches_identity(
-                                    opened_fd, repo.relative_to(candidate), initial_id
-                                )
+                        if candidate == repo:
+                            identity_ok = opened_id == initial_id
+                        elif repo.is_relative_to(candidate):
+                            identity_ok = _subdir_matches_identity(
+                                opened_fd, repo.relative_to(candidate), initial_id
+                            )
                         if not identity_ok:
                             os.close(opened_fd)
                             root_binding_err = (
@@ -313,6 +326,31 @@ def inspect_delivery_state(repo: Path) -> dict:
                             )
                     finally:
                         os.close(verify_fd)
+                if repo != scan_root:
+                    if repo.is_relative_to(scan_root):
+                        if not _subdir_matches_identity(
+                            root_fd, repo.relative_to(scan_root), initial_id
+                        ):
+                            errors.append(
+                                f"invocation directory moved during inspection: "
+                                f"{_json_safe(os.fsencode(repo))}"
+                            )
+                    else:
+                        verify_repo_fd, verify_repo_err = _open_scan_root(repo)
+                        if verify_repo_err is not None or verify_repo_fd is None:
+                            errors.append(
+                                verify_repo_err
+                                or "invocation directory became inaccessible during inspection"
+                            )
+                        else:
+                            try:
+                                if _fd_identity(verify_repo_fd) != initial_id:
+                                    errors.append(
+                                        f"invocation directory changed during inspection: "
+                                        f"{_json_safe(os.fsencode(repo))}"
+                                    )
+                            finally:
+                                os.close(verify_repo_fd)
                 for rel_raw in scan_targets:
                     hit, scan_err = _scan_file_for_secret(root_fd, rel_raw)
                     if scan_err is not None:
@@ -324,8 +362,7 @@ def inspect_delivery_state(repo: Path) -> dict:
     finally:
         if root_fd is not None:
             os.close(root_fd)
-        if initial_fd is not None:
-            os.close(initial_fd)
+        os.close(initial_fd)
 
     return {
         "ok": len(errors) == 0 and len(secret_hits) == 0,

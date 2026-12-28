@@ -1815,6 +1815,53 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         assert real_swap_res["ok"] is False
         assert any("worktree root changed during inspection" in err for err in real_swap_res["errors"])
 
+    # 1c-quinquies. Initial directory open failure must fail closed immediately without falling
+    # back to unpinned Git calls (even if a replacement repo appears afterwards).
+    missing_target = tmp_path / "vanished-repo"
+    git_calls: list[list[str]] = []
+
+    def fail_if_git_called(repo_arg: Path, args: list[str], *a, **kw):
+        git_calls.append(args)
+        raise AssertionError("unpinned git call should not run after initial open failure")
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", fail_if_git_called)
+    missing_res = check_delivery_state.inspect_delivery_state(missing_target)
+    monkeypatch.undo()
+    assert missing_res["ok"] is False
+    assert git_calls == []
+    assert any("failed to open worktree root" in err for err in missing_res["errors"])
+
+    # 1c-sexies. Invocation subdirectory moved into another repository after root binding and
+    # before `git status`: revalidating subdir identity relative to `root_fd` must fail closed.
+    src_repo = tmp_path / "subdir-move-src"
+    _init_disposable_repo(src_repo)
+    src_sub = src_repo / "sub"
+    src_sub.mkdir()
+    dst_repo = tmp_path / "subdir-move-dst"
+    _init_disposable_repo(dst_repo)
+    (dst_repo / "other_secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run_git_move = check_delivery_state._run_git
+    subdir_moved = False
+
+    def move_subdir_before_status(repo_arg: Path, args: list[str], *a, **kw):
+        nonlocal subdir_moved
+        if not subdir_moved and args and args[0] == "status":
+            subdir_moved = True
+            src_sub.rename(dst_repo / "moved_sub")
+        return real_run_git_move(repo_arg, args, *a, **kw)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", move_subdir_before_status)
+    subdir_move_res = check_delivery_state.inspect_delivery_state(src_sub)
+    monkeypatch.undo()
+    assert subdir_moved is True
+    assert subdir_move_res["ok"] is False
+    assert any("invocation directory moved during inspection" in err for err in subdir_move_res["errors"])
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"
