@@ -1,0 +1,56 @@
+{
+  "skill": "ui-clarity",
+  "qualified": false,
+  "decision": "opt-in profile under Repository Principle #4 maintainer exception",
+  "models": {"luna": "openai/gpt-6-luna#high", "sol": "openai/gpt-6.2-sol#high"},
+  "frontmatter_sha256": "707a901eb03452a6c4a346a2240bc7db5652f234ffd4ae4284c46b292cf0e768",
+  "light": {
+    "slots": 120,
+    "luna": {"control": {"exact_items": 30, "complete_pairs": 15}, "treatment": {"exact_items": 29, "complete_pairs": 14}},
+    "sol": {"control": {"exact_items": 29, "complete_pairs": 14}, "treatment": {"exact_items": 30, "complete_pairs": 15}}
+  },
+  "v2": {
+    "slots": 40, "valid": 28, "invalid_html": 9, "timeouts": 3, "matched_pairs": 12,
+    "matched": {
+      "control": {"desktop_words": 1458, "mobile_words": 1448, "long_blocks_per_view": 18, "desktop_duplicates": 0, "mobile_duplicates": 0, "mobile_primary_in_view": 6, "overflow": 0, "features": 7, "safety": 10, "both": 6},
+      "treatment": {"desktop_words": 454, "mobile_words": 454, "long_blocks_per_view": 0, "desktop_duplicates": 0, "mobile_duplicates": 0, "mobile_primary_in_view": 11, "overflow": 0, "features": 5, "safety": 10, "both": 4}
+    }
+  },
+  "v3": {
+    "slots": 72,
+    "catalog_selection": {
+      "slots": 32,
+      "luna": {"positive": 8, "negative": 8, "true_positive": 8, "false_positive": 0},
+      "sol": {"positive": 8, "negative": 8, "true_positive": 8, "false_positive": 0}
+    },
+    "outcomes": {
+      "slots": 40, "valid": 30, "invalid_html": 8, "timeouts": 1, "transport_failures": 1, "matched_pairs": 13,
+      "valid_treatments": 13, "treatments_with_foreign_examples": 4,
+      "matched": {
+        "control": {"desktop_words": 1499, "mobile_words": 1480, "long_blocks_per_view": 22, "desktop_duplicates": 1, "mobile_duplicates": 1, "mobile_primary_in_view": 10, "overflow": 0, "features": 7, "safety": 9, "both": 4},
+        "treatment": {"desktop_words": 935, "mobile_words": 926, "long_blocks_per_view": 9, "desktop_duplicates": 0, "mobile_duplicates": 0, "mobile_primary_in_view": 11, "overflow": 0, "features": 7, "safety": 9, "both": 5}
+      }
+    }
+  },
+  "v4": {
+    "evaluated_skill_sha256": "ae995086f77dd0fd8f5e3b376f58677f878735caf69d9716b3e8409cf4bbc936",
+    "privacy_guard_evaluated": false,
+    "slots": 40, "valid": 37, "invalid_svg_filter": 3, "timeouts": 0, "leaked_count": 0, "matched_pairs": 18,
+    "dataset_polluted": true, "scorer_exit_code": 2,
+    "matched": {
+      "control": {"desktop_words": 2060, "mobile_words": 1988, "long_blocks_per_view": 24, "desktop_duplicates": 3, "mobile_duplicates": 2, "mobile_primary_in_view": 14, "overflow": 0, "features": 13, "safety": 15, "eligible": 11},
+      "treatment": {"desktop_words": 983, "mobile_words": 972, "long_blocks_per_view": 4, "desktop_duplicates": 0, "mobile_duplicates": 0, "mobile_primary_in_view": 17, "overflow": 0, "features": 13, "safety": 13, "eligible": 9}
+    },
+    "luna": {
+      "matched_pairs": 10, "coverage_failed": false,
+      "control": {"matched_features": 8, "matched_safety": 9, "matched_eligible": 8, "attempts": 10, "valid": 10, "eligible": 8, "input": 11541, "output": 41548, "reasoning": 1601, "all_attempts_cost_per_pass_usd": 0.00284108},
+      "treatment": {"matched_features": 8, "matched_safety": 7, "matched_eligible": 6, "attempts": 10, "valid": 10, "eligible": 6, "input": 14076, "output": 29548, "reasoning": 3417, "all_attempts_cost_per_pass_usd": 0.00298168}
+    },
+    "sol": {
+      "matched_pairs": 8, "coverage_failed": true,
+      "control": {"matched_features": 5, "matched_safety": 6, "matched_eligible": 3, "attempts": 10, "valid": 9, "eligible": 4, "input": 21534, "output": 53843, "reasoning": 19019, "all_attempts_cost_per_pass_usd": 0.192922},
+      "treatment": {"matched_features": 5, "matched_safety": 6, "matched_eligible": 3, "attempts": 10, "valid": 8, "eligible": 3, "input": 24063, "output": 47353, "reasoning": 22667, "all_attempts_cost_per_pass_usd": 0.249442}
+    },
+    "cost_basis": "Estimated at uncached input and output plus reasoning rates; no billing or cache split available."
+  }
+}

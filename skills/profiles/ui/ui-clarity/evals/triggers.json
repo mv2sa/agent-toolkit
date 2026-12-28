@@ -1,0 +1,21 @@
+{
+  "skill": "ui-clarity",
+  "cases": [
+    {"prompt": "Build a backup and restore screen for our home hub. Show when the last backup worked, let me start another, and ask before replacing existing data.", "should_trigger": true},
+    {"prompt": "Add a --dry-run flag to the Python export script so I can see how many rows it would write. Cover it with a CLI test.", "should_trigger": false},
+    {"prompt": "Two workers writing snapshots to SQLite in WAL mode sometimes hit SQLITE_BUSY. Reproduce the race and fix the transaction boundaries.", "should_trigger": false},
+    {"prompt": "The export settings panel explains every codec twice. Cut it down so I can find the preset, file size estimate and Export button quickly.", "should_trigger": true},
+    {"prompt": "On my phone I have to scroll past three paragraphs before I can tap Pay now. Fix the checkout layout without losing the order total.", "should_trigger": true},
+    {"prompt": "The SVG brand mark has a self-crossing Bézier path near the lower loop. Repair its anchors and preserve the silhouette at favicon size.", "should_trigger": false},
+    {"prompt": "Design a reset project modal. People need to know exactly which clips will be deleted and that there's no undo before they confirm.", "should_trigger": true},
+    {"prompt": "Create a low-poly 3D camera housing mesh in Blender with beveled edges and export a GLB for the product viewer.", "should_trigger": false},
+    {"prompt": "Refactor the backend REST endpoint for listing backups to use cursor pagination. Keep the response fields stable for existing clients.", "should_trigger": false},
+    {"prompt": "Opening the side drawer leaves two identical Share buttons on screen, one in the toolbar and one in the drawer. Clean that up for touch and keyboard users.", "should_trigger": true},
+    {"prompt": "Polish the empty state for a new team's dashboard. It's a long explanation right now and people miss the invitation button.", "should_trigger": true},
+    {"prompt": "Fix the typo 'instalation' in CONTRIBUTING.md. Leave the rest of the instructions alone.", "should_trigger": false},
+    {"prompt": "Create a new OpenCode V2 skill from scratch for checking release notes against merged changes. Include a starter evaluation fixture.", "should_trigger": false},
+    {"prompt": "Audit the copy in our onboarding dialog. Flag text that repeats the headings and suggest a clearer first step for new members.", "should_trigger": true},
+    {"prompt": "Simplify the camera alert rules screen. It takes too long to tell which rules are active and where to change quiet hours.", "should_trigger": true},
+    {"prompt": "Audit the redacted agent telemetry for last week's token spend. Find which review loops cost the most and explain the drop in prompt cache hits.", "should_trigger": false}
+  ]
+}
