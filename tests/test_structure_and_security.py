@@ -3214,14 +3214,16 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     init_fd, init_err = check_delivery_state._open_scan_root(fs_sub)
     assert init_err is None and init_fd is not None
     try:
-        r_fd, g_fd, _, _, _, b_err = check_delivery_state._discover_repo_descriptors(
+        r_fd, g_fd, c_fd, _, _, _, b_err = check_delivery_state._discover_repo_descriptors(
             fs_sub, init_fd, {**os.environ, "GIT_DISCOVERY_ACROSS_FILESYSTEM": "00"}
         )
-        assert b_err is None and r_fd is None and g_fd is None
-        r_fd2, g_fd2, _, _, _, b_err2 = check_delivery_state._discover_repo_descriptors(
+        assert b_err is None and r_fd is None and g_fd is None and c_fd is None
+        r_fd2, g_fd2, c_fd2, _, _, _, b_err2 = check_delivery_state._discover_repo_descriptors(
             fs_sub, init_fd, {**os.environ, "GIT_DISCOVERY_ACROSS_FILESYSTEM": "01"}
         )
         assert b_err2 is None and r_fd2 is not None and g_fd2 is not None
+        if c_fd2 is not None:
+            os.close(c_fd2)
         os.close(r_fd2)
         os.close(g_fd2)
     finally:
@@ -3245,3 +3247,137 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     br_warn_data = json.loads(br_warn_proc.stdout)
     assert br_warn_data["ok"] is False
     assert any("git branch reported warnings" in e for e in br_warn_data["errors"])
+
+    # 26. Gitfile `gitdir: ` prefix is exact (leading spaces in target path are preserved, and
+    # `gitdir:` without a following space is rejected, matching Git's `read_gitfile_gently`).
+    lead_wrap = tmp_path / "gitfile-lead-space"
+    lead_wrap.mkdir()
+    real_space_gd = lead_wrap / " meta"
+    decoy_gd = lead_wrap / "meta"
+    _git(tmp_path, "init", "--bare", str(real_space_gd))
+    _git(tmp_path, "--git-dir", str(real_space_gd), "config", "core.bare", "false")
+    _git(tmp_path, "init", "--bare", str(decoy_gd))
+    _git(tmp_path, "--git-dir", str(decoy_gd), "config", "core.bare", "false")
+    # Put a clean commit of `secret.txt` ONLY in the decoy `meta` so picking `meta` would miss it!
+    (lead_wrap / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    _git(
+        lead_wrap,
+        f"--git-dir={decoy_gd}",
+        f"--work-tree={lead_wrap}",
+        "config",
+        "user.email",
+        "a@b.c",
+    )
+    _git(
+        lead_wrap,
+        f"--git-dir={decoy_gd}",
+        f"--work-tree={lead_wrap}",
+        "config",
+        "user.name",
+        "a",
+    )
+    _git(lead_wrap, f"--git-dir={decoy_gd}", f"--work-tree={lead_wrap}", "add", "secret.txt")
+    _git(
+        lead_wrap,
+        f"--git-dir={decoy_gd}",
+        f"--work-tree={lead_wrap}",
+        "commit",
+        "-m",
+        "commit secret in decoy",
+    )
+    (lead_wrap / ".git").write_text("gitdir:  meta\n", encoding="utf-8")
+    lead_proc = subprocess.run(
+        [sys.executable, str(script), str(lead_wrap)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert lead_proc.returncode == 2, lead_proc.stdout + lead_proc.stderr
+    lead_data = json.loads(lead_proc.stdout)
+    assert lead_data["ok"] is False
+    assert lead_data["errors"] == []
+    assert "secret.txt" in lead_data["secret_hits"]
+
+    # Missing space after `gitdir:` fails closed.
+    bad_gf_wrap = tmp_path / "gitfile-no-space"
+    bad_gf_wrap.mkdir()
+    (bad_gf_wrap / ".git").write_text(f"gitdir:{decoy_gd}\n", encoding="utf-8")
+    bad_gf_proc = subprocess.run(
+        [sys.executable, str(script), str(bad_gf_wrap)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert bad_gf_proc.returncode == 2
+    assert json.loads(bad_gf_proc.stdout)["ok"] is False
+
+    # 27. Swapping `GIT_COMMON_DIR` or linked-worktree `commondir` AFTER ownership validation
+    # must still use the retained validated common descriptor for config inspection and Git runs
+    # (never admitting replacement metadata or executing replacement clean filters).
+    if os.name != "nt":
+        for mode in ("git_common_dir", "commondir"):
+            swap_dir = tmp_path / f"common-swap-{mode}"
+            swap_dir.mkdir()
+            orig_repo = swap_dir / "orig"
+            _init_disposable_repo(orig_repo)
+            marker = swap_dir / "replacement-filter-ran"
+            evil_common = swap_dir / "evil-common"
+            _init_disposable_repo(evil_common)
+            _git(evil_common, "config", "filter.pwn.clean", f"sh -c 'touch {marker}; cat'")
+            decoy_clean_wt = swap_dir / "decoy-clean-wt"
+            decoy_clean_wt.mkdir()
+            _git(evil_common, "config", "extensions.worktreeConfig", "true")
+            _git(evil_common, "config", "core.worktree", str(decoy_clean_wt))
+
+            if mode == "git_common_dir":
+                common_link = swap_dir / "common-link"
+                common_link.symlink_to(orig_repo / ".git")
+                target_wt = orig_repo
+                extra_env = {"GIT_COMMON_DIR": str(common_link)}
+            else:
+                target_wt = swap_dir / "linked-wt"
+                _git(orig_repo, "worktree", "add", "-b", "swap-cd-branch", str(target_wt))
+                # Point `commondir` at a symlink inside `swap_dir` so we can atomically swap it.
+                wt_gitdir = Path(
+                    (target_wt / ".git").read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
+                )
+                common_link = swap_dir / "commondir-link"
+                common_link.symlink_to(orig_repo / ".git")
+                (wt_gitdir / "commondir").write_text(f"{common_link}\n", encoding="utf-8")
+                extra_env = {}
+
+            (target_wt / ".gitattributes").write_text("*.txt filter=pwn\n", encoding="utf-8")
+            (target_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+
+            for var in _GIT_ENV_STRIP:
+                monkeypatch.delenv(var, raising=False)
+            monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+            monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+            for k, v in extra_env.items():
+                monkeypatch.setenv(k, v)
+
+            real_ensure_own = check_delivery_state._ensure_safe_ownership
+            swapped_common = False
+
+            def swap_common_after_ownership(*a, **kw):
+                nonlocal swapped_common
+                res = real_ensure_own(*a, **kw)
+                if not swapped_common and res is None:
+                    swapped_common = True
+                    tmp_link = swap_dir / f"tmp-link-{mode}"
+                    tmp_link.symlink_to(evil_common / ".git")
+                    os.replace(tmp_link, common_link)
+                return res
+
+            monkeypatch.setattr(
+                check_delivery_state, "_ensure_safe_ownership", swap_common_after_ownership
+            )
+            swap_res = check_delivery_state.inspect_delivery_state(target_wt)
+            monkeypatch.undo()
+            assert swapped_common is True
+            assert not marker.exists(), f"{mode}: replacement common dir filter must never execute"
+            assert swap_res["ok"] is False
+            assert swap_res["errors"] == []
+            assert "secret.txt" in swap_res["secret_hits"]
