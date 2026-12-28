@@ -56,7 +56,7 @@ def _run_git(
     git_exe, exe_err = _resolve_git_executable()
     if git_exe is None:
         return None, f"git {args[0]} failed to execute: {exe_err or 'git executable not found'}"
-    cmd = [git_exe, "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
+    cmd = [git_exe, "-c", "core.fsmonitor=", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=False, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
