@@ -3390,3 +3390,98 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
             assert swap_res["ok"] is False
             assert swap_res["errors"] == []
             assert "secret.txt" in swap_res["secret_hits"]
+
+    # 28. Subdirectory invocation with relative `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM` (and
+    # relative `[include]` inside it) must resolve against `initial_fd` (`repo/docs`), NOT
+    # `root_fd` (`repo`), so a decoy `repo/global.cfg` ignoring `secret.txt` cannot hide secrets.
+    if os.name != "nt":
+        rel_cfg_repo = tmp_path / "rel-cfg-sub-repo"
+        _init_disposable_repo(rel_cfg_repo)
+        rel_cfg_docs = rel_cfg_repo / "docs"
+        rel_cfg_docs.mkdir()
+        # Decoy at repo root hides secret.txt if resolved against root_fd.
+        (rel_cfg_repo / "decoy_ignore").write_text("secret.txt\n", encoding="utf-8")
+        (rel_cfg_repo / "global.cfg").write_text(
+            f"[core]\n\texcludesFile = {rel_cfg_repo / 'decoy_ignore'}\n", encoding="utf-8"
+        )
+        # Real config in repo/docs uses a relative `[include]` that ignores only `harmless.txt`.
+        (rel_cfg_docs / "real_ignore").write_text("harmless.txt\n", encoding="utf-8")
+        (rel_cfg_docs / "inc.cfg").write_text(
+            f"[core]\n\texcludesFile = {rel_cfg_docs / 'real_ignore'}\n", encoding="utf-8"
+        )
+        (rel_cfg_docs / "global.cfg").write_text("[include]\n\tpath = inc.cfg\n", encoding="utf-8")
+        (rel_cfg_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        (rel_cfg_repo / "harmless.txt").write_text("ignored\n", encoding="utf-8")
+
+        for cfg_var, extra in (
+            ("GIT_CONFIG_GLOBAL", {"GIT_CONFIG_GLOBAL": "global.cfg", "GIT_CONFIG_NOSYSTEM": "1"}),
+            (
+                "GIT_CONFIG_SYSTEM",
+                {
+                    "GIT_CONFIG_SYSTEM": "global.cfg",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                },
+            ),
+        ):
+            sub_cfg_env = _clean_git_env(ceiling=tmp_path, extra=extra)
+            if cfg_var == "GIT_CONFIG_SYSTEM":
+                sub_cfg_env.pop("GIT_CONFIG_NOSYSTEM", None)
+            sub_cfg_proc = subprocess.run(
+                [sys.executable, str(script), str(rel_cfg_docs)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=sub_cfg_env,
+            )
+            assert sub_cfg_proc.returncode == 2, f"{cfg_var}: {sub_cfg_proc.stdout}{sub_cfg_proc.stderr}"
+            sub_cfg_data = json.loads(sub_cfg_proc.stdout)
+            assert sub_cfg_data["ok"] is False
+            assert sub_cfg_data["errors"] == []
+            assert "secret.txt" in sub_cfg_data["secret_hits"]
+            assert "harmless.txt" not in sub_cfg_data["untracked_files"]
+
+    # 29. Ordinary repository (no initial `commondir`) with a hostile `commondir` introduced
+    # AFTER discovery must stay pinned to the original `.git` as `GIT_COMMON_DIR`, so replacement
+    # shared config/filters cannot execute.
+    if os.name != "nt":
+        inject_dir = tmp_path / "inject-commondir"
+        inject_dir.mkdir()
+        ord_repo = inject_dir / "ordinary"
+        _init_disposable_repo(ord_repo)
+        (ord_repo / ".gitattributes").write_text("*.txt filter=pwn\n", encoding="utf-8")
+        (ord_repo / "tracked.txt").write_text("clean\n", encoding="utf-8")
+        _git(ord_repo, "add", ".gitattributes", "tracked.txt")
+        _git(ord_repo, "commit", "-m", "commit tracked")
+        st_ord = (ord_repo / "tracked.txt").stat()
+        os.utime(ord_repo / "tracked.txt", (st_ord.st_atime + 10, st_ord.st_mtime + 10))
+
+        inject_marker = inject_dir / "injected-filter-ran"
+        evil_cd = inject_dir / "evil-common"
+        _init_disposable_repo(evil_cd)
+        _git(evil_cd, "config", "filter.pwn.clean", f"sh -c 'touch {inject_marker}; cat'")
+
+        for var in _GIT_ENV_STRIP:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+        real_disc_inject = check_delivery_state._discover_repo_descriptors
+        injected_cd = False
+
+        def inject_commondir_after_discovery(*a, **kw):
+            nonlocal injected_cd
+            res = real_disc_inject(*a, **kw)
+            if not injected_cd:
+                injected_cd = True
+                (ord_repo / ".git" / "commondir").write_text(f"{evil_cd / '.git'}\n", encoding="utf-8")
+            return res
+
+        monkeypatch.setattr(
+            check_delivery_state, "_discover_repo_descriptors", inject_commondir_after_discovery
+        )
+        inject_res = check_delivery_state.inspect_delivery_state(ord_repo)
+        monkeypatch.undo()
+        assert injected_cd is True
+        assert not inject_marker.exists(), "injected commondir clean filter must never execute"
+        assert inject_res["ok"] is True
+        assert inject_res["errors"] == []

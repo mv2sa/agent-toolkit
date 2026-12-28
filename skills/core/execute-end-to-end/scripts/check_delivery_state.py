@@ -964,6 +964,17 @@ def _discover_repo_descriptors(
                 _close_explicit_fds()
                 return None, None, None, False, None, None, wt_err or "failed to open core.worktree"
             return wt_fd, gd_fd, retained_common, True, None, gd_rel_init, None
+        if is_bare and not has_separate_common:
+            _close_explicit_fds()
+            return (
+                None,
+                None,
+                None,
+                False,
+                None,
+                None,
+                "git status requires a work tree (core.bare is true)",
+            )
         try:
             dup_fd = os.dup(initial_fd)
         except OSError as exc:
@@ -1113,6 +1124,17 @@ def _discover_repo_descriptors(
                         return None, None, None, False, None, None, wt_own_err
                     return wt_fd, gd_fd, retained_common, True, None, gd_init_anchor, None
                 if is_bare:
+                    if not has_separate_common:
+                        _close_auto_fds()
+                        return (
+                            None,
+                            None,
+                            None,
+                            False,
+                            None,
+                            None,
+                            "git status requires a work tree (core.bare is true)",
+                        )
                     return cur_fd, gd_fd, retained_common, False, None, gd_init_anchor, None
 
                 gd_root_anchor = Path(".git") if opened_as_dir else None
@@ -1250,6 +1272,10 @@ def _bind_git_env_descriptors(
         if cd_fd_path is None:
             return None, [], "cannot bind common git directory to retained descriptor"
         pinned_env["GIT_COMMON_DIR"] = os.fsdecode(cd_fd_path)
+    elif set_work_tree_dot:
+        # Pin effective common directory even when no initial `commondir` existed so a
+        # post-discovery `commondir` file cannot introduce unvalidated metadata/config.
+        pinned_env["GIT_COMMON_DIR"] = os.fsdecode(gd_fd_path)
 
     extra_fds: list[int] = []
     nonblock = getattr(os, "O_NONBLOCK", 0)
@@ -1258,6 +1284,31 @@ def _bind_git_env_descriptors(
         for fd in extra_fds:
             os.close(fd)
         return None, [], msg
+
+    # Bind relative GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM against `initial_fd` (preserving
+    # relative `[include]` resolution) so moving cwd to `root_fd` cannot swap config files.
+    init_dup_path: Path | None = None
+    for cfg_var in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+        cfg_val = pinned_env.get(cfg_var)
+        if not cfg_val or Path(cfg_val).is_absolute():
+            continue
+        if "\x00" in cfg_val:
+            return _cleanup_and_err(f"invalid NUL byte in {cfg_var}")
+        sub_cfg = _anchor_rel_path_to_git_dir(Path(cfg_val), gd_rel_from_init)
+        if sub_cfg is not None:
+            pinned_env[cfg_var] = os.fsdecode(gd_fd_path / sub_cfg)
+            continue
+        if init_dup_path is None:
+            try:
+                init_dup = os.dup(initial_fd)
+            except OSError as exc:
+                return _cleanup_and_err(f"failed to dup initial_fd for {cfg_var}: {exc}")
+            init_dup_path = _fd_dir_path(init_dup)
+            if init_dup_path is None:
+                os.close(init_dup)
+                return _cleanup_and_err(f"cannot bind {cfg_var} to retained descriptor")
+            extra_fds.append(init_dup)
+        pinned_env[cfg_var] = f"{os.fsdecode(init_dup_path)}/{cfg_val}"
 
     def _open_dir_anchored(
         base_fd: int, target: Path, git_dir_rel: Path | None, label: str
