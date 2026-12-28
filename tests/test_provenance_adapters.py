@@ -20,6 +20,7 @@ import lib.toolkit.provenance_adapters as adapters_mod  # noqa: E402
 from lib.toolkit.installer import ToolkitPaths  # noqa: E402
 from lib.toolkit.provenance import (  # noqa: E402
     EXTERNAL_TELEMETRY_ADAPTERS,
+    AntigravityTranscriptAdapter,
     CodexRolloutAdapter,
     ExternalTelemetryAdapter,
     append_local_provenance_ledger,
@@ -970,3 +971,316 @@ def test_pluggable_interface_mixed_opencode_missing_corrupt_symlinks_and_privacy
         )
         assert r_oc_ov["payload"]["telemetry_status"] == "auto_collected", sess_order
         assert r_oc_ov["local_metrics"]["exact_tokens"]["input"] == 200, sess_order
+
+
+def _make_antigravity_store(app_data: Path) -> dict[str, str]:
+    ids = {
+        "root": "84164faa-6728-4f80-a252-4d46dbf30001",
+        "sec": "84164faa-6728-4f80-a252-4d46dbf30002",
+        "res": "84164faa-6728-4f80-a252-4d46dbf30003",
+        "secret": "sk-" + "SYNTHETICANTIGRAVITYSECRET88",
+        "priv_path": "/Users/" + "bob/antigravity-secret",
+    }
+    tr = lambda cid: app_data / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        tr(ids["root"]),
+        [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-28T12:00:00Z", "content": f"PROMPT {ids['secret']} {ids['priv_path']}"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-28T12:00:05Z",
+                "model": "claude-opus-5-5-high",
+                "input_tokens": 5200,
+                "cache_read_tokens": 11800,
+                "output_tokens": 900,
+                "thinking": f"PRIVATE_THOUGHT {ids['secret']}",
+                "tool_calls": [{"name": "run_command", "args": ids["priv_path"]}],
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": "2026-12-28T12:00:06Z", "content": f"TOOL_OUT {ids['secret']}"},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-medium", "input_tokens": 3100, "cache_read_tokens": 15200, "output_tokens": 1400},
+            {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "ERROR", "created_at": "2026-12-28T12:00:12Z", "model": "gemini-4-neon-medium"},
+            {"step_index": 5, "type": "PLANNER_RESPONSE", "status": "RUNNING", "created_at": "2026-12-28T12:00:15Z", "model": "gemini-inflight-skip-high"},
+        ],
+    )
+    _write_jsonl(
+        tr(ids["sec"]),
+        [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-28T12:01:00Z", "content": "audit"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:01:05Z", "model": "gemini-4-neon-high", "input_tokens": 2000, "cache_read_tokens": 4000, "output_tokens": 600},
+        ],
+    )
+    _write_jsonl(
+        tr(ids["res"]),
+        [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-28T12:00:20Z", "content": "explore"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:25Z", "model": "gemini-4-neon-low", "input_tokens": 1100, "cache_read_tokens": 2000, "output_tokens": 300},
+        ],
+    )
+    db = app_data / "conversation_summaries.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, parent_conversation_id TEXT, agent_name TEXT)"
+    )
+    conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, '', '')", (ids["root"], f"PRIVATE_TITLE {ids['secret']}", f"PRIVATE_PREVIEW {ids['priv_path']}"))
+    conn.execute("INSERT INTO conversation_summaries VALUES (?, 'sec', '', ?, 'security-reviewer')", (ids["sec"], ids["root"]))
+    conn.execute("INSERT INTO conversation_summaries VALUES (?, 'res', '', ?, 'research')", (ids["res"], ids["root"]))
+    conn.commit()
+    conn.close()
+    return ids
+
+
+def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _, merge_base, head1 = _init_git_repo(repo)
+    app_data = tmp_path / "antigravity"
+    ids = _make_antigravity_store(app_data)
+    fake_home = tmp_path / "home"
+    toolkit_bin = REPO_ROOT / "bin" / "toolkit"
+
+    # 1. Clean 0555 read-only WAL store: zero writes or -shm creation.
+    db_file = app_data / "conversation_summaries.db"
+    before = sorted(p.name for p in app_data.iterdir())
+    os.chmod(db_file, 0o444)
+    os.chmod(app_data, 0o555)
+    try:
+        res = collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            external_sessions=[f"antigravity:{ids['root']}"],
+            external_stores={"antigravity": app_data},
+        )
+        after = sorted(p.name for p in app_data.iterdir())
+    finally:
+        os.chmod(app_data, 0o755)
+        os.chmod(db_file, 0o644)
+
+    assert before == after
+    payload = res["payload"]
+    assert payload["telemetry_status"] == "auto_collected"
+    dev_by_role = {d["role"]: d for d in payload["current"]["development"]}
+    assert dev_by_role["primary_author"]["succeeded"] == [
+        {"provider": "antigravity", "model": "claude-opus-5-5", "effort": "high"},
+        {"provider": "antigravity", "model": "gemini-4-neon", "effort": "medium"},
+    ]
+    assert dev_by_role["recon_explorer"]["succeeded"] == [{"provider": "antigravity", "model": "gemini-4-neon", "effort": "low"}]
+    ir = payload["current"]["internal_review"]
+    assert ir["mode"] == "independent_subagent"
+    assert ir["passes"][0]["role"] == "security_reviewer"
+    assert ir["passes"][0]["succeeded"] == {"provider": "antigravity", "model": "gemini-4-neon", "effort": "high"}
+    assert res["local_metrics"]["exact_cost_usd"] is None
+    assert res["local_metrics"]["exact_tokens"] == {
+        "input": 5200 + 3100 + 2000 + 1100,
+        "cache_read": 11800 + 15200 + 4000 + 2000,
+        "cache_write": 0,
+        "output": 900 + 1400 + 600 + 300,
+        "reasoning": 0,
+    }
+    md = render_pr_provenance_markdown(payload)
+    for text in (md, render_upstream_models_markdown(payload), json.dumps(payload)):
+        for secret_tok in (ids["secret"], ids["priv_path"], ids["root"], "PRIVATE_TITLE", "PRIVATE_THOUGHT", "gemini-inflight-skip"):
+            assert secret_tok not in text
+    assert validate_pr_provenance_body(
+        md, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
+    )["ok"]
+
+    # 2. Active live WAL writer (uncheckpointed new child in -wal): strictly zero writes/mtime changes to app_data.
+    live_rev = "84164faa-6728-4f80-a252-4d46dbf30004"
+    _write_jsonl(
+        app_data / "brain" / live_rev / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:02:00Z", "model": "gemini-4-neon-high", "input_tokens": 500, "output_tokens": 100}],
+    )
+    writer = sqlite3.connect(str(db_file))
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("INSERT INTO conversation_summaries VALUES (?, 'code', '', ?, 'reviewer')", (live_rev, ids["root"]))
+        writer.commit()
+        before_stats = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in app_data.iterdir()}
+        res_live = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{ids['root']}"], external_stores={"antigravity": app_data}
+        )
+        after_stats = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in app_data.iterdir()}
+        assert before_stats == after_stats
+        assert len(res_live["payload"]["current"]["internal_review"]["passes"]) == 2
+    finally:
+        writer.close()
+
+    # 3. Env walk-up from child ID, explicit child parentage preservation, and explicit dev-role override.
+    cli_auto = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(app_data), ANTIGRAVITY_CONVERSATION_ID=ids["res"]),
+        check=True,
+    )
+    assert json.loads(cli_auto.stdout)["provenance"]["current"]["internal_review"]["mode"] == "independent_subagent"
+
+    res_child = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        external_sessions=[f"antigravity:{ids['root']}", f"antigravity:{ids['sec']}"],
+        external_stores={"antigravity": app_data},
+    )
+    assert res_child["payload"]["current"]["internal_review"]["passes"][0]["independence"] == "independent_subagent"
+
+    res_dev = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        external_sessions=[f"test_author=antigravity:{ids['sec']}"],
+        external_stores={"antigravity": app_data},
+    )
+    assert res_dev["payload"]["current"]["development"][0]["role"] == "test_author"
+    assert res_dev["payload"]["current"]["internal_review"]["mode"] == "none"
+
+    # 4. Lineage overflow sentinel, unreadable discovered child, and symlinked -wal sidecar all mark partial.
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINEAGE_NODES", 2)
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{ids['root']}"], external_stores={"antigravity": app_data}
+    )["payload"]["telemetry_status"] == "partial"
+    monkeypatch.undo()
+
+    (app_data / "brain" / live_rev / ".system_generated" / "logs" / "transcript.jsonl").unlink()
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{ids['root']}"], external_stores={"antigravity": app_data}
+    )["payload"]["telemetry_status"] == "partial"
+
+    outside_wal = tmp_path / "outside.wal"
+    outside_wal.write_bytes(b"wal")
+    wal_link = app_data / "conversation_summaries.db-wal"
+    if wal_link.exists():
+        wal_link.unlink()
+    wal_link.symlink_to(outside_wal)
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{ids['root']}"], external_stores={"antigravity": app_data}
+    )["payload"]["telemetry_status"] == "partial"
+    wal_link.unlink()
+
+    # Standalone without conversation_summaries.db works cleanly (`auto_collected`).
+    db_file.unlink()
+    standalone = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{ids['root']}"], external_stores={"antigravity": app_data}
+    )
+    assert standalone["payload"]["telemetry_status"] == "auto_collected"
+    assert standalone["payload"]["current"]["internal_review"]["mode"] == "none"
+
+    # 5. Malformed token counters (string, negative, explicit null — even on ERROR rows) and missing usage on DONE suppress totals.
+    for label, bad_rec in (
+        ("str_tok", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "input_tokens": "bad"}),
+        ("null_tok", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "input_tokens": None, "output_tokens": 50}),
+        ("null_err", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "ERROR", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "input_tokens": None}),
+        ("neg_err", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "ERROR", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "output_tokens": -5}),
+        ("missing_done", {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high"}),
+    ):
+        bad_dir = tmp_path / f"agy_{label}"
+        bid = "84164faa-6728-4f80-a252-4d46dbf30077"
+        _write_jsonl(
+            bad_dir / "brain" / bid / ".system_generated" / "logs" / "transcript.jsonl",
+            [
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 2000, "output_tokens": 400},
+                bad_rec,
+            ],
+        )
+        r_bad = collect_pr_provenance(repo=repo, base_ref="main", external_sessions=[f"antigravity:{bid}"], external_stores={"antigravity": bad_dir})
+        assert r_bad["payload"]["current"]["coarse_tokens"] is None, label
+        assert r_bad["local_metrics"]["exact_tokens"] is None, label
+
+    # 6. Symlinked transcript file, symlinked intermediate dir, missing store, and absolute POSIX path redaction.
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{ids['root']}"], external_stores={"antigravity": tmp_path / "no-agy"}
+    )["payload"]["missing_reason"] == "no_local_db"
+
+    sym_dir = tmp_path / "sym_agy"
+    (sym_dir / "brain").mkdir(parents=True)
+    target = sym_dir / "real_target"
+    _write_jsonl(target / ".system_generated" / "logs" / "transcript.jsonl", [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high"}])
+    (sym_dir / "brain" / ids["root"]).symlink_to(target)
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{ids['root']}"], external_stores={"antigravity": sym_dir}
+    )["payload"]["telemetry_status"] == "missing"
+
+    path_dir = tmp_path / "path_agy"
+    pid = "84164faa-6728-4f80-a252-4d46dbf30088"
+    _write_jsonl(
+        path_dir / "brain" / pid / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "/tmp/private/weights", "input_tokens": 100, "output_tokens": 10}],
+    )
+    path_md = render_pr_provenance_markdown(
+        collect_pr_provenance(repo=repo, base_ref="main", external_sessions=[f"antigravity:{pid}"], external_stores={"antigravity": path_dir})["payload"]
+    )
+    assert "tmp/private/weights" not in path_md
+    assert validate_pr_provenance_body(path_md, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base)["ok"]
+
+    # 7. Nested grandchild reviewer under preloaded env seed, orphaned child with missing parent, exact-cap (not truncated),
+    #    and TMPDIR pointing inside client store still preserves zero-write on live WAL.
+    nest_dir = tmp_path / "nest_agy"
+    n_root = "84164faa-6728-4f80-a252-4d46dbf30101"
+    n_mid = "84164faa-6728-4f80-a252-4d46dbf30102"
+    n_grand = "84164faa-6728-4f80-a252-4d46dbf30103"
+    for cid, m in ((n_root, "claude-opus-5-5-high"), (n_mid, "gemini-4-neon-medium"), (n_grand, "gemini-4-neon-high")):
+        _write_jsonl(
+            nest_dir / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl",
+            [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": m, "input_tokens": 100, "output_tokens": 20}],
+        )
+    ndb = nest_dir / "conversation_summaries.db"
+    nc = sqlite3.connect(str(ndb))
+    nc.execute("PRAGMA journal_mode=WAL")
+    nc.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, parent_conversation_id TEXT, agent_name TEXT)")
+    nc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', '', '')", (n_root,))
+    nc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'research')", (n_mid, n_root))
+    nc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'security-reviewer')", (n_grand, n_mid))
+    nc.commit()
+    nc.close()
+    # Exact cap (3 nodes == _EXTERNAL_MAX_LINEAGE_NODES) MUST NOT falsely report truncated; env walk-up from n_mid STILL expands n_grand!
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINEAGE_NODES", 3)
+    res_exact_cap = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{n_root}"], external_stores={"antigravity": nest_dir}
+    )
+    assert res_exact_cap["payload"]["telemetry_status"] == "auto_collected"
+    assert res_exact_cap["payload"]["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+    monkeypatch.undo()
+    cli_nest = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(nest_dir), ANTIGRAVITY_CONVERSATION_ID=n_mid),
+        check=True,
+    )
+    nest_prov = json.loads(cli_nest.stdout)["provenance"]
+    assert nest_prov["telemetry_status"] == "auto_collected"
+    assert nest_prov["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+
+    # Orphan child (corrupt/empty parent transcript) returns partial with readable child preserved instead of missing.
+    (nest_dir / "brain" / n_root / ".system_generated" / "logs" / "transcript.jsonl").write_text("{corrupt\n", encoding="utf-8")
+    cli_orph = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(nest_dir), ANTIGRAVITY_CONVERSATION_ID=n_mid),
+        check=True,
+    )
+    orph_prov = json.loads(cli_orph.stdout)["provenance"]
+    assert orph_prov["telemetry_status"] == "partial"
+    assert orph_prov["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+
+    # Hostile TMPDIR pointing inside a 0555 client store (with cold tempfile cache) never probes/writes inside nest_dir.
+    nc_live = sqlite3.connect(str(ndb))
+    try:
+        nc_live.execute("PRAGMA journal_mode=WAL")
+        nc_live.execute("PRAGMA wal_autocheckpoint=0")
+        nc_live.execute("INSERT INTO conversation_summaries VALUES ('84164faa-6728-4f80-a252-4d46dbf30109', '', '', '', '')")
+        nc_live.commit()
+        monkeypatch.setenv("TMPDIR", str(nest_dir))
+        monkeypatch.setattr(adapters_mod.tempfile, "tempdir", None)
+        before_names = sorted(p.name for p in nest_dir.iterdir())
+        os.chmod(nest_dir, 0o555)
+        try:
+            with adapters_mod.open_readonly_sqlite(ndb, nest_dir) as rconn:
+                assert rconn is not None
+                assert sorted(p.name for p in nest_dir.iterdir()) == before_names
+        finally:
+            os.chmod(nest_dir, 0o755)
+    finally:
+        nc_live.close()

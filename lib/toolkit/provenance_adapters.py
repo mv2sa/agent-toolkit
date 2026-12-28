@@ -12,12 +12,16 @@ Contract:
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
 import os
 import re
+import shutil
+import sqlite3
 import stat
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
@@ -43,10 +47,14 @@ _DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
 _EFFORT_SUFFIX_RE = re.compile(r"^(?P<model>.+?)-(?P<effort>minimal|low|medium|high|xhigh|max)$")
 
 _EXTERNAL_MAX_FILE_BYTES = 512 * 1024 * 1024
+_EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES = 256 * 1024 * 1024
 _EXTERNAL_MAX_LINE_BYTES = 8 * 1024 * 1024
 _EXTERNAL_MAX_SCAN_FILES = 5000
 _EXTERNAL_MAX_SCAN_ENTRIES = 20000
 _EXTERNAL_MAX_LINEAGE_DEPTH = 8
+_EXTERNAL_MAX_LINEAGE_NODES = 256
+_EXTERNAL_MAX_SQLITE_VM_STEPS = 5_000_000
+_EXTERNAL_SQLITE_VM_STRIDE = 10_000
 _EXTERNAL_HEAD_BYTES = 256
 
 _REVIEW_AGENT_LABELS = frozenset({"reviewer", "security-reviewer"})
@@ -245,6 +253,108 @@ def iter_external_jsonl(
                 continue
             if isinstance(obj, dict):
                 yield obj
+
+
+def _copy_store_file_to_private(src_path: Path, store_root: Path, dst_path: Path, max_bytes: int) -> bool:
+    fh = open_external_store_file(src_path, store_root)
+    if fh is None:
+        return False
+    fd = os.open(str(dst_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_CLOEXEC", 0), 0o600)
+    total = 0
+    try:
+        with fh, os.fdopen(fd, "wb") as out:
+            while True:
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    return False
+                out.write(chunk)
+        return True
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def open_readonly_sqlite(path: Path, store_root: Path) -> Any:
+    """Open a SQLite file under store_root with strictly zero writes or checkpoints against the client store."""
+    real = reject_symlink_chain(path, store_root)
+    if real is None or not real.is_file():
+        yield None
+        return
+    wal_path = path.with_name(path.name + "-wal")
+    wal_nonempty = False
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = path.with_name(path.name + suffix)
+        try:
+            if sidecar.is_symlink():
+                yield None
+                return
+            if suffix == "-wal" and sidecar.is_file() and sidecar.stat().st_size > 0:
+                wal_nonempty = True
+        except OSError:
+            yield None
+            return
+
+    snap_dir: Path | None = None
+    conn: sqlite3.Connection | None = None
+    try:
+        if wal_nonempty:
+            root_real = store_root.resolve(strict=True)
+            # Inspect env temp dirs + /tmp without calling tempfile.gettempdir() (which writes a probe file).
+            tmp_base: str | None = None
+            for cand_raw in (os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP"), "/tmp", "/var/tmp"):
+                if not cand_raw:
+                    continue
+                cand = Path(cand_raw)
+                if not cand.is_dir():
+                    continue
+                try:
+                    cand.resolve(strict=True).relative_to(root_real)
+                    continue  # inside client store -> refuse
+                except (OSError, RuntimeError):
+                    continue
+                except ValueError:
+                    tmp_base = str(cand.resolve())
+                    break
+            if tmp_base is None:
+                yield None
+                return
+            snap_dir = Path(tempfile.mkdtemp(prefix="toolkit-ro-sqlite-", dir=tmp_base))
+            os.chmod(snap_dir, 0o700)
+            snap_db = snap_dir / "snap.sqlite"
+            snap_wal = snap_dir / "snap.sqlite-wal"
+            if not _copy_store_file_to_private(path, store_root, snap_db, _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES):
+                yield None
+                return
+            if not _copy_store_file_to_private(wal_path, store_root, snap_wal, _EXTERNAL_MAX_SQLITE_SNAPSHOT_BYTES):
+                yield None
+                return
+            uri = f"{snap_db.as_uri()}?mode=ro"
+        else:
+            uri = f"{real.as_uri()}?mode=ro&immutable=1"
+        conn = sqlite3.connect(uri, uri=True)
+        conn.execute("PRAGMA query_only = ON")
+        max_ticks = max(1, _EXTERNAL_MAX_SQLITE_VM_STEPS // _EXTERNAL_SQLITE_VM_STRIDE)
+        ticks = [0]
+
+        def _vm_budget() -> int:
+            ticks[0] += 1
+            return 1 if ticks[0] > max_ticks else 0
+
+        conn.set_progress_handler(_vm_budget, _EXTERNAL_SQLITE_VM_STRIDE)
+        yield conn
+    except (OSError, sqlite3.Error):
+        if conn is not None:
+            conn.close()
+            conn = None
+        yield None
+    finally:
+        if conn is not None:
+            conn.close()
+        if snap_dir is not None:
+            shutil.rmtree(snap_dir, ignore_errors=True)
 
 
 def make_external_row(
@@ -874,8 +984,317 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         }
 
 
+class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
+    """Read-only adapter for Antigravity transcripts (<app-data>/brain/<uuid>/.system_generated/logs/transcript.jsonl)."""
+
+    client = "antigravity"
+    env_vars = ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID")
+    _SKIP_RE = re.compile(rb'"type"\s*:\s*"(?:GENERIC|SYSTEM_MESSAGE|CHECKPOINT)"')
+    _STATUS_TO_OUTCOME = {
+        "DONE": "succeeded",
+        "COMPLETED": "succeeded",
+        "ERROR": "failed",
+        "FAILED": "failed",
+        "CANCELED": "aborted",
+        "CANCELLED": "aborted",
+        "ABORTED": "aborted",
+        "INTERRUPTED": "aborted",
+    }
+    _TOKEN_FIELDS = (
+        ("input_tokens", "input"),
+        ("cache_read_tokens", "cache_read"),
+        ("output_tokens", "output"),
+        ("thinking_tokens", "reasoning"),
+    )
+
+    def default_store(self, env: Any) -> Path:
+        return Path(env.get("ANTIGRAVITY_APP_DATA_DIR") or (Path.home() / ".gemini" / "antigravity"))
+
+    def _transcript(self, store: Path, sid: str) -> Path:
+        return store / "brain" / sid / ".system_generated" / "logs" / "transcript.jsonl"
+
+    def _lineage(
+        self, store: Path, seed_ids: list[str], *, walk_to_root: bool
+    ) -> tuple[dict[str, tuple[str | None, str | None]], bool]:
+        """Read bounded lineage for seed conversations only (never scans full table or titles/previews)."""
+        db_path = store / "conversation_summaries.db"
+        db_present = db_path.is_symlink() or db_path.exists()
+        with open_readonly_sqlite(db_path, store) as conn:
+            if conn is None:
+                return {}, db_present
+            out: dict[str, tuple[str | None, str | None]] = {}
+            truncated = False
+            try:
+                def _fetch_one(cid: str) -> tuple[str | None, str | None] | None:
+                    row = conn.execute(
+                        "SELECT parent_conversation_id, agent_name FROM conversation_summaries "
+                        "WHERE conversation_id = ? LIMIT 1",
+                        (cid,),
+                    ).fetchone()
+                    if row is None:
+                        return None
+                    par_s = str(row[0] or "").strip().lower()
+                    return (
+                        par_s if EXTERNAL_UUID_RE.fullmatch(par_s) else None,
+                        row[1] if isinstance(row[1], str) else None,
+                    )
+
+                roots_for_bfs: list[str] = []
+                for sid in seed_ids:
+                    cur = sid
+                    visited = {cur}
+                    for hop in range(_EXTERNAL_MAX_LINEAGE_DEPTH + 1):
+                        if cur not in out:
+                            info = _fetch_one(cur)
+                            if info is None:
+                                break
+                            out[cur] = info
+                        parent = out[cur][0]
+                        if not walk_to_root or not parent or parent in visited:
+                            break
+                        if hop >= _EXTERNAL_MAX_LINEAGE_DEPTH:
+                            truncated = True
+                            break
+                        visited.add(parent)
+                        cur = parent
+                    if cur not in roots_for_bfs:
+                        roots_for_bfs.append(cur)
+                if len(set(seed_ids)) > _EXTERNAL_MAX_LINEAGE_NODES or len(out) > _EXTERNAL_MAX_LINEAGE_NODES:
+                    truncated = True
+
+                frontier: list[tuple[str, int]] = [(cid, 0) for cid in roots_for_bfs]
+                seen_parents: set[str] = set()
+                while frontier:
+                    depth = frontier[0][1]
+                    batch: list[str] = []
+                    while frontier and frontier[0][1] == depth and len(batch) < 64:
+                        cid, _ = frontier.pop(0)
+                        if cid not in seen_parents:
+                            seen_parents.add(cid)
+                            batch.append(cid)
+                    if not batch:
+                        continue
+                    remaining = max(0, _EXTERNAL_MAX_LINEAGE_NODES - len(out))
+                    placeholders = ",".join("?" for _ in batch)
+                    # Fetch enough rows to discover both preloaded nodes and potential overflow past remaining.
+                    fetch_limit = len(out) + remaining + 1
+                    rows = conn.execute(
+                        f"SELECT conversation_id, parent_conversation_id, agent_name FROM conversation_summaries "
+                        f"WHERE parent_conversation_id IN ({placeholders}) LIMIT ?",
+                        [*batch, fetch_limit],
+                    ).fetchall()
+                    if len(rows) >= fetch_limit:
+                        truncated = True
+                    for cid, parent, agent_name in rows:
+                        cid_s = str(cid or "").strip().lower()
+                        if not EXTERNAL_UUID_RE.fullmatch(cid_s):
+                            continue
+                        if depth >= _EXTERNAL_MAX_LINEAGE_DEPTH:
+                            truncated = True
+                            continue
+                        if cid_s not in out:
+                            if len(out) >= _EXTERNAL_MAX_LINEAGE_NODES:
+                                truncated = True
+                                continue
+                            par_s = str(parent or "").strip().lower()
+                            out[cid_s] = (
+                                par_s if EXTERNAL_UUID_RE.fullmatch(par_s) else None,
+                                agent_name if isinstance(agent_name, str) else None,
+                            )
+                        if cid_s not in seen_parents:
+                            frontier.append((cid_s, depth + 1))
+            except sqlite3.Error:
+                return {}, True
+            return out, truncated
+
+    @classmethod
+    def _extract_tokens(cls, rec: dict[str, Any]) -> tuple[dict[str, int] | None, bool]:
+        """Return (tokens_dict|None, is_corrupt). Any null, non-int, or negative supplied counter marks corrupt."""
+        present = False
+        tok = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
+        for raw_key, dest_key in cls._TOKEN_FIELDS:
+            if raw_key in rec:
+                val = rec[raw_key]
+                if not _is_int(val) or val < 0:
+                    return None, True
+                tok[dest_key] = int(val)
+                present = True
+        return (tok if present else None), False
+
+    def _parse_transcript(
+        self,
+        path: Path,
+        store: Path,
+        key: str,
+        agent: str,
+        parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
+    ) -> tuple[list[dict[str, Any]], list[tuple[int, str]], int | None, bool] | None:
+        fh = open_external_store_file(path, store)
+        if fh is None:
+            return None
+        rows: list[dict[str, Any]] = []
+        corrupt_flags: list[bool] = []
+        user_turns: list[tuple[int, str]] = []
+        first_ms: int | None = None
+        valid = 0
+        scan_stats: dict[str, bool] = {"truncated": False}
+        for rec in iter_external_jsonl(fh, skip_head_re=self._SKIP_RE, stats=scan_stats):
+            valid += 1
+            rtype = rec.get("type")
+            ts_ms = parse_external_ts_ms(rec.get("created_at"))
+            step = rec.get("step_index")
+            step_key = str(step) if _is_int(step) else f"r{valid}"
+            if ts_ms is not None and (first_ms is None or ts_ms < first_ms):
+                first_ms = ts_ms
+            if rtype == "USER_INPUT":
+                if ts_ms is not None:
+                    user_turns.append((ts_ms, _hash_id(f"{key}:{step_key}")))
+                continue
+            if rtype != "PLANNER_RESPONSE" or ts_ms is None:
+                continue
+            outcome = self._STATUS_TO_OUTCOME.get(str(rec.get("status") or "").upper())
+            if outcome is None:
+                continue
+            raw_model = rec.get("model") if isinstance(rec.get("model"), str) else ""
+            stripped = raw_model.strip()
+            if _contains_sensitive_scalar(stripped):
+                ref = {"provider": "unknown", "model": "unknown", "effort": "unknown"}
+            elif "/" in stripped or "#" in stripped:
+                prov = "" if "/" in stripped else "antigravity"
+                ref = sanitize_external_model_ref(prov, stripped, "", parse_ref=parse_ref)
+            else:
+                m = _EFFORT_SUFFIX_RE.fullmatch(stripped)
+                model, effort = (m.group("model"), m.group("effort")) if m else (stripped, "")
+                ref = sanitize_external_model_ref("antigravity", model, effort, parse_ref=parse_ref)
+            tokens, tok_corrupt = self._extract_tokens(rec)
+            rows.append(
+                make_external_row(
+                    client=self.client,
+                    session_key=key,
+                    turn_key=step_key,
+                    agent=agent,
+                    ref=ref,
+                    outcome=outcome,
+                    failure_category="aborted" if outcome == "aborted" else ("unknown" if outcome == "failed" else None),
+                    created_ms=ts_ms,
+                    done_ms=ts_ms,
+                    tokens=tokens,
+                )
+            )
+            corrupt_flags.append(tok_corrupt)
+        if valid == 0:
+            return None
+        # Only clean failed/aborted rows without usage inherit 0-token accounting when the transcript reports tokens.
+        if any(r.get("has_tokens") for r in rows):
+            for r, is_corrupt in zip(rows, corrupt_flags):
+                if not is_corrupt and not r.get("has_tokens") and r.get("finish") in ("error", "aborted"):
+                    r["has_tokens"] = True
+        return rows, user_turns, first_ms, scan_stats["truncated"]
+
+    def collect_raw(
+        self,
+        store: Path,
+        roots: list[tuple[str, str | None]],
+        *,
+        walk_to_root: bool,
+        parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
+    ) -> dict[str, Any]:
+        root_keys = [self.key(sid) for sid, _ in roots]
+        if store.is_symlink() or (store / "brain").is_symlink():
+            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": root_keys}
+        if not (store / "brain").is_dir():
+            return {"found": False, "reason": "no_local_db", "missing_roots": root_keys}
+        lineage, truncated = self._lineage(store, [sid for sid, _ in roots], walk_to_root=walk_to_root)
+        resolved: list[tuple[str, str | None]] = []
+        missing_parents: list[str] = []
+        for sid, role in roots:
+            rid = sid
+            if walk_to_root:
+                visited = {rid}
+                for _ in range(_EXTERNAL_MAX_LINEAGE_DEPTH):
+                    parent = lineage.get(rid, (None, None))[0]
+                    if not parent or parent in visited:
+                        break
+                    if reject_symlink_chain(self._transcript(store, parent), store) is None:
+                        missing_parents.append(self.key(parent))
+                        break
+                    visited.add(parent)
+                    rid = parent
+            if all(rid != r for r, _ in resolved):
+                resolved.append((rid, role))
+        children_of: dict[str, list[str]] = defaultdict(list)
+        for cid, (parent, _) in lineage.items():
+            if parent:
+                children_of[parent].append(cid)
+
+        present_ids = {sid for sid, _ in resolved}
+        role_of = {sid: role for sid, role in resolved}
+        sessions: dict[str, dict[str, Any]] = {}
+        rows: list[dict[str, Any]] = []
+        user_turns: dict[str, list[tuple[int, str]]] = {}
+        out_roots: list[str] = []
+        missing: list[str] = list(missing_parents)
+        queue = [sid for sid, _ in resolved]
+        seen: set[str] = set()
+        while queue:
+            sid = queue.pop(0)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            key = self.key(sid)
+            is_root = sid in present_ids
+            explicit_role = role_of.get(sid)
+            if explicit_role in _REVIEW_ROLE_TO_AGENT_LABEL:
+                agent = _REVIEW_ROLE_TO_AGENT_LABEL[explicit_role]
+            elif explicit_role is not None:
+                agent = self.client
+            else:
+                label = classify_external_agent_name(lineage.get(sid, (None, None))[1])
+                agent = label or (self.client if is_root else f"{self.client}-subagent")
+            parsed = self._parse_transcript(self._transcript(store, sid), store, key, agent, parse_ref)
+            if parsed is None:
+                missing.append(key)
+                # Keep traversing descendants so readable children survive an unreadable parent (marked partial).
+                for child in sorted(children_of.get(sid, [])):
+                    if child not in seen:
+                        present_ids.add(child)
+                        queue.append(child)
+                continue
+            parent = lineage.get(sid, (None, None))[0]
+            sess: dict[str, Any] = {
+                "id": key,
+                "parent_id": self.key(parent) if parent else None,
+                "agent": agent,
+                "time_created": parsed[2] or 0,
+                "external": self.client,
+            }
+            if explicit_role and explicit_role not in _REVIEW_ROLE_TO_AGENT_LABEL:
+                sess["dev_role"] = explicit_role
+            sessions[key] = sess
+            if is_root:
+                out_roots.append(key)
+            rows.extend(parsed[0])
+            user_turns[key] = parsed[1]
+            truncated = truncated or parsed[3]
+            for child in sorted(children_of.get(sid, [])):
+                if child not in seen:
+                    queue.append(child)
+        if not sessions:
+            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": missing or root_keys}
+        return {
+            "found": True,
+            "reason": None,
+            "roots": out_roots,
+            "missing_roots": missing,
+            "truncated": truncated,
+            "sessions": sessions,
+            "rows": rows,
+            "user_turns": user_turns,
+        }
+
+
 EXTERNAL_TELEMETRY_ADAPTERS: dict[str, ExternalTelemetryAdapter] = {
-    adapter.client: adapter for adapter in (CodexRolloutAdapter(),)
+    adapter.client: adapter for adapter in (CodexRolloutAdapter(), AntigravityTranscriptAdapter())
 }
 
 
@@ -1006,7 +1425,7 @@ def collect_external_telemetry(
             raw = adapter.collect_raw(
                 Path(store), roots, walk_to_root=client in env_discovered, parse_ref=parse_ref
             )
-        except (OSError, ValueError, RecursionError, MemoryError):
+        except (OSError, ValueError, sqlite3.Error, RecursionError, MemoryError):
             raw = {
                 "found": False,
                 "reason": "telemetry_unavailable",

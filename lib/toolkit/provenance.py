@@ -29,6 +29,7 @@ from .provenance_adapters import (
     SECRET_RE,
     SESSION_ID_RE,
     T3CODE_SUBAGENT_SEARCH_RE,
+    AntigravityTranscriptAdapter,
     CodexRolloutAdapter,
     ExternalTelemetryAdapter,
     _check_spec_privacy as _check_cli_spec_privacy,

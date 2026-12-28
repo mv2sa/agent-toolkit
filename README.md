@@ -38,9 +38,11 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit attach --profile ui /path/to/ui-repo
 ./bin/toolkit doctor --repo /path/to/extension-repo
 
-# 6. Collect, validate, or locally record PR model & review provenance (read-only opencode.db; private 0600 ledger)
+# 6. Collect, validate, or locally record PR model & review provenance
+#    (read-only opencode.db + Codex CLI / Antigravity session stores; private 0600 ledger)
 #    Owned repos (Profile A — canonical ## Provenance + <!-- pr-provenance:v1 -->):
 ./bin/toolkit provenance collect --format markdown
+./bin/toolkit provenance collect --format markdown --external-session codex:<session-uuid>
 ./bin/toolkit provenance collect --format markdown \
   --dev openai/gpt-6.3-astra#high \
   --review-pass code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high
