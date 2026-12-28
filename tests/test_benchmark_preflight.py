@@ -66,6 +66,9 @@ def test_passive_dashboard_with_svg_effects():
     "<style>p {background: image-set('image.png' 1x)}</style>",
     r"<style>p {background: u\72l(icon.png)}</style>",
     "<style>@font-face{src: url(font.woff)}</style>",
+    "<svg><style>@import 'theme.css';</style></svg>",
+    "<svg><style>text {fill: url(other.svg#tone)}</style></svg>",
+    "<svg><style><g/></style></svg>",
     "<div style='background:var(--bg, url(&quot;image.png&quot;))'></div>",
     "<svg><path fill='url(other.svg#tone)'/></svg>",
     "<svg><rect filter='url(https://example.org/a)'/></svg>",
@@ -101,6 +104,97 @@ def test_label_and_value_in_either_order(markup):
 @pytest.mark.parametrize("text", ["115 online", "online 15.5", "online 1,015", "-15 online", "15 offline"])
 def test_wrong_counts_or_labels(text):
     assert not has_visible_fact(f"<p>{text}</p>", "online", "15")
+
+
+@pytest.mark.parametrize("markup, expected", [
+    ("<span>1</span>15 online", False),
+    ("1<span>5</span> online", True),
+    ("1<wbr>5 on<em>li</em>ne", True),
+    ("1<!-- comment --><b>5</b> <a>on</a><small>line</small>", True),
+    ("1<span hidden>2</span>5 online", True),
+    ("-<span>15</span> online", False),
+    ("&minus;<strong>15</strong> online", False),
+    ("+<i>15</i> online", False),
+    ("15<span>.5</span> online", False),
+    ("2<span>,</span>15 online", False),
+    (".<b>15</b> online", False),
+    ("15 online<small>ish</small>", False),
+])
+def test_inline_fact_boundaries(markup, expected):
+    assert has_visible_fact(markup, "15", "online") is expected
+
+
+def test_split_decimal_is_one_value():
+    markup = "12<span>.5</span> online"
+    assert has_visible_fact(markup, "12.5")
+    assert not has_visible_fact(markup, "12")
+    assert not has_visible_fact(markup, "5")
+    assert not has_visible_fact("-" + markup, "12.5")
+    assert has_visible_fact("-" + markup, "-12.5")
+
+
+@pytest.mark.parametrize("markup", [
+    "15<br>online", "<p>15</p><div>online</div>", "<ul><li>15</li><li>online</li></ul>",
+    "<table><tr><th>15</th><td>online</td></tr></table>",
+    "<section><h2>15</h2>online</section>",
+])
+def test_structural_fact_boundaries(markup):
+    assert visible_text(markup) == "15 online"
+
+
+@pytest.mark.parametrize("style, visible", [
+    ("display:none; display:block", True),
+    ("visibility:hidden; visibility:visible", True),
+    ("opacity:0; opacity:1", True),
+    ("content-visibility:hidden; content-visibility:auto", True),
+    ("display:none !important; display:block", False),
+    ("display:none !important; display:block !important", True),
+    ("display:block !IMPORTANT; display:none", True),
+    ("opacity:100% !important; opacity:0 !important", False),
+    ("visibility:hidden; visibility:visible; opacity:0", False),
+    ("display:none; display:bogus", False),
+    ("opacity:0; opacity:bogus !important", False),
+])
+def test_inline_visibility_cascade(style, visible):
+    markup = f'<p style="{style}">Processed locally</p>'
+    assert has_visible_fact(markup, "processed locally") is visible
+
+
+def test_rendered_svg_text():
+    markup = """<svg><text x="0" y="20">1<tspan>5</tspan> on<tspan>line</tspan></text>
+      <path id="curve" d="M0 0L100 0"/><text><textPath href="#curve">Sync</textPath></text>
+      <text display="none" style="display:inline">Ready</text></svg>"""
+    assert visible_text(markup) == "15 online Sync Ready"
+    assert has_visible_fact(markup, "15", "online")
+    assert not has_visible_fact("<svg><text>1<tspan>15</tspan> online</text></svg>", "15")
+
+
+@pytest.mark.parametrize("content", [
+    "15 online", "<title>15 online</title>", "<desc>15 online</desc>",
+    "<metadata>15 online</metadata>", "<style>/* 15 online */</style>",
+    "<defs><text>15 online</text></defs>", "<symbol><text>15 online</text></symbol>",
+    "<clipPath><text>15 online</text></clipPath>", "<mask><text>15 online</text></mask>",
+    "<filter><text>15 online</text></filter>", "<marker><text>15 online</text></marker>",
+    "<pattern><text>15 online</text></pattern>", "<g opacity='0'><text>15 online</text></g>",
+    "<text visibility='hidden'>15 online</text>", "<text style='opacity:0'>15 online</text>",
+    "<text><tspan display='none'>15 online</tspan></text>",
+])
+def test_nonrendered_svg_text(content):
+    assert visible_text(f"<svg>{content}</svg>") == ""
+
+
+@pytest.mark.parametrize("attribute", [
+    "hidden", "style='display:none'", "visibility='hidden'", "aria-hidden='true'", "opacity='0%'",
+])
+def test_hidden_svg_ancestors(attribute):
+    assert visible_text(f"<svg {attribute}><text>15 online</text></svg>") == ""
+
+
+def test_scoped_svg_preserves_consent_visibility():
+    assert visible_text("<details><svg><text>15 online</text></svg></details>") == ""
+    markup = '<svg><text id="label">Local<tspan>ly</tspan></text></svg><button id="ok">OK</button>'
+    assert has_visible_fact(markup, "locally", scope_id="label", before_id="ok")
+    assert not has_visible_fact(f"<div hidden>{markup}</div>", "locally", scope_id="label")
 
 
 def test_natural_restore_warning():

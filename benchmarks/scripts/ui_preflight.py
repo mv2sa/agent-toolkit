@@ -21,7 +21,7 @@ _HTML = set("""
     fieldset legend output progress meter details summary dialog address
 """.split())
 _SVG = set("""
-    svg g title desc defs symbol use path rect circle ellipse line polygon polyline
+    svg g title desc metadata style defs symbol use path rect circle ellipse line polygon polyline
     text tspan textPath clipPath mask pattern marker linearGradient radialGradient stop
     filter feDropShadow feGaussianBlur feOffset feMerge feMergeNode feColorMatrix
     feFlood feComposite feBlend feComponentTransfer feFuncA feFuncR feFuncG feFuncB
@@ -108,6 +108,8 @@ def _check_element(element) -> None:
     if namespace not in {_SVG_NS, "http://www.w3.org/1999/xhtml"} or tag not in (_SVG if svg else _HTML):
         raise Rejection("html", "disallowed-tag")
     if tag == "style":
+        if len(element):
+            raise Rejection("css", "nested-markup")
         _check_css(element.text or "")
     if tag == "use" and not {"href", f"{{{_XLINK_NS}}}href"}.intersection(element.attrib):
         raise Rejection("attribute", "missing-fragment")
@@ -169,25 +171,66 @@ class _Frame:
     in_scope: bool = False
 
 
-def _hidden_inline(style: str) -> bool:
-    for item in tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True):
-        if item.type != "declaration":
-            continue
-        tokens = [t for t in item.value if t.type != "whitespace"]
-        if len(tokens) != 1:
-            continue
-        token = tokens[0]
-        if item.lower_name == "opacity" and token.type in {"number", "percentage"} and token.value <= 0:
+_BOUNDARIES = set("""
+    main header footer nav section article aside h1 h2 h3 h4 h5 h6 hgroup div p br hr
+    pre blockquote ul ol li dl dt dd table caption thead tbody tfoot tr th td figure
+    figcaption fieldset legend details summary dialog address text
+""".split())
+_VOID = {"br", "hr", "wbr", "img", "input", "meta", "col"}
+_SVG_TEXT = {"text", "tspan", "textpath"}
+_VISIBLE_VALUES = {
+    "display": set("""
+        block inline inline-block flex inline-flex grid inline-grid contents flow-root
+        list-item table inline-table table-row table-cell table-caption table-column
+        table-row-group table-header-group table-footer-group table-column-group ruby
+    """.split()),
+    "visibility": {"visible"},
+    "content-visibility": {"visible", "auto"},
+    "opacity": set(),
+}
+_HIDDEN_VALUES = {"display": {"none"}, "visibility": {"hidden", "collapse"}, "content-visibility": {"hidden"}}
+
+
+def _hiding_value(name, tokens) -> bool | None:
+    """Return None for unsupported values so they cannot cancel a known declaration."""
+    values = [token for token in tokens if token.type != "whitespace"]
+    if len(values) != 1:
+        return None
+    value = values[0]
+    if name == "opacity" and value.type in {"number", "percentage"}:
+        return value.value <= 0
+    if value.type == "ident":
+        if value.lower_value in _HIDDEN_VALUES.get(name, ()):
             return True
-        if token.type != "ident":
-            continue
-        value = token.lower_value
-        if (item.lower_name, value) in {
-            ("display", "none"), ("visibility", "hidden"), ("visibility", "collapse"),
-            ("content-visibility", "hidden"),
+        if value.lower_value in _VISIBLE_VALUES[name] or value.lower_value in {
+            "initial", "inherit", "unset", "revert", "revert-layer",
         }:
-            return True
-    return False
+            return False
+    return None
+
+
+def _hidden_inline(attributes, svg: bool) -> bool:
+    # Presentation attributes have lower precedence than inline declarations.
+    winners = {}
+    if svg:
+        for name in ("display", "visibility", "opacity"):
+            if name in attributes:
+                tokens = tinycss2.parse_component_value_list(attributes[name], skip_comments=True)
+                winners[name] = _hiding_value(name, tokens)
+    important = set()
+    style = attributes.get("style", "")
+    for item in tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True):
+        if item.type != "declaration" or item.lower_name not in _VISIBLE_VALUES:
+            continue
+        name = item.lower_name
+        if name in important and not item.important:
+            continue
+        hidden = _hiding_value(name, item.value)
+        if hidden is not None:
+            winners[name] = hidden
+            if item.important:
+                important.add(name)
+    return any(winners.values())
 
 
 class _VisibleText(HTMLParser):
@@ -207,31 +250,43 @@ class _VisibleText(HTMLParser):
         element_id = attributes.get("id")
         summary = tag == "summary" and not parent.summary_seen
         parent.summary_seen |= summary
+        svg = tag in _SVG
         hidden = (
             parent.hidden or (parent.closed and not summary)
-            or tag in {"head", "style", "title", "svg", "select", "textarea"}
+            or tag in {"head", "select", "textarea"}
+            or (svg and tag not in {"svg", "g"} and tag not in _SVG_TEXT)
+            or (tag in {"tspan", "textpath"} and parent.tag not in _SVG_TEXT)
             or (tag == "input" and attributes.get("type", "").lower() == "hidden")
-            or "hidden" in attributes or attributes.get("aria-hidden") == "true"
+            or "hidden" in attributes or attributes.get("aria-hidden", "").lower() == "true"
             or (tag == "dialog" and "open" not in attributes)
-            or _hidden_inline(attributes.get("style", ""))
+            or _hidden_inline(attributes, svg)
         )
         if self.before_id and element_id == self.before_id:
             if hidden:
                 raise Rejection("visibility", "hidden-boundary")
             self.boundary_seen = True
-        if tag in {"br", "hr", "wbr", "img", "input", "meta", "col"}:
+        if not hidden and tag in _BOUNDARIES:
+            self.parts.append(" ")
+        if tag in _VOID:
             return
         closed = tag == "details" and "open" not in attributes
         in_scope = parent.in_scope or element_id == self.scope_id
         self.stack.append(_Frame(tag, hidden, closed, in_scope=in_scope))
 
     def handle_endtag(self, tag):
+        # html5lib serializes some void elements, including wbr, with an end tag.
+        if tag in _VOID:
+            return
         if self.stack[-1].tag != tag:
             raise Rejection("visibility", "unbalanced")
-        self.stack.pop()
+        frame = self.stack.pop()
+        if not frame.hidden and tag in _BOUNDARIES:
+            self.parts.append(" ")
 
     def handle_data(self, data):
         parent = self.stack[-1]
+        if parent.tag in {"svg", "g"}:
+            return
         if parent.in_scope and not (self.boundary_seen or parent.hidden or parent.closed):
             self.parts.append(data)
 
@@ -250,7 +305,7 @@ def visible_text(markup: str, *, scope_id: str | None = None, before_id: str | N
     parser.close()
     if len(parser.stack) != 1 or (before_id and not parser.boundary_seen):
         raise Rejection("visibility", "unbalanced")
-    return " ".join(" ".join(parser.parts).split())
+    return " ".join("".join(parser.parts).split())
 
 
 def has_visible_fact(
@@ -266,8 +321,8 @@ def has_visible_fact(
         if not term:
             return False
         pattern = r"(?<!\w)" + re.escape(term) + r"(?!\w)"
-        if term.isdecimal():
-            pattern = r"(?<!\d[.,])(?<![-−])" + pattern + r"(?![.,]\d)"
+        if re.fullmatch(r"[+−-]?(?:\d+|[.,]\d+)(?:[.,]\d+)*", term):
+            pattern = r"(?<![+−.,-])" + pattern + r"(?![.,]\d)"
         if not re.search(pattern, text):
             return False
     return bool(terms)
