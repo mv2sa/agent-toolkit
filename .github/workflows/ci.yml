@@ -20,4 +20,4 @@ jobs:
         run: |
           uv sync --locked
           uv run pytest -q ../tests/test_benchmark_isolation.py ../tests/test_gaia_persona_scorer.py \
-            ../tests/test_lead_eval.py ../tests/test_milestone_handoff.py
+            ../tests/test_lead_eval.py ../tests/test_milestone_handoff.py ../tests/test_benchmark_preflight.py

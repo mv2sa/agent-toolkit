@@ -4,6 +4,8 @@
 
 The [shipped checklist](../../../skills/profiles/ui/ui-clarity/SKILL.md) adds one line requiring privacy and data-handling disclosures to stay visible before consent. That instruction addresses the observed failure; its effect remains unmeasured. The maintainer authorized this limited release with full disclosure and no further benchmark spend. It adds zero global standing tokens and is advertised only in repositories that attach the profile. The [summary](summary.json) preserves the failed gate.
 
+The [v5 rerun plan](RERUN_PLAN.md) isolates that line in a future comparison. No v5 trials have been authorized or run.
+
 ## Four stages
 
 Both models ran at high reasoning effort: `openai/gpt-6-luna#high` and `openai/gpt-6.2-sol#high`. Arrows show control to treatment.
