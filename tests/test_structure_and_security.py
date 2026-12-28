@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "skills/core/execute-end-to-end/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/skill-creator/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/agent-maintainer/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-safety/scripts"))
@@ -18,6 +20,7 @@ sys.path.insert(0, str(REPO_ROOT / "skills/profiles/extensions/openchamber-exten
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/vector/clean-vector-svg/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/ui/ui-clarity/scripts"))
 
+import check_delivery_state  # noqa: E402
 from audit_svg_topology import audit_svg  # noqa: E402
 from check_checklist import check_body  # noqa: E402
 from check_extension_repo import inspect_extension_repo  # noqa: E402
@@ -1349,3 +1352,569 @@ def test_capability_vs_orchestration_architecture_guidance():
     assert "unless proven to beat control" in skill_tmpl, (
         "new-skill-proposal.yml must preserve the evidence-based exception for skills proven to beat control"
     )
+
+
+_GIT_ENV_STRIP = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _clean_git_env(
+    ceiling: Path | None = None, extra: dict[str, str] | None = None
+) -> dict[str, str]:
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    for var in _GIT_ENV_STRIP:
+        env.pop(var, None)
+    if ceiling is not None:
+        env["GIT_CEILING_DIRECTORIES"] = str(ceiling)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env if env is not None else _clean_git_env(),
+    )
+
+
+def _init_disposable_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    (repo / "unstaged.txt").write_text("base unstaged\n", encoding="utf-8")
+    (repo / "both.txt").write_text("base both\n", encoding="utf-8")
+    (repo / "rename_src.txt").write_text("base rename\n", encoding="utf-8")
+    _git(repo, "add", "unstaged.txt", "both.txt", "rename_src.txt")
+    _git(repo, "commit", "-m", "initial commit")
+
+
+def test_check_delivery_state_fails_closed_on_git_errors_and_non_repo(
+    tmp_path: Path, monkeypatch, capsys
+):
+    script = REPO_ROOT / "skills/core/execute-end-to-end/scripts/check_delivery_state.py"
+    clean_env = _clean_git_env(ceiling=tmp_path)
+
+    # 1. Non-repository directory via CLI (TMPDIR-safe via GIT_CEILING_DIRECTORIES).
+    non_repo = tmp_path / "not-a-repo"
+    non_repo.mkdir()
+    cli_non_repo = subprocess.run(
+        [sys.executable, str(script), str(non_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=clean_env,
+    )
+    assert cli_non_repo.returncode != 0
+    non_repo_data = json.loads(cli_non_repo.stdout)
+    assert non_repo_data["ok"] is False
+    assert non_repo_data["branches"] == []
+    assert non_repo_data["changed_files"] == []
+    assert non_repo_data["untracked_files"] == []
+    assert any("git status" in err for err in non_repo_data["errors"])
+    assert any("git branch" in err for err in non_repo_data["errors"])
+
+    # 2. Separate failures for `git status`, `git branch`, and missing `git` binary.
+    repo = tmp_path / "repo"
+    _init_disposable_repo(repo)
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run = subprocess.run
+
+    def fail_status(cmd, *args, **kwargs):
+        if "status" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 128, stdout=b"", stderr=b"fatal: simulated status failure"
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(check_delivery_state.subprocess, "run", fail_status)
+    rc_status = check_delivery_state.main([str(repo)])
+    status_out = json.loads(capsys.readouterr().out)
+    assert rc_status != 0
+    assert status_out["ok"] is False
+    assert status_out["branches"] == ["main"]
+    assert status_out["changed_files"] == []
+    assert status_out["untracked_files"] == []
+    assert any("git status" in err and "128" in err for err in status_out["errors"])
+
+    def fail_branch(cmd, *args, **kwargs):
+        if "branch" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 128, stdout=b"", stderr=b"fatal: simulated branch failure"
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(check_delivery_state.subprocess, "run", fail_branch)
+    rc_branch = check_delivery_state.main([str(repo)])
+    branch_out = json.loads(capsys.readouterr().out)
+    assert rc_branch != 0
+    assert branch_out["ok"] is False
+    assert branch_out["branches"] == []
+    assert any("git branch" in err and "128" in err for err in branch_out["errors"])
+
+    def missing_git(cmd, *args, **kwargs):
+        raise FileNotFoundError("git binary not found")
+
+    monkeypatch.setattr(check_delivery_state.subprocess, "run", missing_git)
+    rc_missing = check_delivery_state.main([str(repo)])
+    missing_out = json.loads(capsys.readouterr().out)
+    assert rc_missing != 0
+    assert missing_out["ok"] is False
+    assert any("failed to execute" in err for err in missing_out["errors"])
+
+    # Missing `git` executable on PATH (`shutil.which` returns None) must fail closed cleanly.
+    monkeypatch.setattr(check_delivery_state.shutil, "which", lambda *a, **kw: None)
+    rc_no_which = check_delivery_state.main([str(repo)])
+    no_which_out = json.loads(capsys.readouterr().out)
+    assert rc_no_which != 0
+    assert no_which_out["ok"] is False
+    assert any("git executable not found" in err for err in no_which_out["errors"])
+
+    # Broken `.git` gitfile fails closed via Git.
+    monkeypatch.undo()
+    broken_gf_repo = tmp_path / "broken-gitfile-repo"
+    broken_gf_repo.mkdir()
+    (broken_gf_repo / ".git").write_text("gitdir: /nonexistent/gitdir\n", encoding="utf-8")
+    cli_broken_gf = subprocess.run(
+        [sys.executable, str(script), str(broken_gf_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=clean_env,
+    )
+    assert cli_broken_gf.returncode != 0
+    broken_gf_data = json.loads(cli_broken_gf.stdout)
+    assert broken_gf_data["ok"] is False
+    assert any("git status" in err for err in broken_gf_data["errors"])
+
+    # Restore env for in-process SubprocessError check.
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+    # Failing `preexec_fn` (e.g. `fchdir` raising PermissionError -> SubprocessError) fails closed cleanly.
+    def fail_fchdir_subprocess(cmd, *args, **kwargs):
+        raise subprocess.SubprocessError("Exception occurred in preexec_fn: fchdir permission denied")
+
+    monkeypatch.setattr(check_delivery_state.subprocess, "run", fail_fchdir_subprocess)
+    rc_fchdir = check_delivery_state.main([str(repo)])
+    fchdir_out = json.loads(capsys.readouterr().out)
+    assert rc_fchdir != 0
+    assert fchdir_out["ok"] is False
+    assert any("failed to execute" in err for err in fchdir_out["errors"])
+
+    # Also verify a real bare repo (where `git status` fails while `git branch` succeeds).
+    monkeypatch.undo()
+    bare = tmp_path / "bare.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(bare)],
+        check=True,
+        capture_output=True,
+        env=clean_env,
+    )
+    cli_bare = subprocess.run(
+        [sys.executable, str(script), str(bare)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=clean_env,
+    )
+    assert cli_bare.returncode != 0
+    bare_data = json.loads(cli_bare.stdout)
+    assert bare_data["ok"] is False
+    assert any("git status" in err for err in bare_data["errors"])
+
+
+def test_check_delivery_state_preserves_index_and_staging_across_mtime_change(tmp_path: Path):
+    script = REPO_ROOT / "skills/core/execute-end-to-end/scripts/check_delivery_state.py"
+    repo = tmp_path / "repo"
+    _init_disposable_repo(repo)
+    worktree = tmp_path / "linked-wt"
+    _git(repo, "worktree", "add", "-b", "wt-branch", str(worktree))
+
+    env = _clean_git_env(extra={"GIT_OPTIONAL_LOCKS": "1"})
+
+    for idx, wt in enumerate((repo, worktree)):
+        staged_file = wt / f"staged_{idx}.txt"
+        staged_file.write_text("same content\n", encoding="utf-8")
+        _git(wt, "add", staged_file.name)
+
+        index_rel = _git(wt, "rev-parse", "--git-path", "index").stdout.strip()
+        index_path = Path(index_rel)
+        if not index_path.is_absolute():
+            index_path = (wt / index_path).resolve()
+
+        index_bytes_before = index_path.read_bytes()
+        index_sha_before = hashlib.sha256(index_bytes_before).hexdigest()
+        stage_before = _git(wt, "ls-files", "--stage").stdout
+
+        stat_res = staged_file.stat()
+        os.utime(staged_file, (stat_res.st_atime + 10, stat_res.st_mtime + 10))
+
+        proc = subprocess.run(
+            [sys.executable, str(script), str(wt)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        data = json.loads(proc.stdout)
+        assert data["ok"] is True
+        assert data["errors"] == []
+        assert staged_file.name in data["changed_files"]
+
+        index_bytes_after = index_path.read_bytes()
+        assert index_bytes_after == index_bytes_before
+        assert hashlib.sha256(index_bytes_after).hexdigest() == index_sha_before
+        assert _git(wt, "ls-files", "--stage").stdout == stage_before
+
+
+def test_check_delivery_state_reports_worktree_changes_and_secrets(tmp_path: Path):
+    script = REPO_ROOT / "skills/core/execute-end-to-end/scripts/check_delivery_state.py"
+    repo = tmp_path / "repo"
+    _init_disposable_repo(repo)
+    worktree = tmp_path / "linked-wt"
+    _git(repo, "worktree", "add", "-b", "wt-branch", str(worktree))
+    # Verify `column.branch = always` does not corrupt branch parsing.
+    _git(repo, "config", "column.branch", "always")
+
+    env = _clean_git_env(extra={"COLUMNS": "200"})
+
+    for wt in (repo, worktree):
+        # Staged-only file
+        (wt / "staged_only.txt").write_text("staged\n", encoding="utf-8")
+        _git(wt, "add", "staged_only.txt")
+
+        # Unstaged-only modification to tracked file
+        (wt / "unstaged.txt").write_text("unstaged edit\n", encoding="utf-8")
+
+        # Tracked file with BOTH staged and unstaged changes (MM)
+        (wt / "both.txt").write_text("staged v1\n", encoding="utf-8")
+        _git(wt, "add", "both.txt")
+        (wt / "both.txt").write_text("unstaged v2\n", encoding="utf-8")
+
+        # Newly added file with BOTH staged and unstaged changes (AM)
+        (wt / "added_both.txt").write_text("added v1\n", encoding="utf-8")
+        _git(wt, "add", "added_both.txt")
+        (wt / "added_both.txt").write_text("added v2\n", encoding="utf-8")
+
+        # Renamed file (R )
+        _git(wt, "mv", "rename_src.txt", "rename_dst.txt")
+
+        # Untracked files (top-level, leading/trailing spaces, and nested directory)
+        (wt / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+        (wt / " spaced name .txt").write_text("spaces\n", encoding="utf-8")
+        nested_dir = wt / "sub"
+        nested_dir.mkdir()
+        (nested_dir / "nested_untracked.txt").write_text("nested\n", encoding="utf-8")
+
+        proc = subprocess.run(
+            [sys.executable, str(script), str(wt)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        data = json.loads(proc.stdout)
+        assert data["ok"] is True
+        assert data["errors"] == []
+        assert set(data["branches"]) == {"main", "wt-branch"}
+        expected_changed = [
+            "added_both.txt",
+            "both.txt",
+            "rename_dst.txt",
+            "staged_only.txt",
+            "unstaged.txt",
+        ]
+        assert sorted(data["changed_files"]) == expected_changed
+        assert len(data["changed_files"]) == len(expected_changed)
+        expected_untracked = [" spaced name .txt", "sub/nested_untracked.txt", "untracked.txt"]
+        assert sorted(data["untracked_files"]) == expected_untracked
+        assert data["secret_hits"] == []
+
+        # Secret detection across tracked+modified and nested untracked, including subdir invocation
+        synthetic_secret = "sk-" + "a" * 24
+        (wt / "both.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        (nested_dir / "nested_untracked.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+
+        for target in (wt, nested_dir):
+            secret_proc = subprocess.run(
+                [sys.executable, str(script), str(target)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            assert secret_proc.returncode == 2
+            secret_data = json.loads(secret_proc.stdout)
+            assert secret_data["ok"] is False
+            assert secret_data["errors"] == []
+            assert sorted(secret_data["secret_hits"]) == ["both.txt", "sub/nested_untracked.txt"]
+
+
+def test_check_delivery_state_security_and_edge_cases(tmp_path: Path, monkeypatch):
+    script = REPO_ROOT / "skills/core/execute-end-to-end/scripts/check_delivery_state.py"
+    synthetic_secret = "sk-" + "b" * 24
+    env = _clean_git_env(ceiling=tmp_path)
+
+    # 1. Symlinked file & symlinked parent dir escaping outside worktree must NOT be read.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_secret = outside / "config.txt"
+    outside_secret.write_text(f"leak={synthetic_secret}\n", encoding="utf-8")
+
+    repo = tmp_path / "sym-repo"
+    _init_disposable_repo(repo)
+    (repo / "tracked_dir").mkdir()
+    (repo / "tracked_dir" / "config.txt").write_text("clean\n", encoding="utf-8")
+    _git(repo, "add", "tracked_dir/config.txt")
+    _git(repo, "commit", "-m", "add tracked_dir")
+
+    (repo / "tracked_dir" / "config.txt").unlink()
+    (repo / "tracked_dir").rmdir()
+    (repo / "tracked_dir").symlink_to(outside)
+    (repo / "direct_link.txt").symlink_to(outside_secret)
+
+    sym_proc = subprocess.run(
+        [sys.executable, str(script), str(repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert sym_proc.returncode == 0, sym_proc.stdout + sym_proc.stderr
+    sym_data = json.loads(sym_proc.stdout)
+    assert sym_data["ok"] is True
+    assert sym_data["secret_hits"] == []
+
+    # 2. Special files (FIFO), oversized files (>512KB), and deleted tracked files are handled safely.
+    misc_repo = tmp_path / "misc-repo"
+    _init_disposable_repo(misc_repo)
+    (misc_repo / "unstaged.txt").unlink()
+    (misc_repo / "huge.txt").write_text(("x" * 520_000) + synthetic_secret, encoding="utf-8")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(misc_repo / "pipe.fifo")
+
+    misc_proc = subprocess.run(
+        [sys.executable, str(script), str(misc_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+        env=env,
+    )
+    assert misc_proc.returncode == 0, misc_proc.stdout + misc_proc.stderr
+    misc_data = json.loads(misc_proc.stdout)
+    assert misc_data["ok"] is True
+    assert misc_data["errors"] == []
+    assert misc_data["secret_hits"] == []
+    assert "unstaged.txt" in misc_data["changed_files"]
+
+    # 3. Unreadable regular files and exit-0 `git status` / `git branch` stderr warnings fail closed.
+    if os.name != "nt" and os.geteuid() != 0:
+        unreadable_repo = tmp_path / "unreadable-repo"
+        _init_disposable_repo(unreadable_repo)
+        locked_file = unreadable_repo / "locked.txt"
+        locked_file.write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        locked_file.chmod(0o000)
+        try:
+            unr_proc = subprocess.run(
+                [sys.executable, str(script), str(unreadable_repo)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            assert unr_proc.returncode == 2
+            unr_data = json.loads(unr_proc.stdout)
+            assert unr_data["ok"] is False
+            assert any("failed to scan" in e for e in unr_data["errors"])
+        finally:
+            locked_file.chmod(0o644)
+
+        warn_dir_repo = tmp_path / "status-warn-repo"
+        _init_disposable_repo(warn_dir_repo)
+        locked_dir = warn_dir_repo / "locked_dir"
+        locked_dir.mkdir()
+        (locked_dir / "hidden.txt").write_text("hidden\n", encoding="utf-8")
+        locked_dir.chmod(0o000)
+        try:
+            sw_proc = subprocess.run(
+                [sys.executable, str(script), str(warn_dir_repo)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            assert sw_proc.returncode == 2
+            sw_data = json.loads(sw_proc.stdout)
+            assert sw_data["ok"] is False
+            assert any("git status reported warnings" in e for e in sw_data["errors"])
+        finally:
+            locked_dir.chmod(0o755)
+
+    br_warn_repo = tmp_path / "broken-ref-repo"
+    _init_disposable_repo(br_warn_repo)
+    (br_warn_repo / ".git" / "refs" / "heads" / "broken").write_text(
+        "not-a-valid-oid\n", encoding="utf-8"
+    )
+    br_warn_proc = subprocess.run(
+        [sys.executable, str(script), str(br_warn_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert br_warn_proc.returncode == 2, br_warn_proc.stdout + br_warn_proc.stderr
+    br_warn_data = json.loads(br_warn_proc.stdout)
+    assert br_warn_data["ok"] is False
+    assert any("git branch reported warnings" in e for e in br_warn_data["errors"])
+
+    # 4. Relative `PATH=.` must not execute a worktree-local fake `./git`, and versioned symlink
+    # `git -> git-2.53.0` on PATH must preserve the `git` basename.
+    if os.name != "nt":
+        import shutil as _shutil
+
+        hijack_repo = tmp_path / "hijack-repo"
+        _init_disposable_repo(hijack_repo)
+        (hijack_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        marker = tmp_path / "fake-git-ran"
+        fake_git = hijack_repo / "git"
+        fake_git.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n", encoding="utf-8")
+        fake_git.chmod(0o755)
+        caller_cwd = tmp_path / "caller-cwd"
+        caller_cwd.mkdir()
+        rel_path_env = _clean_git_env(
+            ceiling=tmp_path, extra={"PATH": f".{os.pathsep}{os.environ.get('PATH', '')}"}
+        )
+        hj_proc = subprocess.run(
+            [sys.executable, str(script), str(hijack_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(caller_cwd),
+            env=rel_path_env,
+        )
+        assert not marker.exists(), "worktree-local fake git executable must never be executed"
+        assert hj_proc.returncode == 2
+        hj_data = json.loads(hj_proc.stdout)
+        assert hj_data["ok"] is False
+        assert hj_data["errors"] == []
+        assert "secret.txt" in hj_data["secret_hits"]
+
+        real_git_bin = _shutil.which("git")
+        assert real_git_bin is not None
+        ver_bin_dir = tmp_path / "ver-git-bin"
+        ver_bin_dir.mkdir()
+        versioned_git = ver_bin_dir / "git-2.53.0"
+        _shutil.copy2(real_git_bin, versioned_git)
+        (ver_bin_dir / "git").symlink_to(versioned_git)
+        ver_repo = tmp_path / "ver-git-repo"
+        _init_disposable_repo(ver_repo)
+        ver_env = _clean_git_env(
+            ceiling=tmp_path,
+            extra={"PATH": f"{ver_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+        )
+        ver_proc = subprocess.run(
+            [sys.executable, str(script), str(ver_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=ver_env,
+        )
+        assert ver_proc.returncode == 0, ver_proc.stdout + ver_proc.stderr
+        assert json.loads(ver_proc.stdout)["ok"] is True
+
+    # 5. Native Git configs (`core.bare = true`, `core.worktree`, linked worktree of a bare repo,
+    # and embedded-newline filenames) all behave consistently with Git.
+    bare_dotgit = tmp_path / "bare-dotgit-repo"
+    _init_disposable_repo(bare_dotgit)
+    _git(bare_dotgit, "config", "core.bare", "true")
+    bare_dg_proc = subprocess.run(
+        [sys.executable, str(script), str(bare_dotgit)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert bare_dg_proc.returncode == 2
+    assert json.loads(bare_dg_proc.stdout)["ok"] is False
+
+    bare_linked_wt = tmp_path / "bare-linked-wt"
+    _git(bare_dotgit, "worktree", "add", "-b", "bare-wt-branch", str(bare_linked_wt))
+    (bare_linked_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    bare_lwt_proc = subprocess.run(
+        [sys.executable, str(script), str(bare_linked_wt)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert bare_lwt_proc.returncode == 2
+    bare_lwt_data = json.loads(bare_lwt_proc.stdout)
+    assert bare_lwt_data["ok"] is False
+    assert bare_lwt_data["errors"] == []
+    assert "secret.txt" in bare_lwt_data["secret_hits"]
+
+    cw_repo = tmp_path / "core-worktree-repo"
+    _init_disposable_repo(cw_repo)
+    cw_wt = tmp_path / "core-worktree-real"
+    cw_wt.mkdir()
+    (cw_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    _git(cw_repo, "config", "core.worktree", str(cw_wt))
+    cw_proc = subprocess.run(
+        [sys.executable, str(script), str(cw_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert cw_proc.returncode == 2
+    cw_data = json.loads(cw_proc.stdout)
+    assert cw_data["ok"] is False
+    assert cw_data["errors"] == []
+    assert "secret.txt" in cw_data["secret_hits"]
+
+    if os.name != "nt":
+        nl_repo = tmp_path / "newline-file-repo"
+        _init_disposable_repo(nl_repo)
+        nl_name = "line1\nline2.txt"
+        (nl_repo / nl_name).write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        nl_proc = subprocess.run(
+            [sys.executable, str(script), str(nl_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert nl_proc.returncode == 2
+        nl_data = json.loads(nl_proc.stdout)
+        assert nl_data["ok"] is False
+        assert nl_data["errors"] == []
+        assert nl_name in nl_data["untracked_files"]
+        assert nl_name in nl_data["secret_hits"]
+
+    # 6. Target path that does not exist or is a file fails closed cleanly without calling Git.
+    missing_res = check_delivery_state.inspect_delivery_state(tmp_path / "does-not-exist")
+    assert missing_res["ok"] is False
+    assert any("not a directory" in e for e in missing_res["errors"])
