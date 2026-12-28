@@ -1,11 +1,10 @@
-"""Offline checks for small, self-contained HTML previews.
+"""Validate passive previews and match plain text supplied by Chromium.
 
 This is a benchmark acceptance filter, not a sanitizer or a browser sandbox.
 Render only with scripts, navigation and network access independently denied.
 """
 
 from dataclasses import dataclass
-from html.parser import HTMLParser
 import re
 
 import html5lib
@@ -113,9 +112,6 @@ def _check_element(element) -> None:
         _check_css(element.text or "")
     if tag == "use" and not {"href", f"{{{_XLINK_NS}}}href"}.intersection(element.attrib):
         raise Rejection("attribute", "missing-fragment")
-    # Browsers can implicitly close members of an exclusive disclosure group.
-    if tag == "details" and "name" in element.attrib:
-        raise Rejection("attribute", "grouped-details")
     for key, value in element.attrib.items():
         key = key.lower()
         if svg and (key, value) in {
@@ -135,9 +131,10 @@ def _check_element(element) -> None:
             raise Rejection("attribute", "disallowed-value")
 
 
-def _validated_tree(markup: str):
-    if not markup.strip() or len(markup) > 512_000:
-        raise Rejection("html", "size")
+def validate_html(markup: str) -> Rejection | None:
+    """Return None for accepted previews, otherwise a safe stage and reason."""
+    if len(markup) > 512_000 or not markup.strip():
+        return Rejection("html", "size")
     try:
         parser = html5lib.HTMLParser()
         tree = parser.parse(markup)
@@ -145,194 +142,40 @@ def _validated_tree(markup: str):
             if isinstance(element.tag, str):  # Skip comments.
                 _check_element(element)
         if any(not code.startswith("expected-doctype-but-got-") for _, code, _ in parser.errors):
-            raise Rejection("html", "syntax")
-        return tree
-    except Rejection:
-        raise
-    except (ValueError, AssertionError, RecursionError, OverflowError):
-        raise Rejection("html", "parse-error") from None
-
-
-def validate_html(markup: str) -> Rejection | None:
-    """Return None for accepted previews, otherwise a safe stage and reason."""
-    try:
-        _validated_tree(markup)
+            return Rejection("html", "syntax")
     except Rejection as error:
         return Rejection(error.stage, error.token)
+    except (ValueError, AssertionError, RecursionError, OverflowError):
+        return Rejection("html", "parse-error")
     return None
 
 
-@dataclass
-class _Frame:
-    tag: str
-    hidden: bool
-    closed: bool = False
-    summary_seen: bool = False
-    in_scope: bool = False
-    item_layout: bool = False
-    boundary: bool = False
-
-
-_BOUNDARIES = set("""
-    main header footer nav section article aside h1 h2 h3 h4 h5 h6 hgroup div p br hr
-    pre blockquote ul ol li dl dt dd table caption thead tbody tfoot tr th td figure
-    figcaption fieldset legend details summary dialog address text
-""".split())
-_VOID = {"br", "hr", "wbr", "img", "input", "meta", "col"}
-_SVG_TEXT = {"text", "tspan", "textpath"}
-_VISIBLE_VALUES = {
-    "display": set("""
-        block inline inline-block flex inline-flex grid inline-grid contents flow-root
-        list-item table inline-table table-row table-cell table-caption table-column
-        table-row-group table-header-group table-footer-group table-column-group ruby
-    """.split()),
-    "visibility": {"visible"},
-    "content-visibility": {"visible", "auto"},
-    "opacity": set(),
-}
-_HIDDEN_VALUES = {"display": {"none"}, "visibility": {"hidden", "collapse"}, "content-visibility": {"hidden"}}
-
-
-def _style_value(name, tokens) -> str | float | None:
-    """Return None for unsupported values so they cannot cancel a known declaration."""
-    values = [token for token in tokens if token.type != "whitespace"]
-    if len(values) != 1:
-        return None
-    value = values[0]
-    if name == "opacity" and value.type in {"number", "percentage"}:
-        return value.value
-    if value.type == "ident":
-        if value.lower_value in _HIDDEN_VALUES.get(name, ()) or value.lower_value in _VISIBLE_VALUES[name]:
-            return value.lower_value
-        if value.lower_value in {
-            "initial", "inherit", "unset", "revert", "revert-layer",
-        }:
-            return value.lower_value
-    return None
-
-
-def _inline_layout(attributes, svg: bool) -> tuple[bool, str | None]:
-    # Presentation attributes have lower precedence than inline declarations.
-    winners = {}
-    if svg:
-        for name in ("display", "visibility", "opacity"):
-            if name in attributes:
-                tokens = tinycss2.parse_component_value_list(attributes[name], skip_comments=True)
-                winners[name] = _style_value(name, tokens)
-    important = set()
-    style = attributes.get("style", "")
-    for item in tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True):
-        if item.type != "declaration" or item.lower_name not in _VISIBLE_VALUES:
-            continue
-        name = item.lower_name
-        if name in important and not item.important:
-            continue
-        value = _style_value(name, item.value)
-        if value is not None:
-            winners[name] = value
-            if item.important:
-                important.add(name)
-    opacity = winners.get("opacity")
-    hidden = (isinstance(opacity, (float, int)) and opacity <= 0) or any(
-        winners.get(name) in values for name, values in _HIDDEN_VALUES.items()
-    )
-    return hidden, winners.get("display")
-
-
-class _VisibleText(HTMLParser):
-    """Walk normalized HTML with explicit end tags, including optional ones."""
-
-    def __init__(self, scope_id, before_id):
-        super().__init__()
-        self.stack = [_Frame("document", False, in_scope=scope_id is None)]
-        self.scope_id = scope_id
-        self.before_id = before_id
-        self.boundary_seen = False
-        self.parts = []
-
-    def handle_starttag(self, tag, attrs):
-        parent = self.stack[-1]
-        attributes = dict(attrs)
-        element_id = attributes.get("id")
-        summary = tag == "summary" and not parent.summary_seen
-        parent.summary_seen |= summary
-        svg = tag in _SVG
-        style_hidden, display = _inline_layout(attributes, svg)
-        hidden = (
-            parent.hidden or style_hidden or (parent.closed and not summary)
-            or tag in {"head", "select", "textarea"}
-            or (svg and tag not in {"svg", "g"} and tag not in _SVG_TEXT)
-            or (tag in {"tspan", "textpath"} and parent.tag not in _SVG_TEXT)
-            or (tag == "input" and attributes.get("type", "").lower() == "hidden")
-            or "hidden" in attributes or attributes.get("aria-hidden", "").lower() == "true"
-            or (tag == "dialog" and "open" not in attributes)
-        )
-        if self.before_id and element_id == self.before_id:
-            if hidden:
-                raise Rejection("visibility", "hidden-boundary")
-            self.boundary_seen = True
-        # Each direct flex/grid item is a separate box. Its inline descendants
-        # still form continuous words and numbers.
-        item_layout = display in {"flex", "inline-flex", "grid", "inline-grid"}
-        boundary = not hidden and (parent.item_layout or tag in _BOUNDARIES or display in {"block", "grid", "flex"})
-        if boundary:
-            self.parts.append(" ")
-        if tag in _VOID:
-            return
-        closed = tag == "details" and "open" not in attributes
-        in_scope = parent.in_scope or element_id == self.scope_id
-        self.stack.append(_Frame(tag, hidden, closed, in_scope=in_scope, item_layout=item_layout, boundary=boundary))
-
-    def handle_endtag(self, tag):
-        # html5lib serializes some void elements, including wbr, with an end tag.
-        if tag in _VOID:
-            return
-        if self.stack[-1].tag != tag:
-            raise Rejection("visibility", "unbalanced")
-        frame = self.stack.pop()
-        if frame.boundary:
-            self.parts.append(" ")
-
-    def handle_data(self, data):
-        parent = self.stack[-1]
-        if parent.tag in {"svg", "g"}:
-            return
-        if parent.in_scope and not (self.boundary_seen or parent.hidden or parent.closed):
-            self.parts.append(data)
-
-
-def visible_text(markup: str, *, scope_id: str | None = None, before_id: str | None = None) -> str:
-    """Scope within the original document so hidden ancestors still count.
-
-    Optionally stop at a visible control. Confirm CSS and layout in the renderer.
-    """
-    tree = _validated_tree(markup)
-    for target in (scope_id, before_id):
-        if target is not None and (not target or sum(el.get("id") == target for el in tree.iter()) != 1):
-            raise Rejection("visibility", "missing-or-ambiguous-id")
-    parser = _VisibleText(scope_id, before_id)
-    parser.feed(html5lib.serialize(tree, omit_optional_tags=False, quote_attr_values="always"))
-    parser.close()
-    if len(parser.stack) != 1 or (before_id and not parser.boundary_seen):
-        raise Rejection("visibility", "unbalanced")
-    return " ".join("".join(parser.parts).split())
-
-
-def has_visible_fact(
-    markup: str, *terms: str, scope_id: str | None = None, before_id: str | None = None,
-) -> bool:
-    """Match whole terms in any order within ONE caller-selected fact or warning."""
+def has_visible_fact(visible_text: str, *terms: str) -> bool:
+    """Match whole terms in any order in one rendered fact group, supplied as plain text."""
     def normalize(text):
-        return " ".join(text.casefold().replace("’", "'").split())
+        return " ".join(text.casefold().replace("’", "'").replace("−", "-").split())
 
-    text = normalize(visible_text(markup, scope_id=scope_id, before_id=before_id))
+    text = normalize(visible_text)
     for term in terms:
         term = normalize(term)
         if not term:
             return False
         pattern = r"(?<!\w)" + re.escape(term) + r"(?!\w)"
-        if re.fullmatch(r"[+−-]?(?:\d+|[.,]\d+)(?:[.,]\d+)*", term):
-            pattern = r"(?<![+−.,-])" + pattern + r"(?![.,]\d)"
+        # Protect numeric edges even in phrases such as "24 hours" or "online 15".
+        if term[0].isdecimal() or term[0] in "+-.,":
+            pattern = r"(?<![+.,-])" + pattern
+        if term[-1].isdecimal():
+            pattern += r"(?![.,]\d)"
         if not re.search(pattern, text):
             return False
     return bool(terms)
+
+
+def check_disclosure(visible_text: str, *terms: str, collapsed_text: str = "") -> Rejection | None:
+    """Require every term before consent. Collapsed text only diagnoses a failure."""
+    missing = [term for term in terms if not has_visible_fact(visible_text, term)]
+    if terms and not missing:
+        return None
+    if has_visible_fact(collapsed_text, *missing):
+        return Rejection("disclosure", "collapsed-only")
+    return Rejection("disclosure", "missing")

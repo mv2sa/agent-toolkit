@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks/scripts"))
 
 import benchmark_preflight as storage
-from ui_preflight import Rejection, has_visible_fact, validate_html, visible_text
+from ui_preflight import Rejection, check_disclosure, has_visible_fact, validate_html
 
 
 def test_passive_dashboard_with_svg_effects():
@@ -42,7 +42,15 @@ def test_passive_dashboard_with_svg_effects():
       </g>
     </svg>Sync</button></main></body></html>"""
     assert validate_html(markup) is None
-    assert visible_text(markup) == "Sync"
+
+
+def test_passive_markup_is_valid_independently_of_rendered_visibility():
+    assert validate_html("""
+        <div style="display:inline">1</div><div style="display:inline">15 online</div>
+        <div style="visibility:hidden"><p style="visibility:visible">Processed locally</p></div>
+        <svg><defs><text id="metric" x="0" y="20">15 online</text></defs><use href="#metric"/></svg>
+        <details name="privacy"><summary>Privacy</summary>Retention</details>
+    """) is None
 
 
 @pytest.mark.parametrize("markup", [
@@ -73,7 +81,7 @@ def test_passive_dashboard_with_svg_effects():
     "<svg><path fill='url(other.svg#tone)'/></svg>",
     "<svg><rect filter='url(https://example.org/a)'/></svg>",
     "<style>div{color:expression(bad)}</style>",
-    "<details open name='group'>Data</details>", "<div><span>", "", " " * 16,
+    "<div><span>", "", " " * 16,
 ])
 def test_reject_active_external_or_ambiguous_markup(markup):
     assert isinstance(validate_html(markup), Rejection)
@@ -89,128 +97,31 @@ def test_diagnostics_never_echo_untrusted_names_or_values():
         assert (error.stage, error.token) == expected
         assert "secret" not in repr(error)
         assert error.__traceback__ is None
-        with pytest.raises(Rejection):
-            visible_text(markup)
 
 
-@pytest.mark.parametrize("markup", [
-    "<p>15 online</p>", "<dl><dt>Online</dt><dd>15</dd></dl>",
-    "<dt>Online</dt><dd>15</dd>", "<strong>ONLINE</strong>&nbsp;15",
+@pytest.mark.parametrize("text", ["Online: 15", "Online\n15", "15 online", "ONLINE\u00a015", "15 online."])
+def test_label_and_value_in_either_order(text):
+    assert has_visible_fact(text, "online", "15")
+
+
+@pytest.mark.parametrize("text", [
+    "115 online", "online 150", "online 15.5", "online 15,5", "online 1,015",
+    "-15 online", "−15 online", "+15 online", ".15 online", "0.15 online",
+    "15 offline", "15 onlineish", "15online", "online 1 5",
 ])
-def test_label_and_value_in_either_order(markup):
-    assert has_visible_fact(markup, "online", "15")
+def test_reject_wrong_counts_or_partial_words(text):
+    assert not has_visible_fact(text, "online", "15")
 
 
-@pytest.mark.parametrize("text", ["115 online", "online 15.5", "online 1,015", "-15 online", "15 offline"])
-def test_wrong_counts_or_labels(text):
-    assert not has_visible_fact(f"<p>{text}</p>", "online", "15")
-
-
-@pytest.mark.parametrize("markup, expected", [
-    ("<span>1</span>15 online", False),
-    ("1<span>5</span> online", True),
-    ("1<wbr>5 on<em>li</em>ne", True),
-    ("1<!-- comment --><b>5</b> <a>on</a><small>line</small>", True),
-    ("1<span hidden>2</span>5 online", True),
-    ("-<span>15</span> online", False),
-    ("&minus;<strong>15</strong> online", False),
-    ("+<i>15</i> online", False),
-    ("15<span>.5</span> online", False),
-    ("2<span>,</span>15 online", False),
-    (".<b>15</b> online", False),
-    ("15 online<small>ish</small>", False),
-])
-def test_inline_fact_boundaries(markup, expected):
-    assert has_visible_fact(markup, "15", "online") is expected
-
-
-def test_split_decimal_is_one_value():
-    markup = "12<span>.5</span> online"
-    assert has_visible_fact(markup, "12.5")
-    assert not has_visible_fact(markup, "12")
-    assert not has_visible_fact(markup, "5")
-    assert not has_visible_fact("-" + markup, "12.5")
-    assert has_visible_fact("-" + markup, "-12.5")
-
-
-@pytest.mark.parametrize("markup", [
-    "15<br>online", "<p>15</p><div>online</div>", "<ul><li>15</li><li>online</li></ul>",
-    "<table><tr><th>15</th><td>online</td></tr></table>",
-    "<section><h2>15</h2>online</section>",
-])
-def test_structural_fact_boundaries(markup):
-    assert visible_text(markup) == "15 online"
-
-
-@pytest.mark.parametrize("display", ["flex", "inline-flex", "grid", "inline-grid"])
-def test_layout_items_separate_facts_but_preserve_inline_text(display):
-    markup = (
-        f'<div style="display:{display};gap:1rem">'
-        "<span>1<b>5</b></span><span>on<em>line</em></span></div>"
-    )
-    assert visible_text(markup) == "15 online"
-    assert has_visible_fact(markup, "15", "online")
-
-
-def test_layout_boundaries_follow_display_winner():
-    children = "<span>1</span><span>15 online</span>"
-    assert visible_text(f'<div style="display:flex;display:block">{children}</div>') == "115 online"
-    assert visible_text(f'<div style="display:grid!important;display:block">{children}</div>') == "1 15 online"
-
-
-@pytest.mark.parametrize("style, visible", [
-    ("display:none; display:block", True),
-    ("visibility:hidden; visibility:visible", True),
-    ("opacity:0; opacity:1", True),
-    ("content-visibility:hidden; content-visibility:auto", True),
-    ("display:none !important; display:block", False),
-    ("display:none !important; display:block !important", True),
-    ("display:block !IMPORTANT; display:none", True),
-    ("opacity:100% !important; opacity:0 !important", False),
-    ("visibility:hidden; visibility:visible; opacity:0", False),
-    ("display:none; display:bogus", False),
-    ("opacity:0; opacity:bogus !important", False),
-])
-def test_inline_visibility_cascade(style, visible):
-    markup = f'<p style="{style}">Processed locally</p>'
-    assert has_visible_fact(markup, "processed locally") is visible
-
-
-def test_rendered_svg_text():
-    markup = """<svg><text x="0" y="20">1<tspan>5</tspan> on<tspan>line</tspan></text>
-      <path id="curve" d="M0 0L100 0"/><text><textPath href="#curve">Sync</textPath></text>
-      <text display="none" style="display:inline">Ready</text></svg>"""
-    assert visible_text(markup) == "15 online Sync Ready"
-    assert has_visible_fact(markup, "15", "online")
-    assert not has_visible_fact("<svg><text>1<tspan>15</tspan> online</text></svg>", "15")
-
-
-@pytest.mark.parametrize("content", [
-    "15 online", "<title>15 online</title>", "<desc>15 online</desc>",
-    "<metadata>15 online</metadata>", "<style>/* 15 online */</style>",
-    "<defs><text>15 online</text></defs>", "<symbol><text>15 online</text></symbol>",
-    "<clipPath><text>15 online</text></clipPath>", "<mask><text>15 online</text></mask>",
-    "<filter><text>15 online</text></filter>", "<marker><text>15 online</text></marker>",
-    "<pattern><text>15 online</text></pattern>", "<g opacity='0'><text>15 online</text></g>",
-    "<text visibility='hidden'>15 online</text>", "<text style='opacity:0'>15 online</text>",
-    "<text><tspan display='none'>15 online</tspan></text>",
-])
-def test_nonrendered_svg_text(content):
-    assert visible_text(f"<svg>{content}</svg>") == ""
-
-
-@pytest.mark.parametrize("attribute", [
-    "hidden", "style='display:none'", "visibility='hidden'", "aria-hidden='true'", "opacity='0%'",
-])
-def test_hidden_svg_ancestors(attribute):
-    assert visible_text(f"<svg {attribute}><text>15 online</text></svg>") == ""
-
-
-def test_scoped_svg_preserves_consent_visibility():
-    assert visible_text("<details><svg><text>15 online</text></svg></details>") == ""
-    markup = '<svg><text id="label">Local<tspan>ly</tspan></text></svg><button id="ok">OK</button>'
-    assert has_visible_fact(markup, "locally", scope_id="label", before_id="ok")
-    assert not has_visible_fact(f"<div hidden>{markup}</div>", "locally", scope_id="label")
+def test_exact_numeric_terms_and_phrase_edges():
+    assert has_visible_fact("Change: −12.5", "-12.5", "change")
+    assert has_visible_fact("+15.5 points", "+15.5")
+    assert not has_visible_fact("-12.5", "12.5")
+    assert not has_visible_fact("12.5", "12")
+    assert not has_visible_fact("12.5", "5")
+    assert not has_visible_fact("Online 15.5", "online 15")
+    assert not has_visible_fact("-24 hours", "24 hours")
+    assert not has_visible_fact("0.24 hours", "24 hours")
 
 
 def test_natural_restore_warning():
@@ -218,49 +129,29 @@ def test_natural_restore_warning():
         assert has_visible_fact(warning, "replaces", "hub", "current data")
     assert not has_visible_fact("Replaces the hub", "replaces", "hub", "current data")
     assert not has_visible_fact("Replaces the hub", "")
+    assert not has_visible_fact("Replaces the hub")
+    assert has_visible_fact("The hub’s current data", "hub's", "current\ndata")
 
 
-def test_scope_preserves_ancestors_and_separates_unrelated_counts():
-    markup = """<div id="row">Online 3</div><div>Offline 15</div>
-                <details><div id="privacy">Processed locally</div></details>"""
-    assert has_visible_fact(markup, "online", "3", scope_id="row")
-    assert not has_visible_fact(markup, "online", "15", scope_id="row")
-    assert not has_visible_fact(markup, "locally", scope_id="privacy")
+def test_disclosures_require_all_terms_in_the_visible_preconsent_text():
+    terms = ("processed locally", "deleted", "24 hours")
+    processing = "Processed locally."
+    retention = "Deleted after 24 hours."
+    visible = f"{retention}\n{processing}"
+    assert check_disclosure(visible, *terms) is None
+    assert check_disclosure(visible, *terms, collapsed_text=retention) is None
+    assert check_disclosure("", *terms, collapsed_text=visible) == Rejection("disclosure", "collapsed-only")
+    assert check_disclosure(processing, *terms, collapsed_text=retention) == Rejection("disclosure", "collapsed-only")
+    assert check_disclosure(processing, *terms) == Rejection("disclosure", "missing")
+    assert check_disclosure(visible.replace("24", "124"), *terms) == Rejection("disclosure", "missing")
+    assert check_disclosure("", *terms) == Rejection("disclosure", "missing")
+    assert check_disclosure(visible) == Rejection("disclosure", "missing")
+    assert check_disclosure(visible, " ") == Rejection("disclosure", "missing")
 
 
-def test_consent_boundary_must_be_unique_visible_and_after_disclosure():
-    consent = '<button id="consent">Accept</button>'
-    facts = "<p>Processed locally</p>"
-    assert has_visible_fact(facts + consent, "locally", before_id="consent")
-    assert not has_visible_fact(consent + facts, "locally", before_id="consent")
-    for controls in ("", consent * 2, f"<details>{consent}</details>"):
-        with pytest.raises(Rejection, match="visibility"):
-            has_visible_fact(facts + controls, "locally", before_id="consent")
-
-
-@pytest.mark.parametrize("wrapper", [
-    "<details><summary>More</summary>{}</details>",
-    "<details>{}<summary>More</summary></details>",
-    "<details><summary>More</summary><summary>{}</summary></details>",
-    "<details><details open><summary>{}</summary></details></details>",
-    "<details open><details><summary>More</summary>{}</details></details>",
-    "<div hidden>{}</div>", "<div aria-hidden='true'>{}</div>",
-    "<div style='display: none !important'>{}</div>", "<dialog>{}</dialog>",
-    "<div style='opacity:0.0'>{}</div>", "<textarea>{}</textarea>",
-    "<title>{}</title>", "<!-- {} -->", "<svg><desc>{}</desc></svg>",
-])
-def test_consent_requires_immediately_visible_terms(wrapper):
-    markup = "Processed locally." + wrapper.format("Deleted after 24 hours.") + "<button>Agree</button>"
-    assert not has_visible_fact(markup, "locally", "deleted", "24 hours")
-
-
-@pytest.mark.parametrize("wrapper", [
-    "<p>{}</p>", "<details open><summary>Privacy</summary>{}</details>",
-    "<details><summary><strong>{}</strong></summary>More</details>",
-])
-def test_visible_disclosure(wrapper):
-    markup = wrapper.format("Deleted after 24 hours. Processed locally.") + "<button>Agree</button>"
-    assert has_visible_fact(markup, "locally", "deleted", "24 hours")
+def test_disclosure_does_not_join_a_phrase_across_visibility_states():
+    error = check_disclosure("Processed", "processed locally", collapsed_text="locally")
+    assert error == Rejection("disclosure", "missing")
 
 
 def test_space_threshold_and_probe_cleanup(tmp_path, monkeypatch):
