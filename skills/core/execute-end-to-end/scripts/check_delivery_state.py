@@ -192,6 +192,118 @@ def _fd_identity(fd: int) -> tuple[int, int]:
     return (st.st_dev, st.st_ino)
 
 
+_C_UNESCAPE_MAP: dict[bytes, bytes] = {
+    b"a": b"\a",
+    b"b": b"\b",
+    b"f": b"\f",
+    b"n": b"\n",
+    b"r": b"\r",
+    b"t": b"\t",
+    b"v": b"\v",
+    b"\\": b"\\",
+    b'"': b'"',
+}
+
+_C_ESCAPE_MAP: dict[int, bytes] = {
+    ord("\a"): b"\\a",
+    ord("\b"): b"\\b",
+    ord("\f"): b"\\f",
+    ord("\n"): b"\\n",
+    ord("\r"): b"\\r",
+    ord("\t"): b"\\t",
+    ord("\v"): b"\\v",
+    ord("\\"): b"\\\\",
+    ord('"'): b'\\"',
+}
+
+
+def _parse_git_alt_odb_entries(raw: bytes, sep: bytes) -> list[bytes]:
+    entries: list[bytes] = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i : i + 1] == b'"':
+            i += 1
+            buf = bytearray()
+            closed = False
+            while i < n:
+                ch = raw[i : i + 1]
+                if ch == b'"':
+                    i += 1
+                    closed = True
+                    break
+                if ch == b"\\":
+                    i += 1
+                    if i >= n:
+                        raise ValueError("unterminated escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                    esc = raw[i : i + 1]
+                    if esc in _C_UNESCAPE_MAP:
+                        buf.extend(_C_UNESCAPE_MAP[esc])
+                        i += 1
+                    elif i + 3 <= n and all(0x30 <= b <= 0x37 for b in raw[i : i + 3]):
+                        val = int(raw[i : i + 3], 8)
+                        if val > 255:
+                            raise ValueError("octal escape out of range in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                        buf.append(val)
+                        i += 3
+                    else:
+                        raise ValueError("invalid escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                else:
+                    buf.append(raw[i])
+                    i += 1
+            if not closed:
+                raise ValueError("unterminated quote in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            if i < n:
+                if raw[i : i + 1] != sep:
+                    raise ValueError(
+                        "unexpected characters after quoted entry in GIT_ALTERNATE_OBJECT_DIRECTORIES"
+                    )
+                i += 1
+            entries.append(bytes(buf))
+        else:
+            next_sep = raw.find(sep, i)
+            if next_sep == -1:
+                entries.append(raw[i:])
+                break
+            entries.append(raw[i:next_sep])
+            i = next_sep + 1
+    return entries
+
+
+def _quote_git_alt_odb_entry(entry: bytes, sep: bytes) -> bytes:
+    needs_quote = (
+        entry.startswith(b'"')
+        or sep in entry
+        or any(b < 0x20 or b == 0x7F or b in (ord('"'), ord("\\")) for b in entry)
+    )
+    if not needs_quote:
+        return entry
+    out = bytearray(b'"')
+    for b in entry:
+        if b in _C_ESCAPE_MAP:
+            out.extend(_C_ESCAPE_MAP[b])
+        elif b < 0x20 or b == 0x7F:
+            out.extend(f"\\{b:03o}".encode("ascii"))
+        else:
+            out.append(b)
+    out.append(ord('"'))
+    return bytes(out)
+
+
+def _rebase_git_alt_odb(raw_value: str, base_dir: Path) -> str:
+    sep = os.pathsep.encode("ascii")
+    entries = _parse_git_alt_odb_entries(os.fsencode(raw_value), sep)
+    rebased: list[bytes] = []
+    for entry in entries:
+        if not entry:
+            continue
+        entry_path = Path(os.fsdecode(entry))
+        if not entry_path.is_absolute():
+            entry = os.fsencode(base_dir / entry_path)
+        rebased.append(_quote_git_alt_odb_entry(entry, sep))
+    return os.fsdecode(sep.join(rebased))
+
+
 def _subdir_matches_identity(root_fd: int, rel_dir: Path, expected_id: tuple[int, int]) -> bool:
     dir_flag = getattr(os, "O_DIRECTORY", 0)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -241,9 +353,25 @@ def inspect_delivery_state(repo: Path) -> dict:
     toplevel_err: str | None = None
     root_binding_err: str | None = None
     env_work_tree = os.environ.get("GIT_WORK_TREE")
+    env_wt_fd: int | None = None
+    env_wt_id: tuple[int, int] | None = None
 
     try:
         initial_id = _fd_identity(initial_fd)
+        if env_work_tree is not None:
+            wt_path_init = Path(env_work_tree)
+            wt_dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            try:
+                if wt_path_init.is_absolute():
+                    env_wt_fd = os.open(wt_path_init, wt_dir_flags)
+                else:
+                    env_wt_fd = os.open(wt_path_init, wt_dir_flags, dir_fd=initial_fd)
+                env_wt_id = _fd_identity(env_wt_fd)
+            except OSError as exc:
+                root_binding_err = (
+                    f"failed to open GIT_WORK_TREE {_json_safe(os.fsencode(wt_path_init))}: {exc}"
+                )
+
         toplevel, toplevel_err = _run_git(
             repo,
             ["rev-parse", "--show-toplevel"],
@@ -260,21 +388,21 @@ def inspect_delivery_state(repo: Path) -> dict:
                         f"git rev-parse --show-toplevel returned non-absolute path: "
                         f"{_json_safe(raw_toplevel)}"
                     )
-                else:
+                elif root_binding_err is None:
                     scan_root = candidate
                     opened_fd, open_err = _open_scan_root(candidate)
                     if open_err is not None or opened_fd is None:
                         root_binding_err = open_err or "failed to open worktree root"
                     else:
                         opened_id = _fd_identity(opened_fd)
-                        if candidate == repo:
+                        if env_work_tree is not None:
+                            identity_ok = env_wt_id is not None and opened_id == env_wt_id
+                        elif candidate == repo:
                             identity_ok = opened_id == initial_id
                         elif repo.is_relative_to(candidate):
                             identity_ok = _subdir_matches_identity(
                                 opened_fd, repo.relative_to(candidate), initial_id
                             )
-                        elif env_work_tree is not None:
-                            identity_ok = True
                         else:
                             identity_ok = False
                         if not identity_ok:
@@ -319,14 +447,14 @@ def inspect_delivery_state(repo: Path) -> dict:
                             pinned_env[env_var] = os.fsdecode(repo / val)
                     alt_objs = pinned_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
                     if alt_objs:
-                        resolved_alts = [
-                            os.fsdecode(repo / part) if part and not Path(part).is_absolute() else part
-                            for part in alt_objs.split(os.pathsep)
-                        ]
-                        pinned_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(
-                            resolved_alts
-                        )
-                    git_cwd_fd = root_fd
+                        try:
+                            pinned_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = _rebase_git_alt_odb(
+                                alt_objs, repo
+                            )
+                        except ValueError as exc:
+                            root_binding_err = str(exc)
+                    if root_binding_err is None:
+                        git_cwd_fd = root_fd
 
         status, status_err = _run_git(
             repo,
@@ -433,6 +561,8 @@ def inspect_delivery_state(repo: Path) -> dict:
     finally:
         if root_fd is not None:
             os.close(root_fd)
+        if env_wt_fd is not None:
+            os.close(env_wt_fd)
         os.close(initial_fd)
 
     return {

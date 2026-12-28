@@ -1977,6 +1977,80 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert sar_res["errors"] == []
     assert "secret.txt" in sar_res["secret_hits"]
 
+    # 1c-decies. External GIT_WORK_TREE replaced with another REAL directory after `rev-parse` and
+    # before root acquisition: retained pre-Git worktree descriptor must catch the inode mismatch.
+    ext_swap_repo = tmp_path / "ext-real-swap-repo"
+    _init_disposable_repo(ext_swap_repo)
+    ext_swap_wt = tmp_path / "ext-real-swap-wt"
+    ext_swap_wt.mkdir()
+    (ext_swap_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    ext_swap_clean = tmp_path / "ext-real-swap-clean"
+    ext_swap_clean.mkdir()
+    ext_swap_moved = tmp_path / "ext-real-swap-moved"
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_DIR", str(ext_swap_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(ext_swap_wt))
+    real_run_git_ext = check_delivery_state._run_git
+    ext_real_swapped = False
+
+    def swap_ext_real_dir_after_revparse(repo_arg: Path, args: list[str], *a, **kw):
+        nonlocal ext_real_swapped
+        res = real_run_git_ext(repo_arg, args, *a, **kw)
+        if not ext_real_swapped and args and args[0] == "rev-parse":
+            ext_real_swapped = True
+            ext_swap_wt.rename(ext_swap_moved)
+            ext_swap_clean.rename(ext_swap_wt)
+        return res
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", swap_ext_real_dir_after_revparse)
+    ext_swap_res = check_delivery_state.inspect_delivery_state(ext_swap_repo)
+    monkeypatch.undo()
+    assert ext_real_swapped is True
+    assert ext_swap_res["ok"] is False
+    assert any("worktree root changed during inspection" in err for err in ext_swap_res["errors"])
+
+    # 3c. Quoted GIT_ALTERNATE_OBJECT_DIRECTORIES path containing a colon (with GIT_WORK_TREE set)
+    # must preserve quoted absolute paths and properly rebase quoted relative paths.
+    if os.name != "nt":
+        alt_obj_repo = tmp_path / "alt-obj-repo"
+        _init_disposable_repo(alt_obj_repo)
+        shared_objs = tmp_path / "objects:shared"
+        (alt_obj_repo / ".git" / "objects").rename(shared_objs)
+        (alt_obj_repo / ".git" / "objects").mkdir()
+        alt_obj_wt = tmp_path / "alt-obj-wt"
+        alt_obj_wt.mkdir()
+        for fname in ("unstaged.txt", "both.txt", "rename_src.txt"):
+            (alt_obj_wt / fname).write_text((alt_obj_repo / fname).read_text(encoding="utf-8"), encoding="utf-8")
+        alt_obj_env = _clean_git_env(
+            ceiling=tmp_path,
+            extra={
+                "GIT_DIR": str(alt_obj_repo / ".git"),
+                "GIT_WORK_TREE": str(alt_obj_wt),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{shared_objs}"',
+            },
+        )
+        alt_obj_proc = subprocess.run(
+            [sys.executable, str(script), str(alt_obj_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=alt_obj_env,
+        )
+        assert alt_obj_proc.returncode == 0, alt_obj_proc.stdout + alt_obj_proc.stderr
+        alt_obj_data = json.loads(alt_obj_proc.stdout)
+        assert alt_obj_data["ok"] is True
+        assert alt_obj_data["errors"] == []
+        assert alt_obj_data["changed_files"] == []
+        # Also verify relative quoted entry with colon rebases cleanly without splitting inside quotes.
+        rel_rebased = check_delivery_state._rebase_git_alt_odb(
+            f'"rel:objs"{os.pathsep}"{shared_objs}"', alt_obj_repo
+        )
+        assert rel_rebased == f'"{alt_obj_repo / "rel:objs"}"{os.pathsep}"{shared_objs}"'
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"
