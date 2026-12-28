@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -29,6 +30,14 @@ def _strip_git_line_ending(raw: bytes) -> bytes:
     return raw
 
 
+def _resolve_git_executable(env: dict[str, str] | None) -> str | None:
+    search_path = (env if env is not None else os.environ).get("PATH")
+    found = shutil.which("git", path=search_path)
+    if found is None:
+        return None
+    return os.fsdecode(Path(found).resolve())
+
+
 def _run_git(
     repo: Path,
     args: list[str],
@@ -36,11 +45,14 @@ def _run_git(
     cwd_fd: int | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
+    git_exe = _resolve_git_executable(env)
+    if git_exe is None:
+        return None, f"git {args[0]} failed to execute: git executable not found"
     use_fd = cwd_fd is not None and hasattr(os, "fchdir")
     if use_fd:
-        cmd = ["git", "--no-optional-locks", *args]
+        cmd = [git_exe, "--no-optional-locks", *args]
     else:
-        cmd = ["git", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
+        cmd = [git_exe, "--no-optional-locks", "-C", os.fsdecode(repo), *args]
     run_kwargs: dict = {
         "capture_output": True,
         "text": False,
@@ -417,12 +429,13 @@ def inspect_delivery_state(repo: Path) -> dict:
 
         pinned_env: dict[str, str] | None = None
         git_cwd_fd = initial_fd
-        if env_work_tree is not None and root_fd is not None and root_binding_err is None:
-            if not hasattr(os, "fchdir"):
+        if root_fd is not None and root_binding_err is None:
+            needs_root_rebind = env_work_tree is not None or repo != scan_root
+            if needs_root_rebind and not hasattr(os, "fchdir"):
                 root_binding_err = (
-                    "cannot bind external GIT_WORK_TREE to retained directory descriptor on this platform"
+                    "cannot bind worktree to retained directory descriptor on this platform"
                 )
-            else:
+            elif hasattr(os, "fchdir"):
                 git_dir_proc, git_dir_err = _run_git(
                     repo,
                     ["rev-parse", "--absolute-git-dir"],

@@ -2051,6 +2051,75 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
         )
         assert rel_rebased == f'"{alt_obj_repo / "rel:objs"}"{os.pathsep}"{shared_objs}"'
 
+    # 3d. Worktree-local fake `git` executable with relative PATH entry (`.`) must NOT be executed
+    # after `fchdir`; caller's resolved absolute `git` binary must run instead.
+    if os.name != "nt":
+        fake_git_repo = tmp_path / "fake-git-repo"
+        _init_disposable_repo(fake_git_repo)
+        marker = tmp_path / "fake-git-ran.marker"
+        fake_git = fake_git_repo / "git"
+        fake_git.write_text(f"#!/bin/sh\necho pwned > '{marker}'\nexit 0\n", encoding="utf-8")
+        fake_git.chmod(0o755)
+        (fake_git_repo / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+        rel_path_env = _clean_git_env(
+            ceiling=tmp_path,
+            extra={"PATH": f".{os.pathsep}{os.environ.get('PATH', '')}"},
+        )
+        caller_cwd = tmp_path / "caller-cwd"
+        caller_cwd.mkdir()
+        fake_git_proc = subprocess.run(
+            [sys.executable, str(script), str(fake_git_repo)],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(caller_cwd),
+            env=rel_path_env,
+        )
+        assert not marker.exists(), "worktree-local fake git executable must never be executed"
+        assert fake_git_proc.returncode == 2, fake_git_proc.stdout + fake_git_proc.stderr
+        fake_git_data = json.loads(fake_git_proc.stdout)
+        assert fake_git_data["ok"] is False
+        assert fake_git_data["errors"] == []
+        assert "secret.txt" in fake_git_data["secret_hits"]
+
+    # 3e. Ordinary subdirectory invocation swap-and-restore during `git status`: moving `sub` into
+    # a clean repository for the duration of `status` and restoring it before validation must still
+    # inspect the original worktree root and detect the secret.
+    sub_sar_orig = tmp_path / "sub-sar-orig"
+    _init_disposable_repo(sub_sar_orig)
+    sub_sar_dir = sub_sar_orig / "sub"
+    sub_sar_dir.mkdir()
+    (sub_sar_orig / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    sub_sar_clean = tmp_path / "sub-sar-clean"
+    _init_disposable_repo(sub_sar_clean)
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    real_run_git_sub_sar = check_delivery_state._run_git
+    sub_sar_swapped = False
+
+    def swap_and_restore_subdir_during_status(repo_arg: Path, args: list[str], *a, **kw):
+        nonlocal sub_sar_swapped
+        if not sub_sar_swapped and args and args[0] == "status":
+            sub_sar_swapped = True
+            moved_target = sub_sar_clean / "sub"
+            sub_sar_dir.rename(moved_target)
+            try:
+                return real_run_git_sub_sar(repo_arg, args, *a, **kw)
+            finally:
+                moved_target.rename(sub_sar_dir)
+        return real_run_git_sub_sar(repo_arg, args, *a, **kw)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", swap_and_restore_subdir_during_status)
+    sub_sar_res = check_delivery_state.inspect_delivery_state(sub_sar_dir)
+    monkeypatch.undo()
+    assert sub_sar_swapped is True
+    assert sub_sar_res["ok"] is False
+    assert sub_sar_res["errors"] == []
+    assert "secret.txt" in sub_sar_res["secret_hits"]
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"
