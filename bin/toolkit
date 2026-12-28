@@ -31,6 +31,7 @@ from lib.toolkit.provenance import (  # noqa: E402
     collect_pr_provenance,
     render_plain_disclosure,
     render_pr_provenance_markdown,
+    render_upstream_models_markdown,
     validate_pr_provenance_body,
 )
 from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
@@ -122,10 +123,22 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--prior-body", type=Path, default=None, help="Existing PR body file to preserve revision history")
         sp.add_argument("--since", default=None, help="Only include session telemetry strictly after ISO-8601 UTC timestamp")
         sp.add_argument("--review-head", default=None, help="Explicit commit SHA reviewed by local internal review passes")
+        sp.add_argument(
+            "--dev",
+            action="append",
+            default=[],
+            help="Explicit development model declaration '[role=]provider/model[#effort]|human' (repeatable)",
+        )
+        sp.add_argument(
+            "--review-pass",
+            action="append",
+            default=[],
+            help="Explicit review pass 'role[:independence[:scope[:coverage]]]=provider/model[#effort]|human|none' (repeatable)",
+        )
 
     p_pcol = prov_sub.add_parser("collect", help="Collect pr-provenance:v1 strictly read-only from git + opencode.db")
     _add_collect_args(p_pcol)
-    p_pcol.add_argument("--format", choices=("json", "markdown", "plain"), default="json")
+    p_pcol.add_argument("--format", choices=("json", "markdown", "upstream", "plain"), default="json")
     p_pcol.add_argument("--record-local", action="store_true", help="Also append record + exact local metrics to private 0600 ledger")
     p_pcol.add_argument("--pr-ref", default=None, help="PR identifier for --record-local (e.g. owner/repo#42)")
     p_pcol.add_argument("--scope", choices=("owned", "upstream_local"), default="owned")
@@ -237,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
                     prior_body=prior_txt,
                     since_iso=args.since,
                     review_head_rev=args.review_head,
+                    dev_declarations=args.dev,
+                    review_pass_declarations=args.review_pass,
                 )
                 # Self-validate generated output before returning or recording (fail closed).
                 rendered_md = render_pr_provenance_markdown(collected["payload"])
@@ -271,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     if args.format == "markdown":
                         sys.stdout.write(rendered_md)
+                        return 0
+                    if args.format == "upstream":
+                        sys.stdout.write(render_upstream_models_markdown(collected["payload"]))
                         return 0
                     if args.format == "plain":
                         print(render_plain_disclosure(collected["payload"]))

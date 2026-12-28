@@ -22,10 +22,12 @@
 ## Provenance
 
 <!-- Maintainers: record actual development and local internal-review provenance for this HEAD (external contributors: optional).
-     Generate with `bin/toolkit provenance collect --format markdown` (or `--manual-only` / `--missing-telemetry <reason>`).
+     Paste verbatim output from `bin/toolkit provenance collect --format markdown`
+     (pass `--prior-body <saved-pr-body.md>` on follow-up fix rounds to preserve revision history;
+     add `--dev` / `--review-pass` when authoring from an external client, or `--manual-only` / `--missing-telemetry <reason>`).
+     Keep round-by-round review narratives in a separate section rather than hand-rewriting `## Provenance`.
      Never include secrets, local paths, session IDs, prompts, or raw transcripts. -->
 
 - **Authorship / telemetry:**
 - **Development:**
 - **Internal review:**
-- **Coarse tokens:**

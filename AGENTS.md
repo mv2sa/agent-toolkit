@@ -24,6 +24,7 @@ These rules govern changes to **this repository itself** (distinct from `global/
 
 ## 5. Pull Request Hygiene & Verification
 - Every PR must fill out `.github/PULL_REQUEST_TEMPLATE.md`, pass the full offline test suite (`uv run --project benchmarks pytest tests -q`), and include exact verification commands + exit outcomes.
+- Generate `## Provenance` verbatim with `bin/toolkit provenance collect --format markdown` (saving the existing PR body and passing `--prior-body <file>` on follow-up fix rounds to preserve revision history; adding `--dev` / `--review-pass` when authoring outside OpenCode, or `--manual-only` when no AI models were used) rather than hand-rewriting it into prose; keep round-by-round review narratives in a separate section.
 - Run a bounded local independent review (`@security-reviewer` for `bin/`, `lib/`, installer/config/benchmark trust boundaries; `@reviewer` for multi-file refactors), **wait for GitHub Copilot PR code review (`copilot-pull-request-reviewer`)**, and resolve all actionable findings and review threads before merging.
 
 ## 6. Companion Extension Contract Sync (`mv2sa/agent-toolkit-companion`)
