@@ -161,7 +161,20 @@ def _make_codex_store(codex_home: Path) -> dict[str, str]:
                     "reasoning_output_tokens": 1100,
                 },
             ),
-            *_turn_events("t3", 2, model="gpt-6.3-astra", effort="xhigh", outcome="aborted"),
+            *_turn_events(
+                "t3",
+                2,
+                model="gpt-6.3-astra",
+                effort="xhigh",
+                outcome="aborted",
+                usage={
+                    "input_tokens": 17000,
+                    "cached_input_tokens": 7000,
+                    "cache_write_input_tokens": 1000,
+                    "output_tokens": 2800,
+                    "reasoning_output_tokens": 1100,
+                },
+            ),
             *_turn_events("t4-inflight", 3, model="gpt-inflight-never-emit", effort="low", outcome="inflight"),
         ],
     )
@@ -377,6 +390,8 @@ def test_codex_adapter_token_corruption_scan_cap_and_unreadable_child(tmp_path: 
         ("omitted", ...),
         ("empty", {}),
         ("partial", {"input_tokens": [], "output_tokens": 70}),
+        ("missing_in", {"output_tokens": 20}),
+        ("null_in", {"input_tokens": None, "output_tokens": 20}),
         ("list", []),
         ("drop", {"input_tokens": 100, "output_tokens": 10}),
         ("cached_gt_in", {"input_tokens": 600, "cached_input_tokens": 200, "output_tokens": 60}),
@@ -537,6 +552,78 @@ def test_codex_adapter_token_corruption_scan_cap_and_unreadable_child(tmp_path: 
     orphan_prov = json.loads(cli_orphan.stdout)["provenance"]
     assert orphan_prov["telemetry_status"] == "partial"
     assert orphan_prov["current"]["development"][0]["role"] == "other"
+
+    # Terminal failed/aborted turn without usage suppresses totals and taints the next turn's baseline.
+    for term_outcome in ("error", "aborted"):
+        tf_home = tmp_path / f"term_{term_outcome}"
+        tf_id = "019a0000-0000-7000-8000-000000000068"
+        _write_jsonl(
+            tf_home / "sessions" / f"rollout-2026-12-28T10-00-00-{tf_id}.jsonl",
+            [
+                {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": tf_id, "source": "cli", "model_provider": "openai"}},
+                *_turn_events("t1", 0, usage={"input_tokens": 100, "output_tokens": 10}),
+                *_turn_events("t2", 1, outcome=term_outcome, error_info="rate_limit_exceeded" if term_outcome == "error" else None),
+                *_turn_events("t3", 2, usage={"input_tokens": 500, "output_tokens": 50}),
+            ],
+        )
+        r_tf = collect_pr_provenance(
+            repo=repo, base_ref="main", since_iso="2026-12-28T10:01:30Z", external_sessions=[f"codex:{tf_id}"], external_stores={"codex": tf_home}
+        )
+        assert r_tf["local_metrics"]["exact_tokens"] is None, term_outcome
+
+    # Malformed JSONL line, FIFO entry (non-blocking), unreadable subtree, 8-hop depth exhaustion, and corrupt child meta -> partial/fail-closed.
+    dmg_home = tmp_path / "dmg_codex"
+    dmg_id = "019a0000-0000-7000-8000-000000000069"
+    _write_jsonl(
+        dmg_home / "sessions" / f"rollout-2026-12-28T10-00-00-{dmg_id}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": dmg_id, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("t1", 0, usage={"input_tokens": 500, "output_tokens": 50}),
+            "{corrupt json line",
+        ],
+    )
+    r_dmg = collect_pr_provenance(repo=repo, base_ref="main", external_sessions=[f"codex:{dmg_id}"], external_stores={"codex": dmg_home})
+    assert r_dmg["payload"]["telemetry_status"] == "partial"
+    assert r_dmg["local_metrics"]["exact_tokens"] is None
+
+    # First-pass corrupt sibling rollout marks collection partial rather than silently dropping a potential reviewer.
+    corrupt_sib = "019a0000-0000-7000-8000-000000000070"
+    (dmg_home / "sessions" / f"rollout-2026-12-28T10-05-00-{corrupt_sib}.jsonl").write_text("{bad\n", encoding="utf-8")
+    clean_root = "019a0000-0000-7000-8000-000000000071"
+    _write_jsonl(
+        dmg_home / "sessions" / f"rollout-2026-12-28T10-00-00-{clean_root}.jsonl",
+        [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": clean_root, "source": "cli", "model_provider": "openai"}},
+            *_turn_events("t1", 0, usage={"input_tokens": 500, "output_tokens": 50}),
+        ],
+    )
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{clean_root}"], external_stores={"codex": dmg_home}
+    )["payload"]["telemetry_status"] == "partial"
+
+    # FIFO named like a rollout MUST fail closed without blocking (O_NONBLOCK + S_ISREG).
+    fifo_home = tmp_path / "fifo_codex"
+    fifo_id = "019a0000-0000-7000-8000-000000000072"
+    (fifo_home / "sessions").mkdir(parents=True)
+    os.mkfifo(fifo_home / "sessions" / f"rollout-2026-12-28T10-00-00-{fifo_id}.jsonl")
+    assert collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"codex:{fifo_id}"], external_stores={"codex": fifo_home}
+    )["payload"]["telemetry_status"] == "missing"
+
+    # Exhausting _EXTERNAL_MAX_LINEAGE_DEPTH in _walk_up marks partial.
+    deep_home = tmp_path / "deep_codex"
+    chain = [f"019a0000-0000-7000-8000-0000000001{i:02d}" for i in range(4)]
+    for i, cid in enumerate(chain):
+        meta_p = {"id": cid, "source": "cli" if i == 0 else {"subagent": {"thread_spawn": {"parent_thread_id": chain[i - 1], "agent_role": "worker"}}}, "model_provider": "openai"}
+        _write_jsonl(
+            deep_home / "sessions" / f"rollout-2026-12-28T10-{i:02d}-00-{cid}.jsonl",
+            [{"timestamp": f"2026-12-28T10:{i:02d}:00Z", "type": "session_meta", "payload": meta_p}, *_turn_events("d1", i)],
+        )
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINEAGE_DEPTH", 2)
+    idx_deep, _ = CodexRolloutAdapter()._index(deep_home)
+    _, _, depth_trunc = CodexRolloutAdapter()._walk_up(chain[-1], idx_deep, deep_home)
+    assert depth_trunc is True
+    monkeypatch.undo()
 
 
 def test_pluggable_interface_mixed_opencode_missing_corrupt_symlinks_and_privacy(tmp_path: Path, monkeypatch):

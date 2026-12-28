@@ -194,7 +194,12 @@ def open_external_store_file(path: Path, store_root: Path) -> Any | None:
     real = reject_symlink_chain(path, store_root)
     if real is None:
         return None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         fd = os.open(str(real), flags)
     except OSError:
@@ -234,6 +239,9 @@ def iter_external_jsonl(
             try:
                 obj = json.loads(raw)
             except (ValueError, UnicodeDecodeError):
+                if stats is not None:
+                    stats["truncated"] = True
+                    stats["decode_error"] = True
                 continue
             if isinstance(obj, dict):
                 yield obj
@@ -350,6 +358,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         idx: dict[str, tuple[str, Path]] = {}
         scanned_files = 0
         scanned_entries = 0
+        scan_truncated = False
         stack: list[Path] = []
         for sub in ("archived_sessions", "sessions"):
             base = store / sub
@@ -371,6 +380,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                                 subdirs.append(Path(entry.path))
                                 continue
                         except OSError:
+                            scan_truncated = True
                             continue
                         m = self._NAME_RE.fullmatch(entry.name)
                         if not m:
@@ -380,10 +390,11 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                         if scanned_files >= _EXTERNAL_MAX_SCAN_FILES:
                             return idx, True
             except OSError:
+                scan_truncated = True
                 continue
             for d in sorted(subdirs):
                 stack.append(d)
-        return idx, False
+        return idx, scan_truncated
 
     def _read_meta(self, path: Path, store: Path) -> dict[str, Any] | None:
         fh = open_external_store_file(path, store)
@@ -437,7 +448,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
             "internal": internal,
         }
 
-    def _walk_up(self, sid: str, idx: dict[str, tuple[str, Path]], store: Path) -> tuple[str, str | None]:
+    def _walk_up(self, sid: str, idx: dict[str, tuple[str, Path]], store: Path) -> tuple[str, str | None, bool]:
         cur = sid
         visited = {cur}
         for _ in range(_EXTERNAL_MAX_LINEAGE_DEPTH):
@@ -446,29 +457,36 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
             meta = self._read_meta(idx[cur][1], store)
             parent = meta.get("parent_id") if meta else None
             if not parent or parent in visited:
-                break
+                return cur, None, False
             if parent not in idx:
-                return cur, parent
+                return cur, parent, False
             visited.add(parent)
             cur = parent
-        return cur, None
+        if cur in idx:
+            meta = self._read_meta(idx[cur][1], store)
+            parent = meta.get("parent_id") if meta else None
+            if parent and parent not in visited:
+                return cur, (parent if parent not in idx else None), True
+        return cur, None, False
 
     @classmethod
     def _usage_vector(cls, usage: Any) -> dict[str, int] | None:
         if not isinstance(usage, dict):
             return None
-        present = False
+        # Both input_tokens and output_tokens are required to establish an exact cumulative baseline;
+        # any supplied field that is null, negative, or non-integer invalidates the vector.
+        if "input_tokens" not in usage or "output_tokens" not in usage:
+            return None
         vec: dict[str, int] = {}
         for field in cls._USAGE_FIELDS:
-            if field in usage and usage[field] is not None:
+            if field in usage:
                 val = usage[field]
                 if not _is_int(val) or val < 0:
                     return None
                 vec[field] = int(val)
-                present = True
             else:
                 vec[field] = 0
-        return vec if present else None
+        return vec
 
     @staticmethod
     def _error_category(p: dict[str, Any]) -> str:
@@ -501,7 +519,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         last_effort: Any = None
         provider = meta.get("provider")
         valid_records = 0
-        scan_stats: dict[str, bool] = {"truncated": False}
+        scan_stats: dict[str, bool] = {"truncated": False, "decode_error": False}
 
         def ensure(tid: str, ts_ms: int | None) -> dict[str, Any]:
             if tid not in turns:
@@ -524,6 +542,8 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
 
         for rec in iter_external_jsonl(fh, skip_head_re=self._SKIP_RE, stats=scan_stats):
             valid_records += 1
+            if scan_stats["decode_error"]:
+                baseline_uncertain = True
             rtype = rec.get("type")
             p = rec.get("payload")
             if not isinstance(p, dict):
@@ -532,6 +552,10 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
             if rtype == "turn_context":
                 tid_raw = p.get("turn_id")
                 tid = tid_raw if isinstance(tid_raw, str) and tid_raw else (current or f"turn-{len(order)}")
+                if current is not None and tid != current and current in turns:
+                    prev_t = turns[current]
+                    if prev_t["outcome"] is not None and not prev_t["has_tokens"] and not prev_t["token_corrupt"]:
+                        baseline_uncertain = True
                 model = p.get("model") if isinstance(p.get("model"), str) else None
                 effort = p.get("effort") if isinstance(p.get("effort"), str) else None
                 if effort is None:
@@ -551,6 +575,10 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
             tid_opt = tid_raw if isinstance(tid_raw, str) and tid_raw else None
             if etype == "task_started":
                 tid = tid_opt or f"turn-{len(order)}"
+                if current is not None and tid != current and current in turns:
+                    prev_t = turns[current]
+                    if prev_t["outcome"] is not None and not prev_t["has_tokens"] and not prev_t["token_corrupt"]:
+                        baseline_uncertain = True
                 ensure(tid, ts_ms)
                 current = tid
             elif etype == "task_complete":
@@ -572,6 +600,8 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                 t["outcome"] = "aborted"
                 t["fcat"] = "aborted"
                 t["done"] = ts_ms
+                if not t["has_tokens"] and not t["token_corrupt"]:
+                    baseline_uncertain = True
             elif etype == "error":
                 tid = tid_opt or current
                 if tid is None:
@@ -654,7 +684,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         rows: list[dict[str, Any]] = []
         user_turns: list[tuple[int, str]] = []
         zero_tokens = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
-        rollout_has_tokens = last_total is not None
+        decode_damaged = scan_stats["decode_error"]
         for tid in order:
             t = turns[tid]
             start_ms = t["start"] if t["start"] is not None else t["done"]
@@ -663,27 +693,19 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
             if t["outcome"] is None or t["done"] is None:
                 continue
             ref = sanitize_external_model_ref(provider, t["model"], t["effort"], parse_ref=parse_ref)
-            if t["token_corrupt"]:
+            # Never fabricate zero tokens for terminal turns lacking observed usage (or when JSONL decoding failed).
+            if decode_damaged or t["token_corrupt"]:
                 turn_tokens: dict[str, int] | None = None
             elif t["has_tokens"]:
                 turn_tokens = t["tokens"]
-            elif t["outcome"] in ("failed", "aborted") and rollout_has_tokens:
-                turn_tokens = zero_tokens
             else:
                 turn_tokens = None
             if t["outcome"] == "failed":
                 # Keep error event IDs stable and distinct from a later recovery completion (`:done`),
-                # attributing only tokens consumed before each error so recovery never double-counts.
+                # attributing only observed tokens consumed before each error so recovery never double-counts.
                 err_items = t["errors"] or [(t["done"], t["fcat"] or "unknown", turn_tokens)]
                 for eidx, (err_ms, err_cat, err_tok) in enumerate(err_items):
-                    if t["token_corrupt"]:
-                        row_tok = None
-                    elif err_tok is not None:
-                        row_tok = err_tok
-                    elif rollout_has_tokens:
-                        row_tok = zero_tokens
-                    else:
-                        row_tok = None
+                    row_tok = None if (decode_damaged or t["token_corrupt"]) else err_tok
                     rows.append(
                         make_external_row(
                             client=self.client,
@@ -701,7 +723,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                 continue
             if t["errors"]:
                 for eidx, (err_ms, err_cat, err_tok) in enumerate(t["errors"]):
-                    if t["token_corrupt"]:
+                    if decode_damaged or t["token_corrupt"]:
                         row_tok = None
                     elif err_tok is not None:
                         row_tok = err_tok
@@ -757,9 +779,11 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         missing_parents: list[str] = []
         for sid, role in roots:
             if walk_to_root:
-                rid, missing_parent = self._walk_up(sid, idx, store)
+                rid, missing_parent, depth_truncated = self._walk_up(sid, idx, store)
                 if missing_parent:
                     missing_parents.append(self.key(missing_parent))
+                if depth_truncated:
+                    scan_truncated = True
             else:
                 rid = sid
             if all(rid != r for r, _ in resolved):
@@ -777,6 +801,8 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                 meta = self._read_meta(fpath, store)
                 if meta is not None:
                     metas[sid] = meta
+                else:
+                    scan_truncated = True
         children_of: dict[str, list[str]] = defaultdict(list)
         for sid, meta in metas.items():
             if meta.get("parent_id") and not meta.get("internal"):
