@@ -825,15 +825,20 @@ def test_doctor_reports_stale_repo_attachments_and_managed_skill_link_drift(tmp_
     base_att.pop(str(repo_b.resolve()), None)
     repo_a_key = str(repo_a.resolve())
 
-    # 9a. Traversal-style profile ID fails both global and --repo doctor even with healthy symlink
+    # 9a. Traversal-style and >255-byte profile IDs fail both global and --repo doctor even with healthy symlink
+    from lib.toolkit.doctor import _is_valid_profile_id
+
+    assert _is_valid_profile_id("p" * 255) is True
+    assert _is_valid_profile_id("p" * 256) is False
     trav_att = json.loads(json.dumps(base_att))
-    trav_att[repo_a_key]["profiles"] = ["../profiles/science"]
+    trav_att[repo_a_key]["profiles"] = ["../profiles/science", "p" * 256]
     paths.attachments_file.write_text(json.dumps(trav_att, indent=2) + "\n", encoding="utf-8")
     d_trav_global = run_doctor(paths, check_opencode_cli=False)
     assert not d_trav_global["ok"]
     assert any("Malformed profiles list" in i for i in d_trav_global["issues"])
     d_trav_repo = run_doctor(paths, repo=repo_a, check_opencode_cli=False)
     assert not d_trav_repo["ok"]
+    assert set(d_trav_repo.keys()) == {"ok", "issues", "warnings", "info"}
     assert any("Malformed profiles list" in i for i in d_trav_repo["issues"])
 
     # 9b. Managed-path entry missing or mismatched `profile` fails doctor even with healthy symlink

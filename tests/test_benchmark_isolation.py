@@ -1260,7 +1260,10 @@ def test_stage0_docs_mcp_probe_isolation_protocol_and_fail_closed(tmp_path: Path
         elif tok == "--chdir":
             chdir_target = bwrap_opts[idx + 1]
             idx += 2
-        elif tok in ("--tmpfs", "--proc", "--dev", "--dir", "--unsetenv"):
+        elif tok == "--unsetenv":
+            setenvs.pop(bwrap_opts[idx + 1], None)
+            idx += 2
+        elif tok in ("--tmpfs", "--proc", "--dev", "--dir"):
             idx += 2
         else:
             assert tok in ("--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net", "--clearenv"), (

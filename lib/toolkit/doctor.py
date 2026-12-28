@@ -44,10 +44,11 @@ def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> 
 
 
 def _is_valid_profile_id(profile: Any) -> bool:
-    """Match attach_profile's basename-only profile ID validation (no traversal or NULs)."""
+    """Match attach_profile's basename-only profile ID validation (no traversal, NULs, or >255B)."""
     return (
         isinstance(profile, str)
         and bool(profile)
+        and len(profile.encode("utf-8")) <= 255
         and "/" not in profile
         and "\\" not in profile
         and "\x00" not in profile
@@ -78,9 +79,8 @@ def _validate_attached_rel_path(check_root: Path, rel_posix: str) -> str | None:
             if cur.is_symlink():
                 return f"symlinked parent directory {cur}"
         parent = (check_root / rel).parent
-        if parent.exists():
-            if not parent.resolve().is_relative_to(check_root.resolve()):
-                return f"parent escapes repository boundary: {parent.resolve()}"
+        if parent.exists() and not parent.resolve().is_relative_to(check_root.resolve()):
+            return f"parent escapes repository boundary: {parent.resolve()}"
     except OSError as exc:
         return f"could not inspect parent directory for {rel_posix}: {exc}"
     return None
