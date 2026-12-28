@@ -1935,6 +1935,48 @@ def test_check_delivery_state_security_edge_cases(tmp_path: Path, monkeypatch, c
     assert rename_during_res["ok"] is False
     assert any("worktree root changed during inspection" in err for err in rename_during_res["errors"])
 
+    # 1c-nonies. Status-time swap-and-restore on external GIT_WORK_TREE (with relative GIT_DIR):
+    # replacing the external worktree with an empty dir during `git status` and restoring it before
+    # post-status validation must still inspect the held descriptor and catch the secret.
+    sar_repo = tmp_path / "swap-restore-repo"
+    _init_disposable_repo(sar_repo)
+    sar_wt = tmp_path / "swap-restore-wt"
+    sar_wt.mkdir()
+    (sar_wt / "secret.txt").write_text(f"token={synthetic_secret}\n", encoding="utf-8")
+    sar_empty = tmp_path / "swap-restore-empty"
+    sar_empty.mkdir()
+    sar_moved = tmp_path / "swap-restore-moved"
+
+    for var in _GIT_ENV_STRIP:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_DIR", ".git")
+    monkeypatch.setenv("GIT_WORK_TREE", str(sar_wt))
+    real_run_git_sar = check_delivery_state._run_git
+    sar_swapped = False
+
+    def swap_and_restore_during_status(repo_arg: Path, args: list[str], *a, **kw):
+        nonlocal sar_swapped
+        if not sar_swapped and args and args[0] == "status":
+            sar_swapped = True
+            sar_wt.rename(sar_moved)
+            sar_empty.rename(sar_wt)
+            try:
+                return real_run_git_sar(repo_arg, args, *a, **kw)
+            finally:
+                sar_wt.rename(sar_empty)
+                sar_moved.rename(sar_wt)
+        return real_run_git_sar(repo_arg, args, *a, **kw)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", swap_and_restore_during_status)
+    sar_res = check_delivery_state.inspect_delivery_state(sar_repo)
+    monkeypatch.undo()
+    assert sar_swapped is True
+    assert sar_res["ok"] is False
+    assert sar_res["errors"] == []
+    assert "secret.txt" in sar_res["secret_hits"]
+
     # 1d. Directory-valued status entry (e.g. tracked file replaced by a directory) does not crash
     # scanning and still emits valid JSON while scanning remaining files.
     dir_entry_repo = tmp_path / "dir-entry-repo"

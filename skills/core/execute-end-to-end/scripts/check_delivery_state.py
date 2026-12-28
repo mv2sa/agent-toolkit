@@ -288,19 +288,56 @@ def inspect_delivery_state(repo: Path) -> dict:
                             root_id = opened_id
 
         pinned_env: dict[str, str] | None = None
-        if env_work_tree is not None and scan_root is not None:
-            pinned_env = {**os.environ, "GIT_WORK_TREE": os.fsdecode(scan_root)}
+        git_cwd_fd = initial_fd
+        if env_work_tree is not None and root_fd is not None and root_binding_err is None:
+            if not hasattr(os, "fchdir"):
+                root_binding_err = (
+                    "cannot bind external GIT_WORK_TREE to retained directory descriptor on this platform"
+                )
+            else:
+                git_dir_proc, git_dir_err = _run_git(
+                    repo,
+                    ["rev-parse", "--absolute-git-dir"],
+                    cwd_fd=initial_fd,
+                )
+                raw_git_dir = (
+                    _strip_git_line_ending(git_dir_proc.stdout)
+                    if git_dir_proc is not None
+                    else b""
+                )
+                if git_dir_err is not None or not raw_git_dir:
+                    root_binding_err = (
+                        git_dir_err or "git rev-parse --absolute-git-dir returned empty path"
+                    )
+                else:
+                    pinned_env = dict(os.environ)
+                    pinned_env["GIT_DIR"] = os.fsdecode(raw_git_dir)
+                    pinned_env["GIT_WORK_TREE"] = "."
+                    for env_var in ("GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"):
+                        val = pinned_env.get(env_var)
+                        if val and not Path(val).is_absolute():
+                            pinned_env[env_var] = os.fsdecode(repo / val)
+                    alt_objs = pinned_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                    if alt_objs:
+                        resolved_alts = [
+                            os.fsdecode(repo / part) if part and not Path(part).is_absolute() else part
+                            for part in alt_objs.split(os.pathsep)
+                        ]
+                        pinned_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(
+                            resolved_alts
+                        )
+                    git_cwd_fd = root_fd
 
         status, status_err = _run_git(
             repo,
             ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            cwd_fd=initial_fd,
+            cwd_fd=git_cwd_fd,
             env=pinned_env,
         )
         branches, branches_err = _run_git(
             repo,
             ["branch", "--no-column", "--format=%(refname:short)"],
-            cwd_fd=initial_fd,
+            cwd_fd=git_cwd_fd,
             env=pinned_env,
         )
 
