@@ -543,6 +543,24 @@ def test_cli_attach_supports_all_profiles_and_rejects_traversal(tmp_path: Path):
     )
     assert ".opencode/skills/blender-modeling" in json.loads(p_bl.stdout)["attached"]
 
+    ui_repo = tmp_path / "ui-repo"
+    ui_repo.mkdir()
+    ui = ui_repo / ".opencode/skills/ui-clarity"
+    assert not (paths.opencode_config_dir / "skills/ui-clarity").exists()
+    result = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fake_home), "attach", "--profile", "ui", str(ui_repo)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout)["attached"] == [".opencode/skills/ui-clarity"]
+    assert ui.is_symlink()
+    assert (ui / "SKILL.md").read_bytes() == (REPO_ROOT / "skills/profiles/ui/ui-clarity/SKILL.md").read_bytes()
+    assert not (paths.opencode_config_dir / "skills/ui-clarity").exists()
+    assert not (vec_repo / ".opencode/skills/ui-clarity").exists()
+    detach_profile(paths, ui_repo, profile="ui")
+    assert not ui.is_symlink()
+
     for bad_profile in ("nonexistent", "../core", "a/b"):
         bad = subprocess.run(
             [sys.executable, str(cli), "--home", str(fake_home), "attach", "--profile", bad_profile, str(bl_repo)],

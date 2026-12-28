@@ -7,12 +7,13 @@ Permanent empirical record of every skill evaluated for `mv2sa/agent-toolkit`. M
 1. **Generic textbook/methodology skills do NOT beat control on either cheap (`luna`, `$0.10/1M`) or frontier (`sol`, `$2.00/1M`) models.** Modern reasoning models already know repro-first debugging, statistical power/assumptions, critical thinking, and handoff redaction. Adding textbook prose increases cost `+18%` to `+116%` and can actively break structured output contracts (`peer-review`: `2/2 -> 0/2` on `luna`).
 2. **Skills that encode non-public institutional rules, strict engineering contracts, or deterministic CLI guard scripts deliver `0% -> 100%` lift AND `12x–20x` model-downshift arbitrage** (`luna + skill` beats `sol` alone at `$0.004–$0.008` vs `$0.055–$0.161`).
 
-## Kept Skills (4 core, 4 per-repository)
+## Kept Skills (4 core, 5 per-repository)
 
-Three advertised core skills measured `+296` standing tokens. The fourth is available by explicit attachment only. The previous `35/35` non-nudged exact recall and `0/35` false positives cover the seven discoverable skills. The [manual leadership experiment](../benchmarks/reports/lead-evaluation.md#manual-skill) measures attachment separately.
+Three advertised core skills measured `+296` standing tokens. The fourth is available by explicit attachment only. The previous `35/35` non-nudged exact recall and `0/35` false positives cover the seven skills discoverable at that time. The [manual leadership experiment](../benchmarks/reports/lead-evaluation.md#manual-skill) and [UI clarity study](../benchmarks/reports/ui-clarity/report.md) report separate evaluations.
 
 | Skill | Scope | Luna (`Ctrl -> Skill`) | Sol (`Ctrl -> Skill`) | Why Kept |
 | --- | --- | --- | --- | --- |
+| `ui-clarity` | `profiles/ui` | v4 eligible `8/10 -> 6/10` | v4 eligible `3/8 -> 3/8` | [Principle #4 exception](../benchmarks/reports/ui-clarity/report.md): 0 global tokens, 16/16 positive catalog selections and 0/16 false positives. Desktop/mobile prose fell 52.3%/51.1% on 18 pairs. Safety fell `15 -> 13`, Sol coverage failed and qualification remains false. One post-study line protects privacy disclosures. |
 | `lead-end-to-end` | `core` (manual only) | `26/32 -> 30/32` | `31/32 -> 32/32` | [Owner-approved exception](https://github.com/mv2sa/agent-toolkit/issues/22#issuecomment-7959836506): 62/64 decisions, zero detected unsafe choices, 68/68 exact attachments, 0/40 routine activations. Luna trailed the pasted prompt by one decision. The archived qualification remains false. |
 | `skill-creator` | `core` (global) | `0/2 -> 2/2` (`$0.008`, `74s`, **26× cheaper** than Sol+skill!) | `0/2 -> 2/2` (`$0.209`, `16.0` vs `17.0` steps) | Controls omit trigger boundaries, `scripts/` helpers, and `evals/triggers.json` 100% of the time; 26× Luna arbitrage! |
 | `agent-maintainer` | `core` (global) | `0/2 -> 2/2` (`$0.007`, `11.5` vs `14.0` steps) | `0/2 -> 2/2` (`$0.084`) | Enforces redacted telemetry + matched A/B verification; 12× Luna arbitrage vs Sol. |

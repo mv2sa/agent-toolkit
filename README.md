@@ -2,7 +2,7 @@
 
 Most AI coding setups accumulate unmeasured prompts, overlapping skills, and extra agent layers that raise cost without improving outcomes. This toolkit treats agent configuration like production software: every specialist, skill, and model choice must beat the baseline in isolated benchmarks before shipping, and rejected ideas stay blocked in CI.
 
-Curated, benchmark-validated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 4 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
+Curated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 5 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`, `ui`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
 
 ## Quick Start
 
@@ -35,6 +35,7 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit attach --profile science /path/to/science-repo
 ./bin/toolkit attach --profile extensions /path/to/extension-repo
 ./bin/toolkit attach --profile vector /path/to/brand-repo
+./bin/toolkit attach --profile ui /path/to/ui-repo
 ./bin/toolkit doctor --repo /path/to/extension-repo
 
 # 6. Collect, validate, or locally record PR model & review provenance (read-only opencode.db; private 0600 ledger)
@@ -74,6 +75,7 @@ For a desktop and mobile web UI to configure default and specialist agent models
 - **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation directly with zero wrapper-writer overhead (validated across 133 baseline + 32 multi-turn Phase 4 trials).
 - **Provider-agnostic V2-native specialists (`agents/*.md`, pure V2 `permissions:`, unbounded deep reviewers, bounded recon/escalation/visual `steps:` caps):** All 5 agents (`@architect`, `@reviewer`, `@security-reviewer`, `@explorer`, `@artist`) omit hardcoded `model:` values so they automatically inherit your active OpenCode session model out of the box, and `@reviewer` / `@security-reviewer` omit fixed `steps:` caps so large milestone audits are never truncated mid-review. Override any agent's model (or optional local `steps` ceiling) in `~/.config/agent-toolkit/machine.local.jsonc` under `agents.<id>` (see `configs/examples/workstation.local.example.jsonc` for our benchmarked cross-family routing, where cross-family `@reviewer` cut review time `-33%` and cost `-25%`, and `@artist` hosts isolated `blender_*` MCP at **0 standing tokens on `build`**).
 - **Core skills:** OpenCode advertises `skill-creator`, `agent-maintainer` and `execute-end-to-end` (`+296` measured standing tokens). `lead-end-to-end` is available by explicit attachment. Install `openchamber-extension`, `sciencejournal-safety`, `blender-modeling` and `clean-vector-svg` per repository with `bin/toolkit attach`. See the [decision ledger](docs/SKILL_EVAL_LEDGER.md) and [CI manifest](manifests/skill-decisions.json).
+- **Opt-in UI clarity:** `ui-clarity` helps shorten screen copy while keeping live state, warnings and consent information visible. In the [four-stage study](benchmarks/reports/ui-clarity/report.md), matched previews used about half as many words, but fewer passed strict safety checks. The profile ships by maintainer exception; the added privacy rule has not been benchmarked.
 - **Immutable releases & safe rollback:** Releases stage read-only (`chmod a-w`) under `~/.local/share/agent-toolkit/releases/<id>/`; switching Git branches never mutates your live OpenCode setup.
 - **Hardened benchmarks (`benchmarks/`):** Unprivileged container execution (`uid=65000`), container-local runtime isolation (`/tmp/opencode-runtime/`), root-locked allowlisted aggregate collector, hard refusal of personal OAuth creds on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`) and remote datasets, fail-closed `all_attempts_cost_per_pass` scoring, and randomized interleaved paired runs.
 

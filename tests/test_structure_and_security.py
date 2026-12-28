@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -15,8 +16,10 @@ sys.path.insert(0, str(REPO_ROOT / "skills/core/agent-maintainer/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/science/sciencejournal-safety/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/extensions/openchamber-extension/scripts"))
 sys.path.insert(0, str(REPO_ROOT / "skills/profiles/vector/clean-vector-svg/scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills/profiles/ui/ui-clarity/scripts"))
 
 from audit_svg_topology import audit_svg  # noqa: E402
+from check_checklist import check_body  # noqa: E402
 from check_extension_repo import inspect_extension_repo  # noqa: E402
 from lib.toolkit.config_merge import load_jsonc, validate_v2_policies  # noqa: E402
 from sj_audit_guard import evaluate_audit_request  # noqa: E402
@@ -134,6 +137,27 @@ def test_all_skills_valid_and_core_budget_enforced():
             union = len(desc_tokens[a] | desc_tokens[b]) or 1
             jaccard = inter / union
             assert jaccard < 0.55, f"High trigger overlap ({jaccard:.2f}) between {a} and {b}"
+
+
+def test_ui_clarity_preserves_evaluated_trigger_and_abstract_checklist():
+    skill = REPO_ROOT / "skills/profiles/ui/ui-clarity"
+    raw = (skill / "SKILL.md").read_bytes()
+    fields, body = parse_frontmatter(raw.decode())
+    assert set(fields) == {"name", "description"}
+    assert fields["name"] == skill.name
+    study = json.loads((REPO_ROOT / "benchmarks/reports/ui-clarity/summary.json").read_text(encoding="utf-8"))
+    front = raw[:raw.index(b"\n---\n") + 5]
+    assert hashlib.sha256(front).hexdigest() == study["frontmatter_sha256"]
+    guard = (b"Keep privacy and data-handling disclosures visible before consent. "
+             b"Never hide them inside a collapsed section.\n")
+    assert raw.count(guard) == 1
+    assert hashlib.sha256(raw.replace(guard, b"")).hexdigest() == study["v4"]["evaluated_skill_sha256"]
+    check_body(body)
+    fixture = json.loads((skill / "evals/triggers.json").read_text(encoding="utf-8"))
+    assert fixture["skill"] == skill.name
+    assert len({case["prompt"] for case in fixture["cases"]}) == 16
+    for expected in (True, False):
+        assert sum(case["should_trigger"] is expected for case in fixture["cases"]) == 8
 
 
 def test_upstream_manifest_and_licenses():
