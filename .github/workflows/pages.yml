@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# Supersede the previous build as well as its deployment on the same ref.
+concurrency:
+  group: field-notes-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
