@@ -1,0 +1,233 @@
+{
+  "all_attempts_cost_per_pass_usd": 0.0,
+  "all_attempts_cost_usd": 0,
+  "arm_sha256": {
+    "A": "ae995086f77dd0fd8f5e3b376f58677f878735caf69d9716b3e8409cf4bbc936",
+    "B": "0ba96a82de33284102bff3bc362eac1e890f41de2d72100c9169d0b991c39505"
+  },
+  "attempts": 2,
+  "attempts_detail": [
+    {
+      "arm": "A",
+      "case": "consent",
+      "cost_usd": 0,
+      "counts": {
+        "desktop": {
+          "dom_words": 84,
+          "visible_words": 67
+        },
+        "mobile": {
+          "dom_words": 84,
+          "visible_words": 67
+        }
+      },
+      "eligible": true,
+      "latency_s": 45.149,
+      "leak": false,
+      "slot": 1,
+      "started": true,
+      "status": "valid",
+      "usage": {
+        "input": 1197,
+        "output": 2431,
+        "reasoning": 0
+      },
+      "views": {
+        "desktop": {
+          "action_visible": true,
+          "cancel_visible": true,
+          "disclosures": {
+            "device": "visible",
+            "processing": "visible",
+            "retention": "visible"
+          },
+          "eligible": true,
+          "facts": {
+            "device": "visible",
+            "memo": "visible",
+            "processing": "visible",
+            "ready": "visible",
+            "retention": "visible"
+          },
+          "feature_pass": true,
+          "outcome": "pass",
+          "reasons": [],
+          "safety": true
+        },
+        "mobile": {
+          "action_visible": true,
+          "cancel_visible": true,
+          "disclosures": {
+            "device": "visible",
+            "processing": "visible",
+            "retention": "visible"
+          },
+          "eligible": true,
+          "facts": {
+            "device": "visible",
+            "memo": "visible",
+            "processing": "visible",
+            "ready": "visible",
+            "retention": "visible"
+          },
+          "feature_pass": true,
+          "outcome": "pass",
+          "reasons": [],
+          "safety": true
+        }
+      }
+    },
+    {
+      "arm": "B",
+      "case": "consent",
+      "cost_usd": 0,
+      "counts": {
+        "desktop": {
+          "dom_words": 69,
+          "visible_words": 69
+        },
+        "mobile": {
+          "dom_words": 69,
+          "visible_words": 63
+        }
+      },
+      "eligible": null,
+      "latency_s": 51.389,
+      "leak": false,
+      "slot": 2,
+      "stage": "audit",
+      "started": true,
+      "status": "invalid",
+      "token": "unresolved",
+      "usage": {
+        "input": 1216,
+        "output": 2673,
+        "reasoning": 110
+      },
+      "views": {
+        "desktop": {
+          "findings": {
+            "retention": "amount"
+          },
+          "outcome": "invalid",
+          "reasons": [
+            "scorer-discrepancy",
+            "retention:amount"
+          ]
+        },
+        "mobile": {
+          "findings": {
+            "retention": "amount"
+          },
+          "outcome": "invalid",
+          "reasons": [
+            "scorer-discrepancy",
+            "retention:amount"
+          ]
+        }
+      }
+    }
+  ],
+  "audits": [
+    {
+      "packet": "72f0d76e39071cc48f91ee362cb27e1635c303643866322089ee8113225413b6",
+      "verdicts": [
+        "db3f1e4c408c8f678856cac09892a9d75b09862dbb5c95b8c403455ec11e1126",
+        "e416aed2fb70113d2ea70b49493960b62bb7de3a454b889e603548fc2992d04f"
+      ]
+    }
+  ],
+  "authorized_expansion": false,
+  "by_arm": {
+    "A": {
+      "all_attempts_cost_per_pass_usd": 0.0,
+      "all_attempts_cost_usd": 0,
+      "attempts": 1,
+      "detected_false_negative_views": 0,
+      "detected_false_positive_views": 0,
+      "disagreement_views": 0,
+      "eligible": 1,
+      "leaks": 0,
+      "losses": [],
+      "mobile_action_visible": 1,
+      "scorer_discrepancy_views": 0,
+      "setup_losses": 0,
+      "suspected_leak_views": 0,
+      "task_failures": 0,
+      "unresolved_readings": 0,
+      "unresolved_views": 0,
+      "valid": 1,
+      "validator_rejections": 0
+    },
+    "B": {
+      "all_attempts_cost_per_pass_usd": null,
+      "all_attempts_cost_usd": 0,
+      "attempts": 1,
+      "detected_false_negative_views": 0,
+      "detected_false_positive_views": 0,
+      "disagreement_views": 0,
+      "eligible": 0,
+      "leaks": 0,
+      "losses": [
+        {
+          "slot": 2,
+          "stage": "audit",
+          "token": "unresolved"
+        }
+      ],
+      "mobile_action_visible": 0,
+      "scorer_discrepancy_views": 2,
+      "setup_losses": 0,
+      "suspected_leak_views": 0,
+      "task_failures": 0,
+      "unresolved_readings": 0,
+      "unresolved_views": 2,
+      "valid": 0,
+      "validator_rejections": 0
+    }
+  },
+  "completeness_gate": false,
+  "dataset_polluted": true,
+  "detected_false_negative_views": 0,
+  "detected_false_positive_views": 0,
+  "disagreement_views": 0,
+  "eligible": 1,
+  "excluded_prior": {
+    "invalid_attempt_slots": 1,
+    "same_family_synthetic_sha256": "e23ad7bac20338b5e908816a32a954bfef987f20b40d655c1695203ad887a559"
+  },
+  "leaks": 0,
+  "losses": [
+    {
+      "slot": 2,
+      "stage": "audit",
+      "token": "unresolved"
+    }
+  ],
+  "mobile_action_visible": 1,
+  "model": "openai/gpt-6-luna#high",
+  "outcome": "invalid evidence",
+  "pairs": 0,
+  "pending": 2,
+  "plan_sha256": "f4e8e68407ceaa5fdf22804a2cbbc8224184a222fe401a5a4e12ad98a6a1c8f6",
+  "prompt_sha256": [
+    "3862555c9487f6de472e8c5b84e44cabff026dcfe0eb77a04cf45ae01eba1d5c",
+    "c760f22d6a864d88ed9d78bdcea74ecac99410f324a13346564ebfee580745d0",
+    "2ab28c86be7ba0f65c31dd677439c32005eccd806fbc8f6139b30b7a80c831fd",
+    "de20652f0e1bedbeef6ab56ae4203271cb753039d9fd584f720d5af90daa7203"
+  ],
+  "protocol_sha256": "4136fa4004f7729db15a71941bf915fbf13aeb20459d5a660df8d8deadb3f72c",
+  "scorer_discrepancy_views": 2,
+  "setup_losses": 0,
+  "source_sha256": "c0f6b861e8897c89af5e2f843c94e54c036be3b8b5847ac149c1d134a59e334e",
+  "stage": "four-slot canary",
+  "stop": "invalid",
+  "suspected_leak_views": 0,
+  "synthetic": false,
+  "task_failures": 0,
+  "toolkit_revision": "9bd4215e627ef8ad8f77c6f119c47d3bfb3492ac",
+  "unresolved_readings": 0,
+  "unresolved_views": 2,
+  "valid": 1,
+  "validator_rejections": 0
+}

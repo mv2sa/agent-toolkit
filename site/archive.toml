@@ -290,5 +290,5 @@ title = "What did the shorter interface leave out?"
 finding = "The final matched previews used about half as many words, but fewer passed the safety and eligibility checks. One design put privacy information behind a disclosure before consent."
 context = "An early text-only decision task was near ceiling. Three subsequent stages evaluated rendered screens. The word totals below are sums within matched pairs, not averages per screen. Invalid outputs reduced coverage; the final stage retained 37 of 40 outputs and 18 complete pairs."
 decision = "Treat visible consent information as part of the feature."
-decision_detail = "Qualification failed. The skill shipped only as an opt-in profile by maintainer exception. Its added privacy instruction has not been measured. The published rerun plan is not another set of results."
+decision_detail = "Qualification failed. The skill shipped only as an opt-in profile by maintainer exception. The privacy instruction was added after these four stages. This archive covers the original study through v4."
 runs = [["ui-clarity", "Matched screen outcomes and the failed safety gate"]]

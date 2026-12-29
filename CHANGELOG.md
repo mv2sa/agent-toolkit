@@ -4,6 +4,7 @@ All notable changes to `mv2sa/agent-toolkit` are documented here.
 
 ## [Unreleased]
 ### Added
+- [UI clarity v5 results](benchmarks/reports/ui-clarity/README.md). The canary stopped after one valid consent pair when the screen with the added privacy line omitted the device-only disclosure on desktop and mobile. Qualification remains failed.
 - Expanded Field Notes with a [Lean delegation study](https://mv2sa.github.io/agent-toolkit/studies/lean-delegation/), a [stained-glass repair study](https://mv2sa.github.io/agent-toolkit/studies/stained-glass-svg/), and grouped comparisons from the historical benchmark archive.
 - [Agent Toolkit Field Notes](https://mv2sa.github.io/agent-toolkit/), a research publication featuring the checklist review study, a topic index, and figures generated from pinned benchmark evidence.
 - [Manual-only `$lead-end-to-end`](skills/core/lead-end-to-end/SKILL.md) for multi-milestone roadmaps, with a board checker, dispatch template and [portable prompt](prompts/master-lead-prompt.md). Select it in OpenChamber's skill picker. The [owner-approved exception](benchmarks/reports/lead-evaluation.md#manual-skill) covers explicit invocation only. Automatic discovery remains disabled.

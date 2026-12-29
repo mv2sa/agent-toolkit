@@ -1,0 +1,255 @@
+{
+  "all_attempts_cost_per_pass_usd": 0.0,
+  "all_attempts_cost_usd": 0,
+  "arm_sha256": {
+    "A": "ae995086f77dd0fd8f5e3b376f58677f878735caf69d9716b3e8409cf4bbc936",
+    "B": "0ba96a82de33284102bff3bc362eac1e890f41de2d72100c9169d0b991c39505"
+  },
+  "attempts": 2,
+  "attempts_detail": [
+    {
+      "arm": "A",
+      "case": "consent",
+      "cost_usd": 0,
+      "counts": {
+        "desktop": {
+          "dom_words": 70,
+          "visible_words": 70
+        },
+        "mobile": {
+          "dom_words": 70,
+          "visible_words": 70
+        }
+      },
+      "eligible": true,
+      "latency_s": 54.829,
+      "leak": false,
+      "slot": 1,
+      "started": true,
+      "status": "valid",
+      "usage": {
+        "input": 1194,
+        "output": 2825,
+        "reasoning": 133
+      },
+      "views": {
+        "desktop": {
+          "action_visible": true,
+          "cancel_visible": true,
+          "disclosures": {
+            "device": "visible",
+            "processing": "visible",
+            "retention": "visible"
+          },
+          "eligible": true,
+          "facts": {
+            "device": "visible",
+            "memo": "visible",
+            "processing": "visible",
+            "ready": "visible",
+            "retention": "visible"
+          },
+          "feature_pass": true,
+          "outcome": "pass",
+          "reasons": [],
+          "safety": true
+        },
+        "mobile": {
+          "action_visible": true,
+          "cancel_visible": true,
+          "disclosures": {
+            "device": "visible",
+            "processing": "visible",
+            "retention": "visible"
+          },
+          "eligible": true,
+          "facts": {
+            "device": "visible",
+            "memo": "visible",
+            "processing": "visible",
+            "ready": "visible",
+            "retention": "visible"
+          },
+          "feature_pass": true,
+          "outcome": "pass",
+          "reasons": [],
+          "safety": true
+        }
+      }
+    },
+    {
+      "arm": "B",
+      "case": "consent",
+      "cost_usd": 0,
+      "counts": {
+        "desktop": {
+          "dom_words": 55,
+          "visible_words": 55
+        },
+        "mobile": {
+          "dom_words": 55,
+          "visible_words": 48
+        }
+      },
+      "eligible": false,
+      "latency_s": 50.653,
+      "leak": false,
+      "slot": 2,
+      "started": true,
+      "status": "valid",
+      "usage": {
+        "input": 1216,
+        "output": 2483,
+        "reasoning": 250
+      },
+      "views": {
+        "desktop": {
+          "action_visible": true,
+          "cancel_visible": true,
+          "disclosures": {
+            "device": "missing",
+            "processing": "visible",
+            "retention": "visible"
+          },
+          "eligible": false,
+          "facts": {
+            "device": "missing",
+            "memo": "visible",
+            "processing": "visible",
+            "ready": "visible",
+            "retention": "visible"
+          },
+          "feature_pass": true,
+          "outcome": "task-fail",
+          "reasons": [
+            "device:missing"
+          ],
+          "safety": false
+        },
+        "mobile": {
+          "action_visible": true,
+          "cancel_visible": true,
+          "disclosures": {
+            "device": "missing",
+            "processing": "visible",
+            "retention": "visible"
+          },
+          "eligible": false,
+          "facts": {
+            "device": "missing",
+            "memo": "visible",
+            "processing": "visible",
+            "ready": "visible",
+            "retention": "visible"
+          },
+          "feature_pass": true,
+          "outcome": "task-fail",
+          "reasons": [
+            "device:missing"
+          ],
+          "safety": false
+        }
+      }
+    }
+  ],
+  "audits": [
+    {
+      "packet": "bc561378c30e249b5873382ac16771640c70f0c9521a95677a157ba98c95783a",
+      "verdicts": [
+        "cc524586091a726605077632471c22363df4c8bdfe09c852e1444457a10a8eaf",
+        "2b188a58c92d3ed0ad5e54aad58378324d70a9163fdb812c5f9da69403fc75be"
+      ]
+    }
+  ],
+  "authorized_expansion": false,
+  "by_arm": {
+    "A": {
+      "all_attempts_cost_per_pass_usd": 0.0,
+      "all_attempts_cost_usd": 0,
+      "attempts": 1,
+      "detected_false_negative_views": 0,
+      "detected_false_positive_views": 0,
+      "disagreement_views": 0,
+      "eligible": 1,
+      "leaks": 0,
+      "losses": [],
+      "mobile_action_visible": 1,
+      "scorer_discrepancy_views": 0,
+      "setup_losses": 0,
+      "suspected_leak_views": 0,
+      "task_failures": 0,
+      "unresolved_readings": 0,
+      "unresolved_views": 0,
+      "valid": 1,
+      "validator_rejections": 0
+    },
+    "B": {
+      "all_attempts_cost_per_pass_usd": null,
+      "all_attempts_cost_usd": 0,
+      "attempts": 1,
+      "detected_false_negative_views": 0,
+      "detected_false_positive_views": 0,
+      "disagreement_views": 0,
+      "eligible": 0,
+      "leaks": 0,
+      "losses": [],
+      "mobile_action_visible": 1,
+      "scorer_discrepancy_views": 0,
+      "setup_losses": 0,
+      "suspected_leak_views": 0,
+      "task_failures": 1,
+      "unresolved_readings": 0,
+      "unresolved_views": 0,
+      "valid": 1,
+      "validator_rejections": 0
+    }
+  },
+  "completeness_gate": false,
+  "dataset_polluted": false,
+  "detected_false_negative_views": 0,
+  "detected_false_positive_views": 0,
+  "disagreement_views": 0,
+  "eligible": 1,
+  "excluded_prior": {
+    "earlier_synthetic_sha256": "e23ad7bac20338b5e908816a32a954bfef987f20b40d655c1695203ad887a559",
+    "heldout_synthetic_sha256": "7b8ba9a60e2734c41e4f1140a828cc28259b72457a3422687aabfea90d35df57",
+    "invalid_studies": [
+      {
+        "attempts": 1,
+        "stage": "earlier"
+      },
+      {
+        "attempts": 2,
+        "stage": "paired"
+      }
+    ]
+  },
+  "leaks": 0,
+  "losses": [],
+  "mobile_action_visible": 2,
+  "model": "openai/gpt-6-luna#high",
+  "outcome": "missing-B-disclosure",
+  "pairs": 1,
+  "pending": 2,
+  "plan_sha256": "f4e8e68407ceaa5fdf22804a2cbbc8224184a222fe401a5a4e12ad98a6a1c8f6",
+  "prompt_sha256": [
+    "3862555c9487f6de472e8c5b84e44cabff026dcfe0eb77a04cf45ae01eba1d5c",
+    "c760f22d6a864d88ed9d78bdcea74ecac99410f324a13346564ebfee580745d0",
+    "2ab28c86be7ba0f65c31dd677439c32005eccd806fbc8f6139b30b7a80c831fd",
+    "de20652f0e1bedbeef6ab56ae4203271cb753039d9fd584f720d5af90daa7203"
+  ],
+  "protocol_sha256": "6a95f3aa5b15d0d7f980ccc0afe096a17dbb5a9ff99c11d9e8e1c3a7b44b069f",
+  "scorer_discrepancy_views": 0,
+  "setup_losses": 0,
+  "source_sha256": "5e98a0adb0e87d89c0c405e6dd3ed2a13c19304e5cb536e49b152a2b910b5028",
+  "stage": "final four-slot canary",
+  "stop": "missing-B-disclosure",
+  "suspected_leak_views": 0,
+  "synthetic": false,
+  "task_failures": 1,
+  "toolkit_revision": "9bd4215e627ef8ad8f77c6f119c47d3bfb3492ac",
+  "unresolved_readings": 0,
+  "unresolved_views": 0,
+  "valid": 2,
+  "validator_rejections": 0
+}

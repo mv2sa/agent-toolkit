@@ -11,7 +11,7 @@
       "local_path": "skills/profiles/ui/ui-clarity",
       "luna_result": "v4 matched eligibility 8/10 -> 6/10, safety 9/10 -> 7/10; catalog selection 8/8 positive, 0/8 false positives.",
       "sol_result": "v4 matched eligibility 3/8 -> 3/8, safety 6/8 -> 6/8; catalog selection 8/8 positive, 0/8 false positives. Three invalid SVG outputs failed coverage.",
-      "rationale": "Maintainer exception to Repository Principle #4 for an opt-in profile with zero global tokens. Desktop/mobile prose fell 52.3%/51.1% across 18 pairs. Qualification remains false (dataset_polluted=true). The pre-consent privacy guard was added after scoring without a rerun. See benchmarks/reports/ui-clarity/report.md."
+      "rationale": "Maintainer exception to Repository Principle #4 for an opt-in profile with zero global tokens. Desktop/mobile prose fell 52.3%/51.1% across 18 v4 pairs. V4 failed qualification (dataset_polluted=true). The separate v5 canary stopped after one valid consent pair: the screen with the added privacy line omitted the device-only disclosure in both views. Qualification remains false. See benchmarks/reports/ui-clarity/README.md."
     },
     {
       "id": "openchamber-extension",
