@@ -143,8 +143,9 @@ def article(study):
     toc.extend([("decision", "What changed"), ("sources", "Evidence &amp; setup")])
     anchors = "".join(f'<li><a href="#{key}">{title}</a></li>' for key, title in toc)
     if "runs" in study:
-        setup = ("These tables use the public evidence linked under each comparison. "
-                 "Model routes, task definitions and historical evaluation conditions belong to the individual runs.")
+        setup = ("Each comparison links its results and the evaluation setup preserved with them. "
+                 "A shared runner shows how trials were executed; it may not include every historical task or setting. "
+                 "Where a runner was not archived, the link identifies the retained policy or fixtures.")
         if "reference" in study:
             reference = f'{REPO}/blob/{study["revision"]}/benchmarks/reports/{study["reference"]}'
             setup += f' See the <a href="{escape(reference)}">historical decision synthesis</a>; it is not an additional trial.'

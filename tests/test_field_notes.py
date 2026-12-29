@@ -1,6 +1,7 @@
 """Verify the public collection against the historical reviewer report."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -58,8 +59,18 @@ class FieldNotesTests(unittest.TestCase):
                 for run, _ in study["runs"]:
                     self.assertNotIn(run, visited)
                     visited.add(run)
-                    self.assertIn(f'id="{run}"', html)
-                    self.assertIn(f'/{edition["revision"]}/benchmarks/reports/{run}/', html)
+                    section = html.split(f'<section id="{run}">', 1)[1].split("</section>", 1)[0]
+                    self.assertIn(f'/{edition["revision"]}/benchmarks/reports/{run}/', section)
+                    setups = re.findall(r'href="https://github\.com/mv2sa/agent-toolkit/blob/'
+                                        r'([0-9a-f]{40})/((?!benchmarks/reports/)[^"]+)"', section)
+                    self.assertEqual(len(setups), 1, run)
+                    commit, path = setups[0]
+                    self.assertEqual(subprocess.check_output(["git", "cat-file", "-t", f"{commit}:{path}"],
+                                                            cwd=SITE.parent, text=True).strip(), "blob")
+                    if run == "round4-lean-beam-mcp":
+                        self.assertEqual(path, "benchmarks/scripts/run_lean_beam_mcp_eval.py")
+                    if run == "pr10-dual-review-policy-eval":
+                        self.assertEqual((commit, path), ("48082c974be770e43a88d3108579b9087bbadf9d", "global/AGENTS.md"))
             self.assertEqual(visited, expected)
             for slug, fragment in [
                 ("lean-delegation", "sol-delegated-beam-mcp 8/8 0 $0.2118"),

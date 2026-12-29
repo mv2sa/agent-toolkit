@@ -108,6 +108,28 @@ def results(name, data):
     return tables
 
 
+def evaluation_setup(root, revision, repo, source, name, data, setups):
+    if name in setups:
+        label, path = setups[name]
+    elif isinstance(data, dict) and "positive_n" in data:
+        label, path = "Trigger evaluation runner", "benchmarks/scripts/run_trigger_eval.py"
+    elif isinstance(data, dict) and any("trial_name" in trial for trial in data.get("trials", [])):
+        label, path = "Shared Harbor runner", "benchmarks/scripts/run_bench.py"
+    else:
+        raise ValueError(f"No evaluation setup for {name}")
+
+    # Use the setup from the commit that published this version of the input
+    # table, rather than a later runner present at the archive edition's pin.
+    commit = subprocess.check_output(
+        ["git", "log", "-1", "--format=%H", revision, "--", f"benchmarks/reports/{source}"],
+        cwd=root, text=True).strip()
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError(f"Missing source history for {name}")
+    if subprocess.run(["git", "cat-file", "-e", f"{commit}:{path}"], cwd=root).returncode:
+        raise ValueError(f"Missing pinned evaluation setup for {name}: {path}")
+    return label, f"{repo}/blob/{commit}/{path}"
+
+
 def load_archive(site: Path, base, repo):
     with (site / "archive.toml").open("rb") as f:
         edition = tomllib.load(f)
@@ -149,6 +171,8 @@ def load_archive(site: Path, base, repo):
                 if name + "/report.md" not in paths:
                     raise ValueError(f"Missing pinned report: {name}")
                 links["Original report"] = prefix + name + "/report.md"
+            label, setup_url = evaluation_setup(site.parent, revision, repo, source, name, data, edition["setups"])
+            links[label] = setup_url
             reported_date = ""
             if isinstance(data, dict):
                 reported_date = (data.get("timestamp_utc") or data.get("timestamp") or "")[:10]

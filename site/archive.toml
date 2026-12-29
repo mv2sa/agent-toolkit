@@ -3,6 +3,23 @@
 revision = "9bd4215e627ef8ad8f77c6f119c47d3bfb3492ac"
 published = 2026-12-29
 
+# Dedicated setups that cannot be identified by the shared Harbor or trigger
+# result format. Paths are relative to the repository that published the data.
+[setups]
+round4-lean-beam-mcp = ["Evaluation runner", "benchmarks/scripts/run_lean_beam_mcp_eval.py"]
+round3-lean4-scientist = ["Evaluation runner", "benchmarks/scripts/run_lean4_scientist_eval.py"]
+creative-mcp-isolation = ["Measurement script", "benchmarks/scripts/check_mcp_token_isolation.py"]
+stage0-docs-mcp-overhead = ["Measurement script", "benchmarks/scripts/check_docs_mcp_token_overhead.py"]
+pr10-dual-review-policy-eval = ["Tested policy (runner not archived)", "global/AGENTS.md"]
+reviewer-unbounded-eval = ["Evaluation runner", "benchmarks/scripts/run_reviewer_unbounded_eval.py"]
+hosted-review-policy-eval = ["Evaluation runner", "benchmarks/scripts/run_hosted_review_policy_eval.py"]
+lead-six-arm = ["Evaluation runner", "benchmarks/scripts/run_lead_eval.py"]
+lead-confirmation = ["Evaluation runner", "benchmarks/scripts/run_lead_eval.py"]
+lead-manual = ["Evaluation runner", "benchmarks/scripts/run_lead_eval.py"]
+lead-manual-confirmation = ["Evaluation runner", "benchmarks/scripts/run_lead_eval.py"]
+milestone-handoff = ["Evaluation runner", "benchmarks/scripts/run_milestone_handoff.py"]
+ui-clarity = ["Trigger fixtures (screen scorer not archived)", "skills/profiles/ui/ui-clarity/evals/triggers.json"]
+
 [[notes]]
 number = 3
 slug = "lean-delegation"
