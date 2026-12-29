@@ -1266,17 +1266,23 @@ def _collect_sessions_readonly(
         selected_ids: list[str] = []
         seen: set[str] = set()
         root_of: dict[str, str] = {}
-        stack: list[tuple[str, str]] = [(sid, sid) for sid in present_roots]
-        while stack:
-            sid, root_sid = stack.pop(0)
-            if sid in seen:
-                continue
-            seen.add(sid)
-            selected_ids.append(sid)
-            root_of[sid] = root_sid
-            for child in sorted(children_of.get(sid, []), key=lambda cid: by_id[cid].get("time_created") or 0):
-                if child not in seen:
-                    stack.append((child, root_sid))
+        roots_of: dict[str, list[str]] = defaultdict(list)
+        for root_sid in present_roots:
+            visited: set[str] = set()
+            queue: list[str] = [root_sid]
+            while queue:
+                sid = queue.pop(0)
+                if sid in visited:
+                    continue
+                visited.add(sid)
+                if sid not in seen:
+                    seen.add(sid)
+                    selected_ids.append(sid)
+                    root_of[sid] = root_sid
+                roots_of[sid].append(root_sid)
+                for child in sorted(children_of.get(sid, []), key=lambda cid: by_id[cid].get("time_created") or 0):
+                    if child not in visited:
+                        queue.append(child)
 
         if not selected_ids:
             return {"found": False, "reason": "telemetry_unavailable", "missing_roots": missing_roots}
@@ -1396,6 +1402,7 @@ def _collect_sessions_readonly(
             "root_ids": present_roots,
             "missing_roots": missing_roots,
             "root_of": root_of,
+            "roots_of": dict(roots_of),
             "dev_sessions": dev_sessions,
             "ambiguous_boundary": ambiguous_boundary,
             "sessions": {sid: by_id[sid] for sid in selected_ids},
@@ -1992,7 +1999,7 @@ def collect_pr_provenance(
     dev_has_external_by_role: dict[str, bool] = defaultdict(bool)
     dev_has_opencode_by_role: dict[str, bool] = defaultdict(bool)
     contributing_sources: set[str] = set()
-    all_rows_have_tokens = True
+    all_rows_have_tokens = not bool(collected.get("incomplete_tokens"))
     dev_message_times_ms: list[int] = []
     # Segment reviewer sessions by user-turn boundaries so continued subagent passes stay distinct.
     review_pass_buckets: dict[tuple[str, int], dict[str, Any]] = {}

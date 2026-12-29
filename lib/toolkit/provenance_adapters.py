@@ -814,6 +814,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         rows: list[dict[str, Any]] = []
         user_turns: dict[str, list[tuple[int, str]]] = {}
         out_roots: list[str] = []
+        incomplete_tokens = False
         queue = [sid for sid, _ in present]
         seen: set[str] = set()
         while queue:
@@ -852,7 +853,9 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
                 out_roots.append(key)
             rows.extend(parsed[0])
             user_turns[key] = parsed[1]
-            scan_truncated = scan_truncated or parsed[2]
+            if parsed[2]:
+                scan_truncated = True
+                incomplete_tokens = True
             for child in sorted(children_of.get(sid, []), key=lambda c: metas[c].get("time_created") or 0):
                 if child not in seen:
                     queue.append(child)
@@ -864,6 +867,7 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
             "roots": out_roots,
             "missing_roots": missing,
             "truncated": scan_truncated,
+            "incomplete_tokens": incomplete_tokens,
             "sessions": sessions,
             "rows": rows,
             "user_turns": user_turns,
@@ -959,6 +963,7 @@ def finalize_external_collection(
         "dev_sessions": dev_sessions,
         "ambiguous_boundary": ambiguous,
         "truncated": bool(raw.get("truncated")),
+        "incomplete_tokens": bool(raw.get("incomplete_tokens")),
         "sessions": {k: v for k, v in sessions.items() if k in root_of},
         "messages": rows,
         "user_turns_by_session": {k: sorted(v) for k, v in (raw.get("user_turns") or {}).items() if k in root_of},
@@ -1029,6 +1034,7 @@ def merge_collected_telemetry(parts: list[dict[str, Any]]) -> dict[str, Any]:
         "dev_sessions": set(),
         "ambiguous_boundary": False,
         "truncated": False,
+        "incomplete_tokens": False,
         "sessions": {},
         "messages": [],
         "user_turns_by_session": {},
@@ -1044,6 +1050,7 @@ def merge_collected_telemetry(parts: list[dict[str, Any]]) -> dict[str, Any]:
         merged["dev_sessions"].update(p.get("dev_sessions") or set())
         merged["ambiguous_boundary"] = merged["ambiguous_boundary"] or bool(p.get("ambiguous_boundary"))
         merged["truncated"] = merged["truncated"] or bool(p.get("truncated"))
+        merged["incomplete_tokens"] = merged["incomplete_tokens"] or bool(p.get("incomplete_tokens"))
         merged["sessions"].update(p.get("sessions") or {})
         merged["messages"].extend(p.get("messages") or [])
         merged["user_turns_by_session"].update(p.get("user_turns_by_session") or {})

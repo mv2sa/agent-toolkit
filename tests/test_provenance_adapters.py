@@ -946,3 +946,27 @@ def test_pluggable_interface_mixed_opencode_missing_corrupt_symlinks_and_privacy
     assert [a["outcome"] for a in r_c_new["payload"]["current"]["development"][0]["attempts"]] == ["succeeded"]
     assert r_c_new["local_metrics"]["exact_tokens"]["input"] == 60
     assert r_c_new["local_metrics"]["exact_tokens"]["output"] == 25
+
+    # Native OpenCode overlapping explicit roots ([parent, child] and [child, parent]) when only child has post-since rows.
+    oc_ov_db = tmp_path / "oc_overlap.db"
+    oc_conn = sqlite3.connect(str(oc_ov_db))
+    oc_conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, agent TEXT, model TEXT, time_created INTEGER)")
+    oc_conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)")
+    oc_conn.execute("INSERT INTO session_v2 VALUES ('ses_OCPARENT0001', NULL, 'build', 'openai/gpt-6.3-astra', 1000)")
+    oc_conn.execute("INSERT INTO session_v2 VALUES ('ses_OCCHILD00001', 'ses_OCPARENT0001', 'build', 'openai/gpt-6.3-astra', 2000)")
+    oc_conn.execute(
+        "INSERT INTO session_message VALUES ('msg_OC00000001', 'ses_OCPARENT0001', 'assistant', 1766916000000, ?)",
+        (json.dumps({"agent": "build", "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"}, "finish": "stop", "time": {"completed": 1766916001000}, "tokens": {"input": 100, "output": 20}}),),
+    )
+    oc_conn.execute(
+        "INSERT INTO session_message VALUES ('msg_OC00000002', 'ses_OCCHILD00001', 'assistant', 1766916020000, ?)",
+        (json.dumps({"agent": "build", "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "high"}, "finish": "stop", "time": {"completed": 1766916021000}, "tokens": {"input": 200, "output": 30}}),),
+    )
+    oc_conn.commit()
+    oc_conn.close()
+    for sess_order in (["ses_OCPARENT0001", "ses_OCCHILD00001"], ["ses_OCCHILD00001", "ses_OCPARENT0001"]):
+        r_oc_ov = collect_pr_provenance(
+            repo=repo, base_ref="main", session_ids=sess_order, db_path=oc_ov_db, since_iso="2025-12-28T10:00:10Z"
+        )
+        assert r_oc_ov["payload"]["telemetry_status"] == "auto_collected", sess_order
+        assert r_oc_ov["local_metrics"]["exact_tokens"]["input"] == 200, sess_order
