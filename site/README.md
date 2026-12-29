@@ -12,6 +12,10 @@ Open `http://localhost:8000/agent-toolkit/`. Each invocation creates its own
 temporary publication directory and prints its path. This keeps stale pages and
 unrelated files out of the artifact.
 
+Field Notes follows the device color scheme, including when scripting is off.
+The **Theme** selector overrides it across the publication in browsers with
+JavaScript enabled. Selecting **System** clears the saved preference.
+
 1. Add `site/studies/<stable-slug>.toml` using an existing study as an example.
    Its filename determines the permanent URL. Give it a unique note number,
    publication and trial dates, a question, topic, finding, limitations and the
