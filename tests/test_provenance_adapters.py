@@ -1536,3 +1536,40 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     assert res_d0["payload"]["telemetry_status"] == "partial"
     assert res_d0["payload"]["current"]["coarse_tokens"] is None
     assert res_d0["local_metrics"]["exact_tokens"] is None
+
+    # 16. Wholly malformed or wholly oversized child transcript (valid == 0 -> parsed is None) still suppresses aggregate totals.
+    for label, child_bytes in (
+        ("all_malformed", b"{corrupt-only\n"),
+        ("all_oversized", b'{"type":"PLANNER_RESPONSE","pad":"' + (b"X" * 1024) + b'"}\n'),
+    ):
+        d0_child_tr.write_bytes(child_bytes)
+        if label == "all_oversized":
+            monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINE_BYTES", 256)
+        try:
+            res_wholly = collect_pr_provenance(
+                repo=repo, base_ref="main", external_sessions=[f"antigravity:{d0_root}"], external_stores={"antigravity": dmg0_dir}
+            )
+        finally:
+            monkeypatch.undo()
+        assert res_wholly["payload"]["telemetry_status"] == "partial", label
+        assert res_wholly["payload"]["current"]["coarse_tokens"] is None, label
+        assert res_wholly["local_metrics"]["exact_tokens"] is None, label
+
+    # 17. Nested tool_calls[].type="GENERIC" within first 256 bytes never falsely skips a valid PLANNER_RESPONSE,
+    #     while top-level GENERIC records are still skipped before json.loads().
+    nest_gen_dir = tmp_path / "nest_gen_agy"
+    ng_id = "84164faa-6728-4f80-a252-4d46dbf30250"
+    _write_jsonl(
+        nest_gen_dir / "brain" / ng_id / ".system_generated" / "logs" / "transcript.jsonl",
+        [
+            {"tool_calls": [{"type": "GENERIC"}], "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 1200, "output_tokens": 300},
+            {"step_index": 2, "type": "GENERIC", "content": "skipped-before-json"},
+        ],
+    )
+    res_ng = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{ng_id}"], external_stores={"antigravity": nest_gen_dir}
+    )
+    assert res_ng["payload"]["telemetry_status"] == "auto_collected"
+    assert res_ng["local_metrics"]["exact_tokens"] == {"input": 1200, "cache_read": 0, "cache_write": 0, "output": 300, "reasoning": 0}
+    assert adapters_mod.AntigravityTranscriptAdapter._SKIP_RE.search(b'{"step_index":2,"type":"GENERIC","content":"x"}')
+    assert not adapters_mod.AntigravityTranscriptAdapter._SKIP_RE.search(b'{"tool_calls":[{"type":"GENERIC"}],"type":"PLANNER_RESPONSE"}')

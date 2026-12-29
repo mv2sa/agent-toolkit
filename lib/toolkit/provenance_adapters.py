@@ -1047,7 +1047,12 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
 
     client = "antigravity"
     env_vars = ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID")
-    _SKIP_RE = re.compile(rb'"type"\s*:\s*"(?:GENERIC|SYSTEM_MESSAGE|CHECKPOINT)"')
+    # Match only a clearly top-level "type" key (preceded solely by simple scalar metadata keys) so nested
+    # fields like tool_calls[].type="GENERIC" or string literals never trigger a false pre-parse skip.
+    _SKIP_RE = re.compile(
+        rb'^\s*\{(?:\s*"(?:step_index|created_at|timestamp|status|id)"\s*:\s*(?:"[^"\\]*"|\d+|true|false|null)\s*,)*'
+        rb'\s*"type"\s*:\s*"(?:GENERIC|SYSTEM_MESSAGE|CHECKPOINT)"'
+    )
     _STATUS_TO_OUTCOME = {
         "DONE": "succeeded",
         "COMPLETED": "succeeded",
@@ -1341,6 +1346,7 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
             parsed = self._parse_transcript(self._transcript(store, sid), store, key, agent, parse_ref)
             if parsed is None:
                 missing.append(key)
+                incomplete_tokens = True
                 # Keep traversing descendants so readable children survive an unreadable parent (marked partial).
                 for child in sorted(children_of.get(sid, [])):
                     if child not in seen:
