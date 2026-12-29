@@ -4,6 +4,8 @@ import argparse
 import json
 import re
 import subprocess
+import sys
+import tempfile
 import tomllib
 from collections import defaultdict
 from datetime import date
@@ -182,7 +184,7 @@ def validate_links(files):
                 target += "index.html"
             if not url.path.startswith(BASE) or target not in files:
                 raise ValueError(f"{path}: broken link {link}")
-            if url.fragment and url.fragment not in pages[target].ids:
+            if url.fragment and (target not in pages or url.fragment not in pages[target].ids):
                 raise ValueError(f"{path}: missing anchor {link}")
 
 
@@ -208,10 +210,13 @@ def build(output):
         dest = output / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding="utf-8")
-    print(f"Built {len(pages)} pages, checked internal links and anchors: {output}")
+    print(f"Built {len(pages)} pages, checked internal links and anchors.", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="a new or empty directory")
-    build(parser.parse_args().output)
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    # Each invocation owns its destination. Neither study metadata nor a CLI
+    # argument selects a local directory for the publication.
+    output = Path(tempfile.mkdtemp(prefix="field-notes-")) / "agent-toolkit"
+    build(output)
+    print(output)

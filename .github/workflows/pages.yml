@@ -22,12 +22,15 @@ jobs:
       - name: Verify evidence, links and publishable paths
         run: python3 -m unittest discover -s tests -p test_field_notes.py
       - name: Build publication
-        run: python3 site/build.py "$RUNNER_TEMP/field-notes"
+        id: site
+        run: |
+          publication="$(python3 site/build.py)"
+          echo "path=$publication" >> "$GITHUB_OUTPUT"
       - name: Package public pages
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
-          path: ${{ runner.temp }}/field-notes
+          path: ${{ steps.site.outputs.path }}
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
