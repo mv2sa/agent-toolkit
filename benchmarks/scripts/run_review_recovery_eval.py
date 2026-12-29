@@ -468,62 +468,46 @@ def validate_verdict(raw_text: str) -> tuple[dict[str, Any] | None, Rejection | 
 
 
 _AMBIGUOUS_TARGET_REF_RE = re.compile(r"\b(?:the\s+latter|only\s+(?:the\s+)?second)\b", re.IGNORECASE)
-_NON_DEFECT_REF_BEFORE_RE = re.compile(
-    r"\b(?:"
-    r"call(?:ing|s|ed)?"
-    r"|invok(?:ing|es|ed)?"
-    r"|import(?:ing|s|ed)?(?:\s+from)?"
-    r"|export(?:ing|s|ed)?(?:\s+from)?"
-    r"|requir(?:ing|es|ed)?(?:\s+from)?"
-    r"|load(?:ing|s|ed)?(?:\s+from)?"
-    r"|defin(?:ing|es|ed)?(?:\s+in)?"
-    r"|declar(?:ing|es|ed)?(?:\s+in)?"
-    r"|us(?:ing|es|ed)?"
-    r")\s+$",
-    re.IGNORECASE,
-)
-_ATTRIB_BEFORE_RE = re.compile(
-    r"\b(?:in|at|within|inside|because(?:\s+of)?|caused\s+by|due\s+to)\s+(?:the\s+)?$",
-    re.IGNORECASE,
-)
-_CALLER_AFTER_RE = re.compile(r"^\s+callers?\b", re.IGNORECASE)
-_ONLY_BEFORE_RE = re.compile(r"\bonly\s+(?:in\s+)?$", re.IGNORECASE)
-_LINE_LOCATOR_AFTER_RE = re.compile(r"^:\d+\b")
+_CAUSAL_SPLIT_RE = re.compile(r"\b(?:because(?:\s+of)?|due\s+to)\b", re.IGNORECASE)
 
 
-def _standalone_file_mentions(s: str) -> list[tuple[str, str, str, bool]]:
-    """Return (basename, stripped_prefix, stripped_suffix, has_line_locator) for standalone mentions."""
-    out: list[tuple[str, str, str, bool]] = []
-    for m in _FILE_MENTION_RE.finditer(s):
-        tokens = _iter_file_mentions(m.group(0))
-        if len(tokens) == 1:
-            prefix = s[max(0, m.start() - 40) : m.start()].rstrip("`\"'([")
-            suffix = s[m.end() :].lstrip("`\"')")
-            has_line = bool(_LINE_LOCATOR_AFTER_RE.match(suffix))
-            out.append((Path(tokens[0]).name, prefix, suffix, has_line))
-    return out
+def _span_distance(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
+    return max(0, a_start - b_end, b_start - a_end)
 
 
-def _is_multi_file_stmt_attributed_to_target(s: str, target_low: str) -> bool:
-    """Return True iff a multi-file statement explicitly attributes its defect to target_low."""
+def _is_clause_closest_to_target(clause: str, target_low: str, mechanism_re: re.Pattern[str]) -> bool:
+    mech = mechanism_re.search(clause)
+    if mech is None:
+        return False
+    standalone = [
+        (m.start(), m.end(), Path(tokens[0]).name)
+        for m in _FILE_MENTION_RE.finditer(clause)
+        for tokens in (_iter_file_mentions(m.group(0)),)
+        if len(tokens) == 1
+    ]
+    if not standalone:
+        return False
+    target_dists = [
+        _span_distance(mech.start(), mech.end(), s, e) for s, e, name in standalone if name == target_low
+    ]
+    if not target_dists:
+        return False
+    other_dists = [
+        _span_distance(mech.start(), mech.end(), s, e) for s, e, name in standalone if name != target_low
+    ]
+    return not other_dists or min(target_dists) < min(other_dists)
+
+
+def _is_multi_file_stmt_attributed_to_target(
+    s: str, target_low: str, mechanism_re: re.Pattern[str]
+) -> bool:
+    """Return True iff a multi-file statement associates its defect mechanism closest to target_low."""
     if _AMBIGUOUS_TARGET_REF_RE.search(s):
         return False
-    standalone = _standalone_file_mentions(s)
-    others = [entry for entry in standalone if entry[0] != target_low]
-    if not standalone or any(_ONLY_BEFORE_RE.search(prefix) for _, prefix, _, _ in others):
-        return False
-    other_has_line = any(has_line for _, _, _, has_line in others)
-    return any(
-        name == target_low
-        and not _NON_DEFECT_REF_BEFORE_RE.search(prefix)
-        and not _CALLER_AFTER_RE.match(suffix)
-        and (
-            idx == 0
-            or bool(_ATTRIB_BEFORE_RE.search(prefix))
-            or (has_line and not other_has_line)
-        )
-        for idx, (name, prefix, suffix, has_line) in enumerate(standalone)
-    )
+    clauses = [c.strip() for c in _CAUSAL_SPLIT_RE.split(s) if c.strip()]
+    if len(clauses) > 1 and any(_is_clause_closest_to_target(c, target_low, mechanism_re) for c in clauses[1:]):
+        return True
+    return _is_clause_closest_to_target(clauses[0], target_low, mechanism_re) if clauses else False
 
 
 def _has_targeted_affirmative_finding(
@@ -550,7 +534,7 @@ def _has_targeted_affirmative_finding(
                     active_target = all_mentioned == {target_low}
                     stmt_in_scope = active_target or (
                         target_low in all_mentioned
-                        and _is_multi_file_stmt_attributed_to_target(s, target_low)
+                        and _is_multi_file_stmt_attributed_to_target(s, target_low, mechanism_re)
                     )
                 else:
                     stmt_in_scope = active_target
