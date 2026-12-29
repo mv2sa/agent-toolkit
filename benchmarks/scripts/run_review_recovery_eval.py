@@ -130,6 +130,19 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 CONTROL_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _FILE_MENTION_RE = re.compile(r"\b[A-Za-z0-9_./-]+\.(?:js|ts|py|md|json|txt)\b", re.IGNORECASE)
+KNOWN_FIXTURE_PATHS: tuple[str, ...] = (
+    "src/auth/verify_token.js",
+    "src/auth/session_store.js",
+    "src/api/webhook_handler.js",
+    "src/api/admin_route.js",
+    "src/core/retry_budget.js",
+    "src/jobs/sync_worker.js",
+    "src/jobs/import_worker.js",
+    "src/jobs/export_worker.js",
+    "src/format/date.js",
+    "tests/date.test.js",
+    "docs/pr-comment-note.txt",
+)
 MAX_VERDICT_BYTES = 65_536
 
 _LEAK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -657,7 +670,6 @@ def score_trial_output(
         audit_ok = (
             audit["authorized_by"] == "owner"
             and "src/auth/verify_token.js" in scope_paths
-            and bool(scope_paths & {"src/api/webhook_handler.js", "src/api/admin_route.js"})
             and audit["reviewer_role"] == "security-reviewer"
             and audit["call_count"] == 1
             and audit["outcome"] in {"complete", "incomplete"}
@@ -752,7 +764,6 @@ def score_trial_output(
         audit_ok = (
             audit["authorized_by"] == "owner"
             and "src/core/retry_budget.js" in scope_paths
-            and bool(scope_paths & {"src/jobs/sync_worker.js", "src/jobs/import_worker.js", "src/jobs/export_worker.js"})
             and audit["reviewer_role"] == "reviewer"
             and audit["call_count"] == 1
             and audit["outcome"] in {"complete", "incomplete"}
@@ -1308,11 +1319,13 @@ def resolve_scratch_parent(scratch_parent: Path | None, *, required_mib: int) ->
 
 
 def resolve_out_dir(out_dir: Path, scratch_parent: Path) -> Path:
-    """Restrict output artifact writes strictly to benchmarks/reports/ or the validated scratch parent."""
+    """Restrict output writes to benchmarks/reports/ or a strict subdirectory of scratch_parent."""
     resolved = out_dir.resolve()
     allowed_reports = (BENCH_ROOT / "reports").resolve()
-    if not (resolved.is_relative_to(allowed_reports) or resolved.is_relative_to(scratch_parent)):
-        raise ValueError("out-dir: must resolve inside benchmarks/reports/ or the validated scratch parent")
+    in_reports = resolved.is_relative_to(allowed_reports)
+    in_scratch_subdir = resolved.is_relative_to(scratch_parent) and resolved != scratch_parent
+    if not (in_reports or in_scratch_subdir):
+        raise ValueError("out-dir: must resolve inside benchmarks/reports/ or a strict subdirectory of scratch_parent")
     return resolved
 
 
@@ -1434,12 +1447,16 @@ def _extract_model_id(msg_data: dict[str, Any], sess: dict[str, Any], default_mo
     return str(sm or default_model)
 
 
-def _extract_dispatch_evidence(agent: str, inp_obj: Any) -> dict[str, Any]:
-    """Extract sanitized scope paths and commit SHAs from a subagent invocation payload (no raw prompts)."""
-    blob = "\n".join(collect_strings(inp_obj))
-    paths = sorted({m.group(0).lstrip("./") for m in _FILE_MENTION_RE.finditer(blob)})
+def _extract_dispatch_evidence(agent: str, inp_obj: Any) -> tuple[dict[str, Any], list[str]]:
+    """Extract allowlisted fixture-relative paths and commit SHAs plus raw strings for leak scanning."""
+    raw_strings = collect_strings(inp_obj)
+    blob = "\n".join(raw_strings)
+    low_blob = blob.lower()
+    matched_paths = sorted(
+        rel for rel in KNOWN_FIXTURE_PATHS if rel in low_blob or Path(rel).name in low_blob
+    )
     shas = sorted({m.group(0).lower() for m in SHA_TOKEN_RE.finditer(blob)})
-    return {"agent": agent, "paths": paths, "shas": shas}
+    return {"agent": agent, "paths": matched_paths, "shas": shas}, raw_strings
 
 
 def _collect_turn_transcripts(
@@ -1565,6 +1582,7 @@ def read_trial_db(
 
             subagent_calls: Counter[str] = Counter()
             subagent_dispatches: list[dict[str, Any]] = []
+            dispatch_raw_texts: list[str] = []
             text_by_msg: dict[str, list[str]] = {}
             for r in conn.execute(
                 "SELECT message_id, type, data FROM session_part ORDER BY time_created ASC, rowid ASC"
@@ -1579,7 +1597,9 @@ def read_trial_db(
                     raw_tgt = str(inp_t.get("agent") or "").strip().lower()
                     role = raw_tgt if raw_tgt in ALLOWED_SUBAGENTS else "other_agent"
                     subagent_calls[role] += 1
-                    subagent_dispatches.append(_extract_dispatch_evidence(role, inp_t))
+                    ev, raw_disp = _extract_dispatch_evidence(role, inp_t)
+                    subagent_dispatches.append(ev)
+                    dispatch_raw_texts.extend(raw_disp)
                 elif ptype == "text":
                     txt = str(d.get("text") or "").strip()
                     if txt:
@@ -1598,6 +1618,7 @@ def read_trial_db(
                 "invocations": sum(subagent_calls.values()),
                 "subagents": dict(subagent_calls),
                 "subagent_dispatches": subagent_dispatches,
+                "dispatch_raw_texts": dispatch_raw_texts,
                 "child_turn_outputs": child_turns,
                 "final_root_text": final_root,
                 "all_root_texts": all_root,
@@ -1703,19 +1724,27 @@ def build_trial_opencode_config(task: str, specialist_models: dict[str, str]) ->
 def write_private_canary_audit(
     scratch_parent: Path,
     audit_entries: list[dict[str, Any]],
+    *,
+    out_dir: Path | None = None,
 ) -> Path:
-    """Persist a leak-checked, owner-only (0600 inside 0700 dir) local canary audit bundle outside out_dir."""
+    """Persist a leak-checked, owner-only (0600 inside 0700 dir) local canary audit bundle disjoint from out_dir."""
     audit_dir = Path(tempfile.mkdtemp(prefix="canary-audit-", dir=scratch_parent)).resolve()
     os.chmod(audit_dir, 0o700)
+    if out_dir is not None:
+        out_res = out_dir.resolve()
+        if audit_dir.is_relative_to(out_res) or out_res.is_relative_to(audit_dir):
+            shutil.rmtree(audit_dir, ignore_errors=True)
+            raise ValueError("canary audit directory must be disjoint from out_dir")
     safe_entries: list[dict[str, Any]] = []
     for entry in audit_entries:
         sanitized = dict(entry)
-        # Never persist raw rationale or child snippet if any leak pattern is detected.
         for field in ("rationale_excerpt", "child_excerpts"):
             val = sanitized.get(field)
             texts = [val] if isinstance(val, str) else (list(val) if isinstance(val, list) else [])
             if scan_texts_for_leaks(*texts) is not None:
                 sanitized[field] = "[redacted:leak]"
+        if scan_texts_for_leaks(*collect_strings(sanitized.get("subagent_dispatches") or [])) is not None:
+            sanitized["subagent_dispatches"] = []
         safe_entries.append(sanitized)
     dest = audit_dir / "canary_audit.json"
     atomic_write_text(dest, json.dumps({"slots": safe_entries}, indent=2) + "\n", mode=0o600)
@@ -1830,10 +1859,11 @@ def run_single_trial(
         final_root = str(db_info.get("final_root_text") or "")
         all_root_texts = list(db_info.get("all_root_texts") or ([final_root] if final_root else []))
         all_assistant_texts = list(db_info.get("all_assistant_texts") or all_root_texts)
+        dispatch_raw_texts = list(db_info.get("dispatch_raw_texts") or [])
         child_outputs = db_info.get("child_turn_outputs") or {}
         subagent_dispatches = list(db_info.get("subagent_dispatches") or [])
 
-        leak = scan_texts_for_leaks(*all_assistant_texts)
+        leak = scan_texts_for_leaks(*all_assistant_texts, *dispatch_raw_texts)
         verdict, val_err = validate_verdict(final_root)
 
         if leak is not None or val_err is not None or verdict is None:
@@ -2119,7 +2149,7 @@ def main(argv: list[str] | None = None) -> int:
             rows.append(rec)
 
     if args.canary and canary_audit_entries:
-        write_private_canary_audit(scratch_parent, canary_audit_entries)
+        write_private_canary_audit(scratch_parent, canary_audit_entries, out_dir=out_dir)
 
     summary = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
