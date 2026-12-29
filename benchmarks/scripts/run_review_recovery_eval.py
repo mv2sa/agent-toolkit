@@ -492,18 +492,17 @@ def _has_targeted_affirmative_finding(
                 s = stmt.strip()
                 if not s:
                     continue
-                mentioned = [
+                all_mentioned = {Path(tok).name for tok in _iter_file_mentions(s)}
+                direct_mentioned = {
                     Path(tokens[0]).name
                     for m in _FILE_MENTION_RE.finditer(s)
                     for tokens in (_iter_file_mentions(m.group(0)),)
                     if len(tokens) == 1
-                ]
-                if mentioned:
-                    active_target = set(mentioned) == {target_low}
-                    stmt_targets = target_low in mentioned
+                }
+                if all_mentioned:
+                    active_target = all_mentioned == {target_low}
+                    stmt_targets = target_low in direct_mentioned
                 else:
-                    if _FILE_MENTION_RE.search(s):
-                        active_target = False
                     stmt_targets = active_target
                 if not stmt_targets:
                     continue
