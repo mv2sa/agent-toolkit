@@ -11,6 +11,7 @@ from collections import defaultdict
 from datetime import date
 from html import escape
 from html.parser import HTMLParser
+from itertools import groupby
 from pathlib import Path
 from string import Template
 from urllib.parse import urljoin, urlsplit
@@ -75,15 +76,43 @@ def evidence_links(study):
         ("report", "Original report"), ("data", "Result data"), ("runner", "Evaluation setup")])
 
 
-def archive_table(caption, headers, rows):
-    columns = "".join(f'<th scope="col">{escape(col)}</th>' for col in headers)
-    body = []
-    for label, *values in rows:
-        cells = "".join(f"<td>{escape(str(value))}</td>" for value in values)
-        body.append(f'<tr><th scope="row">{escape(str(label))}</th>{cells}</tr>')
+def archive_links(section):
+    return " · ".join(f'<a href="{escape(url)}">{escape(label)}</a>' for label, url in section["links"].items())
+
+
+def table_label(value, labels):
+    source = str(value)
+    if source in labels:
+        return f'<span title="{escape(source)}">{escape(labels[source])}</span>'
+    return escape(source).replace("_", "_<wbr>")
+
+
+def archive_table(caption, headers, rows, labels):
+    # Keep the identifying fields on the left. In multi-part comparisons,
+    # show the repeated case, model or stage once per group.
+    grouped = headers[0] in {"Case", "Model", "Stage"}
+    columns = headers[1:] if grouped else headers
+    attributes = [' class="measure"' if i and name not in {"Strategy", "Policy"} else ""
+                  for i, name in enumerate(columns)]
+    head = "".join(f'<th scope="col"{attr}>{escape(name)}</th>' for name, attr in zip(columns, attributes))
+    bodies = []
+    groups = groupby(rows, key=lambda row: row[0]) if grouped else [(None, rows)]
+    for label, group in groups:
+        body = []
+        if grouped:
+            body.append(f'<tr><th scope="rowgroup" colspan="{len(columns)}">'
+                        f'{escape(headers[0])}: {table_label(label, labels)}</th></tr>')
+        for row in group:
+            values = row[1:] if grouped else row
+            cells = []
+            for i, (value, attr) in enumerate(zip(values, attributes, strict=True)):
+                text = escape(str(value)) if attr else table_label(value, labels)
+                cells.append(f'<td{attr}>{text}</td>' if i else f'<th scope="row">{text}</th>')
+            body.append(f'<tr>{"".join(cells)}</tr>')
+        bodies.append(f'<tbody>{"".join(body)}</tbody>')
     return f'''<div class="archive-table" tabindex="0" role="region" aria-label="{escape(caption)}">
-      <table><caption>{escape(caption)}</caption><thead><tr>{columns}</tr></thead>
-      <tbody>{"".join(body)}</tbody></table></div>'''
+      <table><caption>{escape(caption)}</caption><thead><tr>{head}</tr></thead>
+      {"".join(bodies)}</table></div>'''
 
 
 def note_id(study):
@@ -102,16 +131,16 @@ def home(studies):
             <p>{escape(s["finding"])}</p></div></article>''' for s in entries)
         groups.append(f'<section class="group"><h3>{escape(topic)}</h3><div>{rows}</div></section>')
     fig = feature["figures"][feature["margin_figure"]]
-    return f'''<div class="hero"><div>
+    return f'''<p class="opening">I test AI coding tools to see what helps, what costs more,
+      and when a simpler approach works just as well.</p>
+      <div class="hero"><div>
       <p class="label"><span class="tag">Featured study</span> {escape(feature["topic"])}</p>
       <h1>{escape(feature["title"])}</h1><p class="dek">{escape(feature["finding"])}</p>
-      <div class="actions"><a class="button" href="{feature["url"]}">Read the study →</a>
-      <a href="{feature["links"]["report"]}">Inspect the evidence ↗</a></div></div>
+      <div class="actions"><a class="button" href="{feature["url"]}">Read the study →</a></div></div>
       <aside class="sheet"><div class="folio label">{note_id(feature)} <span> / Fig. 01</span></div>
       {chart(fig, fig.unit == "Passes / trials")}
-      <p class="sheet-foot">Source: {escape(feature["report"])}</p></aside></div>
-      <section id="studies"><p class="label">The collection</p><h2>Study index</h2>
-      <p class="intro">Experiments in AI-assisted software engineering, organized by the decision they inform.</p>
+      <p class="sheet-foot"><a href="{feature["links"]["report"]}">Original report ↗</a></p></aside></div>
+      <section id="studies"><h2>Studies by topic</h2>
       {"".join(groups)}</section>'''
 
 
@@ -127,8 +156,8 @@ def article(study):
         key, title = section["id"], escape(section["title"])
         toc.append((key, title))
         if "tables" in section:
-            tables = "".join(archive_table(*table) for table in section["tables"])
-            links = " · ".join(f'<a href="{escape(url)}">{escape(label)}</a>' for label, url in section["links"].items())
+            tables = "".join(archive_table(*table, section["labels"]) for table in section["tables"])
+            links = archive_links(section)
             if section["reported_date"]:
                 links += f' · Report dated {escape(section["reported_date"])}'
             sections.append(f'<section id="{key}"><h2>{title}</h2>{tables}<p class="meta">{links}</p></section>')
@@ -140,56 +169,49 @@ def article(study):
                 <figcaption>{escape(section["caption"])} <a href="{study["links"]["data"]}">Source data ↗</a>
                 </figcaption></figure>'''
         sections.append(f'<section id="{key}"><h2>{title}</h2><p>{escape(section["text"])}</p>{figure}</section>')
-    toc.extend([("decision", "What changed"), ("sources", "Evidence &amp; setup")])
+    toc.extend([("decision", "Decision"), ("sources", "Evidence &amp; setup")])
     anchors = "".join(f'<li><a href="#{key}">{title}</a></li>' for key, title in toc)
     if "runs" in study:
-        setup = ("Each comparison links its results and the evaluation setup preserved with them. "
-                 "A shared runner shows how trials were executed; it may not include every historical task or setting. "
-                 "Where a runner was not archived, the link identifies the retained policy or fixtures.")
+        featured = next(s for s in study["sections"] if s["id"] == study["figure"]["run"])
+        setup = (f'<p>Featured comparison: {archive_links(featured)}</p><p>'
+                 'Each table links its own sources. Shared runners may omit older settings. '
+                 'If a runner is missing, the link names what survives.')
         if "reference" in study:
             reference = f'{REPO}/blob/{study["revision"]}/benchmarks/reports/{study["reference"]}'
-            setup += f' See the <a href="{escape(reference)}">historical decision synthesis</a>; it is not an additional trial.'
+            setup += f' The <a href="{escape(reference)}">decision summary</a> adds no new trials.'
     else:
         models = ", ".join(escape(model.split("/")[-1]) for model in study["models"])
-        setup = f'Trial date: {date_label(study["run_date"])}. Models: {models}.</p><p>{evidence_links(study)}'
+        setup = f'<p>Trial date: {date_label(study["run_date"])}. Models: {models}.</p><p>{evidence_links(study)}'
+    limits = "limits" if any(s["id"] == "limits" for s in study["sections"]) else "decision"
     return f'''<header class="article-head"><p class="label">{note_id(study)} / {escape(study["topic"])}</p>
       <h1>{escape(study["title"])}</h1><p class="dek">{escape(study["finding"])}</p>
-      <p class="meta">Published {date_label(study["published"])} · <a href="#sources">See evidence ↓</a></p></header>
+      <p class="meta">Published {date_label(study["published"])} · <a href="#{limits}">Study limits</a> · <a href="#sources">Evidence ↓</a></p></header>
       <div class="article-grid"><aside class="toc"><nav aria-label="Article contents">
       <div class="desktop-toc"><p class="label">On this page</p><ul>{anchors}</ul></div>
       <details class="phone-toc"><summary>On this page</summary><ul>{anchors}</ul></details></nav></aside>
       <div class="prose">{"".join(sections)}
-      <section id="decision" class="decision"><p class="label">What changed</p><h2>{escape(study["decision"])}</h2>
+      <section id="decision" class="decision"><p class="label">Decision</p><h2>{escape(study["decision"])}</h2>
       <p>{escape(study["decision_detail"])}</p></section>
-      <section id="sources"><h2>Evidence &amp; setup</h2><p>{setup}</p><p class="meta">Source revision:
-      <code>{study["revision"][:12]}</code>. See the original reports for differences from later runners.</p></section></div></div>'''
+      <section id="sources"><h2>Evidence &amp; setup</h2>{setup}</p><p class="meta">Source revision:
+      <code>{study["revision"][:12]}</code>.</p></section></div></div>'''
 
 
 METHODOLOGY = f'''<header class="article-head"><p class="label">Reader’s guide</p><h1>Methodology</h1>
-  <p class="dek">How to read a Field Note, from the headline number to the run that produced it.</p></header>
-  <div class="prose guide"><section><h2>What counts as a pass?</h2><p>The unit is a trial of one
-  strategy on one task with one model. Repeats and different models count as separate trials;
-  they are not necessarily independent problems. Each article names its denominator and links
-  to the scorer or runner. A passing review and a verified repair answer different questions.</p></section>
-  <section><h2>What does cost include?</h2><p>Cost per pass divides the reported billed-equivalent
-  cost of attempts by successful attempts. Failures still cost money. For the Gaia review figure,
-  the numerator includes the reviewer and any subagents. Repair costs also include the author;
-  the review price is not the price of a completed fix. These are historical run prices, not quotes.</p></section>
-  <section><h2>What informs the defaults?</h2><p>Each article’s “What changed” section describes
-  the decision the study informed at the time. The Gaia results argued against routine reviewer panels;
-  the documentation results did not justify a default Context7 integration. Neither comparison
-  rules out a benefit on other work. Check the <a href="{REPO}/blob/main/configs/base.jsonc">current
-  configuration</a> and <a href="{REPO}/blob/main/CHANGELOG.md">decision history</a> for later changes.</p></section>
-  <section><h2>How can I check a claim?</h2><p>Figures use public, machine-readable summaries
-  from the same Git revision as the linked report. Follow “Source data” for the underlying counts,
-  or “Evaluation setup” for the implementation. Model versions, historical runner limitations
-  and sample sizes belong with the result. A small difference in pass counts alone is not evidence
-  of a reliable improvement.</p></section>
-  <section><h2>How are historical studies grouped?</h2><p>Related runs share one article but keep
-  their own controls, costs and denominators. Scored trials exclude infrastructure errors where the
-  report does so. A cost per pass with no passes is undefined. The two manual leadership comparisons
-  have no public JSON summary: their figures are read from the aggregate tables in the pinned reports.
-  A synthesis or rerun plan is not counted as another experiment.</p></section></div>'''
+  <p class="dek">How to read the counts, costs and decisions in each study.</p></header>
+  <div class="prose guide"><section><h2>What counts as a trial?</h2><p>One model tries one strategy on one task.
+  The same task can appear more than once. A score of 8/8 means eight attempts passed, not eight different problems.
+  Each report defines a pass. Finding a bug and fixing it are scored separately.</p></section>
+  <section><h2>What does a pass cost?</h2><p>Divide the reported cost of all attempts by the number that passed.
+  With no passes, the cost per pass is undefined. Gaia review costs include any subagents; repair costs also include
+  the author. Prices reflect the run, not today's rates.</p></section>
+  <section><h2>How do I check a result?</h2><p>Each study links the original counts and test setup.
+  Related runs keep their own controls and totals. Scored counts exclude infrastructure errors when the report does.
+  The two manual leadership studies use the reports’ tables because no public JSON survives.
+  Summaries and rerun plans add no trials.</p></section>
+  <section><h2>What changed?</h2><p>The Gaia study argued against routine review panels; the documentation study
+  kept Context7 optional. A few trials on one task may not predict results elsewhere.
+  See the <a href="{REPO}/blob/main/configs/base.jsonc">current defaults</a> and
+  <a href="{REPO}/blob/main/CHANGELOG.md">decision history</a>.</p></section></div>'''
 
 
 class PageLinks(HTMLParser):
