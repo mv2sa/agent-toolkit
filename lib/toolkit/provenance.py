@@ -21,6 +21,21 @@ from typing import Any
 
 from .config_merge import deep_merge, load_jsonc
 from .installer import ToolkitPaths, _config_write_lock
+from .provenance_adapters import (
+    EXTERNAL_TELEMETRY_ADAPTERS,
+    EXTERNAL_UUID_RE,
+    LEGACY_SESSION_ID_RE,
+    PATH_RE,
+    SECRET_RE,
+    SESSION_ID_RE,
+    T3CODE_SUBAGENT_SEARCH_RE,
+    CodexRolloutAdapter,
+    ExternalTelemetryAdapter,
+    _check_spec_privacy as _check_cli_spec_privacy,
+    collect_external_telemetry,
+    merge_collected_telemetry,
+    parse_external_session_spec,
+)
 from .telemetry import default_opencode_db
 
 PROVENANCE_SCHEMA_VERSION = 1
@@ -31,11 +46,6 @@ ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
 EFFORT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-SECRET_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|op:[0-9a-f]{32,}|-----BEGIN [A-Z ]+ PRIVATE KEY-----)"
-)
-PATH_RE = re.compile(r"(?:/home/|/Users/|[A-Za-z]:\\)")
-SESSION_ID_RE = re.compile(r"\b(?:ses|msg)_[A-Za-z0-9]{8,}\b")
 HEADING_LINE_RE = re.compile(r"^#{2,6}[ \t]+[^\r\n]{0,120}\bprovenance\b", re.IGNORECASE)
 
 AUTHORSHIP_MODES = frozenset({"ai_assisted", "manual_only", "unknown"})
@@ -224,17 +234,6 @@ _UPSTREAM_REVIEW_LABELS: dict[str, str] = {
     "human": "human",
     "other": "review",
 }
-
-
-def _check_cli_spec_privacy(raw: str, label: str) -> None:
-    text = str(raw or "")
-    for candidate in (text, text.lower()):
-        if SECRET_RE.search(candidate):
-            raise ValueError(f"{label} contains secret-like token")
-        if PATH_RE.search(candidate):
-            raise ValueError(f"{label} contains local filesystem path")
-        if SESSION_ID_RE.search(candidate):
-            raise ValueError(f"{label} contains raw session/message ID")
 
 
 def _parse_strict_model_ref(raw: str, *, label: str) -> dict[str, str]:
@@ -1188,7 +1187,12 @@ def _hash_msg_id(msg_id: str) -> str:
     return hashlib.sha256(msg_id.encode("utf-8")).hexdigest()[:16]
 
 
-def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> tuple[int | None, set[str]]:
+def _load_local_watermark(
+    paths: ToolkitPaths | None,
+    head_sha: str | None,
+    *,
+    chain_head_shas: list[str] | None = None,
+) -> tuple[int | None, set[str]]:
     """Read exact millisecond completion watermark & hashed message IDs from private 0600 ledger if present."""
     if paths is None or not head_sha:
         return None, set()
@@ -1197,6 +1201,8 @@ def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> t
         return None, set()
     watermark_ms: int | None = None
     seen_hashes: set[str] = set()
+    chain_set = set(chain_head_shas or ())
+    chain_by_wm: dict[int, set[str]] = defaultdict(set)
     try:
         for line in ledger.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -1205,15 +1211,22 @@ def _load_local_watermark(paths: ToolkitPaths | None, head_sha: str | None) -> t
             prov = row.get("provenance") if isinstance(row, dict) else None
             cur = prov.get("current") if isinstance(prov, dict) else None
             lm = row.get("local_metrics") if isinstance(row, dict) else None
-            if isinstance(cur, dict) and cur.get("head_sha") == head_sha and isinstance(lm, dict):
-                wm = lm.get("watermark_done_ms")
+            if not (isinstance(cur, dict) and isinstance(lm, dict)):
+                continue
+            r_head = cur.get("head_sha")
+            wm = lm.get("watermark_done_ms")
+            hashes = lm.get("included_msg_hashes")
+            valid_hashes = [h for h in hashes if isinstance(h, str)] if isinstance(hashes, list) else []
+            if r_head == head_sha:
                 if _is_int(wm):
                     watermark_ms = wm
-                hashes = lm.get("included_msg_hashes")
-                if isinstance(hashes, list):
-                    seen_hashes.update(h for h in hashes if isinstance(h, str))
+                seen_hashes.update(valid_hashes)
+            elif r_head in chain_set and _is_int(wm) and valid_hashes:
+                chain_by_wm[wm].update(valid_hashes)
     except Exception:
         return None, set()
+    if watermark_ms is not None and watermark_ms in chain_by_wm:
+        seen_hashes.update(chain_by_wm[watermark_ms])
     return watermark_ms, seen_hashes
 
 
@@ -1225,7 +1238,7 @@ def _collect_sessions_readonly(
 ) -> dict[str, Any]:
     """Read strictly structural model/attempt/token/cost rows for root sessions + child subagents."""
     if not db_path.is_file():
-        return {"found": False, "reason": "no_local_db"}
+        return {"found": False, "reason": "no_local_db", "missing_roots": list(root_session_ids)}
 
     conn: sqlite3.Connection | None = None
     try:
@@ -1253,17 +1266,23 @@ def _collect_sessions_readonly(
         selected_ids: list[str] = []
         seen: set[str] = set()
         root_of: dict[str, str] = {}
-        stack: list[tuple[str, str]] = [(sid, sid) for sid in present_roots]
-        while stack:
-            sid, root_sid = stack.pop(0)
-            if sid in seen:
-                continue
-            seen.add(sid)
-            selected_ids.append(sid)
-            root_of[sid] = root_sid
-            for child in sorted(children_of.get(sid, []), key=lambda cid: by_id[cid].get("time_created") or 0):
-                if child not in seen:
-                    stack.append((child, root_sid))
+        roots_of: dict[str, list[str]] = defaultdict(list)
+        for root_sid in present_roots:
+            visited: set[str] = set()
+            queue: list[str] = [root_sid]
+            while queue:
+                sid = queue.pop(0)
+                if sid in visited:
+                    continue
+                visited.add(sid)
+                if sid not in seen:
+                    seen.add(sid)
+                    selected_ids.append(sid)
+                    root_of[sid] = root_sid
+                roots_of[sid].append(root_sid)
+                for child in sorted(children_of.get(sid, []), key=lambda cid: by_id[cid].get("time_created") or 0):
+                    if child not in visited:
+                        queue.append(child)
 
         if not selected_ids:
             return {"found": False, "reason": "telemetry_unavailable", "missing_roots": missing_roots}
@@ -1383,6 +1402,7 @@ def _collect_sessions_readonly(
             "root_ids": present_roots,
             "missing_roots": missing_roots,
             "root_of": root_of,
+            "roots_of": dict(roots_of),
             "dev_sessions": dev_sessions,
             "ambiguous_boundary": ambiguous_boundary,
             "sessions": {sid: by_id[sid] for sid in selected_ids},
@@ -1390,7 +1410,7 @@ def _collect_sessions_readonly(
             "user_turns_by_session": dict(user_turns_by_session),
         }
     except sqlite3.Error:
-        return {"found": False, "reason": "telemetry_unavailable"}
+        return {"found": False, "reason": "telemetry_unavailable", "missing_roots": list(root_session_ids)}
     finally:
         if conn is not None:
             conn.close()
@@ -1617,6 +1637,9 @@ def collect_pr_provenance(
     review_head_rev: str | None = None,
     dev_declarations: list[str] | None = None,
     review_pass_declarations: list[str] | None = None,
+    external_sessions: list[str] | None = None,
+    external_stores: dict[str, Path] | None = None,
+    external_adapters: dict[str, ExternalTelemetryAdapter] | None = None,
 ) -> dict[str, Any]:
     """Collect a validated pr-provenance:v1 record plus private local-only metrics."""
     shas = resolve_git_shas(repo, base_ref=base_ref, base_branch_name=base_branch_name, head_rev=head_rev)
@@ -1651,7 +1674,14 @@ def collect_pr_provenance(
     if any(not str(s or "").strip() for s in raw_session_specs):
         raise ValueError("--session ID must be non-empty")
     explicit_sessions = [str(s).strip() for s in raw_session_specs]
+    explicit_external = [
+        parse_external_session_spec(s, adapters=external_adapters) for s in (external_sessions or [])
+    ]
 
+    if manual_only and explicit_external:
+        raise ValueError("--manual-only cannot be combined with --external-session")
+    if missing_telemetry is not None and explicit_external:
+        raise ValueError("--missing-telemetry cannot be combined with --external-session")
     if manual_only and raw_dev_specs:
         raise ValueError("--manual-only cannot be combined with --dev")
     if manual_only and missing_telemetry is not None:
@@ -1712,7 +1742,14 @@ def collect_pr_provenance(
         prior_cur = prior_payload["current"]
         boundary_rev = prior_cur if prior_cur["head_sha"] != shas["head_sha"] else (revisions[-1] if revisions else None)
         if boundary_rev is not None:
-            wm_ms, wm_hashes = _load_local_watermark(paths, boundary_rev.get("head_sha"))
+            prior_chain_shas = [
+                str(r.get("head_sha"))
+                for r in revisions
+                if isinstance(r, dict) and isinstance(r.get("head_sha"), str)
+            ]
+            wm_ms, wm_hashes = _load_local_watermark(
+                paths, boundary_rev.get("head_sha"), chain_head_shas=prior_chain_shas
+            )
             if wm_ms is not None:
                 since_ms = wm_ms
                 excluded_msg_hashes = wm_hashes
@@ -1896,21 +1933,50 @@ def collect_pr_provenance(
     if missing_telemetry is not None:
         return _build_missing_result(missing_telemetry)
 
-    # Standalone external-client declaration when --dev is supplied without explicit --session.
-    if declared_dev_entries and not explicit_sessions:
+    # Standalone external-client declaration when --dev is supplied without any explicit session.
+    if declared_dev_entries and not explicit_sessions and not explicit_external:
         return _build_declared_result(status="manual_declared", reason=None)
 
-    # Auto-collect strictly read-only from OpenCode V2 SQLite.
+    def _has_terminal_row(part: dict[str, Any] | None) -> bool:
+        if not part or not part.get("found"):
+            return False
+        for row in part.get("messages") or []:
+            if _hash_msg_id(str(row.get("id") or "")) in excluded_msg_hashes:
+                continue
+            if (
+                row.get("error_type") is not None
+                or row.get("finish") is not None
+                or row.get("time_completed") is not None
+            ):
+                return True
+        return False
+
+    # Auto-collect strictly read-only from OpenCode V2 SQLite and pluggable external-client adapters.
+    auto_env = not explicit_sessions and not explicit_external
     roots = list(explicit_sessions)
-    if not roots and os.environ.get("OPENCODE_SESSION_ID"):
+    if auto_env and os.environ.get("OPENCODE_SESSION_ID"):
         roots = [os.environ["OPENCODE_SESSION_ID"].strip()]
 
-    target_db = db_path or default_opencode_db()
-    collected = (
-        _collect_sessions_readonly(target_db, roots, since_ms=since_ms)
-        if roots
-        else {"found": False, "reason": "telemetry_unavailable"}
+    parts: list[dict[str, Any]] = []
+    oc_part: dict[str, Any] | None = None
+    if roots:
+        target_db = db_path or default_opencode_db()
+        oc_part = _collect_sessions_readonly(target_db, roots, since_ms=since_ms)
+    opencode_has_rows = _has_terminal_row(oc_part)
+    ext_parts = collect_external_telemetry(
+        explicit_external,
+        parse_ref=parse_model_ref,
+        env=os.environ if auto_env else None,
+        stores=external_stores,
+        since_ms=since_ms,
+        inclusive_since=bool(excluded_msg_hashes),
+        adapters=external_adapters,
     )
+    ext_has_rows = any(_has_terminal_row(p) for p in ext_parts)
+    if oc_part is not None and not (auto_env and not opencode_has_rows and ext_has_rows):
+        parts.append(oc_part)
+    parts.extend(ext_parts)
+    collected = merge_collected_telemetry(parts) if parts else {"found": False, "reason": "telemetry_unavailable"}
 
     if not collected.get("found") or not collected.get("messages"):
         reason = collected.get("reason") or "telemetry_unavailable"
@@ -1922,6 +1988,7 @@ def collect_pr_provenance(
     sessions_map: dict[str, dict[str, Any]] = collected["sessions"]
     dev_sessions: set[str] = collected.get("dev_sessions") or set()
     root_of: dict[str, str] = collected["root_of"]
+    roots_of: dict[str, list[str]] = collected.get("roots_of") or {}
     present_roots: list[str] = collected["root_ids"]
     missing_roots: list[str] = collected.get("missing_roots") or []
     user_turns_by_session: dict[str, list[tuple[int, str]]] = collected.get("user_turns_by_session") or {}
@@ -1929,6 +1996,10 @@ def collect_pr_provenance(
 
     dev_attempts_by_role: dict[str, list[dict[str, Any]]] = defaultdict(list)
     dev_agent_by_role: dict[str, str] = {}
+    dev_has_external_by_role: dict[str, bool] = defaultdict(bool)
+    dev_has_opencode_by_role: dict[str, bool] = defaultdict(bool)
+    contributing_sources: set[str] = set()
+    all_rows_have_tokens = not bool(collected.get("incomplete_tokens"))
     dev_message_times_ms: list[int] = []
     # Segment reviewer sessions by user-turn boundaries so continued subagent passes stay distinct.
     review_pass_buckets: dict[tuple[str, int], dict[str, Any]] = {}
@@ -1950,7 +2021,7 @@ def collect_pr_provenance(
             fcat: str | None = "aborted"
         elif err_type is not None or finish == "error":
             outcome = "failed"
-            fcat = _classify_error_category(err_type, err_status)
+            fcat = row.get("failure_category") or _classify_error_category(err_type, err_status)
         elif row["time_completed"] is not None or finish is not None:
             outcome = "succeeded"
             fcat = None
@@ -1966,9 +2037,15 @@ def collect_pr_provenance(
             max_included_done_ms = done_ms
 
         sid = row["session_id"]
-        if sid in root_of:
+        if sid in roots_of:
+            roots_with_terminal_rows.update(roots_of[sid])
+        elif sid in root_of:
             roots_with_terminal_rows.add(root_of[sid])
+        if sid in root_ids_set:
+            roots_with_terminal_rows.add(sid)
         sess = sessions_map.get(sid) or {}
+        is_external = bool(row.get("external"))
+        contributing_sources.add(str(row.get("external")) if is_external else "opencode")
         agent = str(row["agent"] or sess.get("agent") or "unknown").strip() or "unknown"
 
         m_ref = parse_model_ref(
@@ -1978,6 +2055,9 @@ def collect_pr_provenance(
                 "variant": row["variant"],
             }
         ) or {"provider": "unknown", "model": "unknown", "effort": "unknown"}
+
+        if row.get("has_tokens") is False:
+            all_rows_have_tokens = False
 
         exact_tokens["input"] += int(row["tok_in"] or 0)
         exact_tokens["output"] += int(row["tok_out"] or 0)
@@ -2025,6 +2105,7 @@ def collect_pr_provenance(
             if bkey not in review_pass_buckets:
                 review_pass_buckets[bkey] = {
                     "agent": agent,
+                    "external": is_external,
                     "role": rev_role,
                     "independence": independence,
                     "attempts": [],
@@ -2039,11 +2120,17 @@ def collect_pr_provenance(
                 review_pass_buckets[bkey]["last_ms"] = max(msg_time_ms, done_ms)
         else:
             dev_message_times_ms.append(msg_time_ms)
-            role = _AGENT_TO_DEV_ROLE.get(agent, "primary_author" if sid in root_ids_set else "other")
+            role = sess.get("dev_role") or _AGENT_TO_DEV_ROLE.get(
+                agent, "primary_author" if (sid in root_ids_set and not sess.get("parent_id")) else "other"
+            )
             if resolved_change_kind == "fix_round" and role == "primary_author":
                 role = "fix_round"
             dev_attempts_by_role[role].append(attempt_obj)
-            dev_agent_by_role.setdefault(role, agent)
+            if is_external:
+                dev_has_external_by_role[role] = True
+            else:
+                dev_has_opencode_by_role[role] = True
+                dev_agent_by_role.setdefault(role, agent)
 
     # Determine missing/partial telemetry AFTER filtering in-flight and out-of-window turns.
     if terminal_row_count == 0:
@@ -2052,7 +2139,7 @@ def collect_pr_provenance(
     empty_roots = [sid for sid in present_roots if sid not in roots_with_terminal_rows]
     has_incomplete_roots = bool(missing_roots or empty_roots)
 
-    truncated_telemetry = False
+    truncated_telemetry = bool(collected.get("truncated"))
     development_entries: list[dict[str, Any]] = []
     for role, raw_attempts in dev_attempts_by_role.items():
         collapsed, att_trunc = _collapse_consecutive_attempts(raw_attempts, max_items=20)
@@ -2070,7 +2157,11 @@ def collect_pr_provenance(
             succeeded_refs = succeeded_refs[-10:]
             truncated_telemetry = True
         agent_key = dev_agent_by_role.get(role, "")
-        cfg_ref = agent_cfg_models.get(agent_key) or (default_cfg_model if agent_key in ("build", "plan") else None)
+        cfg_ref = (
+            None
+            if (dev_has_external_by_role.get(role) or not dev_has_opencode_by_role.get(role))
+            else (agent_cfg_models.get(agent_key) or (default_cfg_model if agent_key in ("build", "plan") else None))
+        )
         development_entries.append(
             {
                 "role": role,
@@ -2093,7 +2184,7 @@ def collect_pr_provenance(
             {
                 "role": "primary_author",
                 "actor_type": "ai",
-                "configured": default_cfg_model,
+                "configured": None if (contributing_sources - {"opencode"}) else default_cfg_model,
                 "attempts": [],
                 "succeeded": [{"provider": "unknown", "model": "unknown", "effort": "unknown"}],
             }
@@ -2125,7 +2216,7 @@ def collect_pr_provenance(
             truncated_telemetry = True
             if succ is not None and not _matches_succeeded_attempt(succ, collapsed) and succ_att is not None:
                 collapsed = [succ_att, *collapsed[-(20 - 1) :]]
-        cfg_ref = agent_cfg_models.get(rs["agent"]) or default_cfg_model
+        cfg_ref = None if rs.get("external") else (agent_cfg_models.get(rs["agent"]) or default_cfg_model)
         pass_head_sha = _infer_pass_head_sha(
             explicit_review_head=explicit_review_head,
             head_sha=shas["head_sha"],
@@ -2203,19 +2294,26 @@ def collect_pr_provenance(
                 "strategy": final_strategy,
                 "passes": review_passes,
             },
-            "coarse_tokens": make_coarse_tokens(exact_tokens),
+            "coarse_tokens": make_coarse_tokens(exact_tokens) if all_rows_have_tokens else None,
         },
         "revisions": revisions,
     }
+
+    recorded_msg_hashes = (
+        list(dict.fromkeys([*included_msg_hashes, *sorted(excluded_msg_hashes)]))
+        if (since_ms is not None and max_included_done_ms == since_ms and excluded_msg_hashes)
+        else included_msg_hashes
+    )
 
     return {
         "payload": payload,
         "digest": compute_digest12(payload),
         "local_metrics": {
-            "exact_tokens": exact_tokens,
-            "exact_cost_usd": round(exact_cost_usd, 6),
+            "exact_tokens": exact_tokens if all_rows_have_tokens else None,
+            "exact_cost_usd": None if (contributing_sources - {"opencode"}) else round(exact_cost_usd, 6),
             "watermark_done_ms": max_included_done_ms,
-            "included_msg_hashes": included_msg_hashes,
+            "included_msg_hashes": recorded_msg_hashes,
+            "telemetry_sources": sorted(contributing_sources),
         },
     }
 

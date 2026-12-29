@@ -1,0 +1,1058 @@
+"""Pluggable, strictly read-only external-client telemetry adapters for `pr-provenance:v1`.
+
+Contract:
+- Never write to, lock, migrate, checkpoint, or create files in any client store.
+- Refuse symlinks across the store root, intermediate directories, and target files.
+- Skip content-bearing JSONL record types before `json.loads()` and immediately project only
+  whitelisted structural scalars (model/provider/effort, turn outcomes, timestamps, token counts,
+  session lineage, agent role labels); never retain prompts, assistant text, thinking, tool args,
+  credentials, local paths, or raw session IDs.
+- Return rows compatible with `provenance._collect_sessions_readonly` so attribution logic is shared.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import stat
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Callable
+
+EXTERNAL_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+LEGACY_SESSION_ID_RE = re.compile(r"(?<![A-Za-z0-9])(?:ses|msg)_[A-Za-z0-9]{8,}(?![A-Za-z0-9])")
+T3CODE_SUBAGENT_SEARCH_RE = re.compile(
+    r"(?<![A-Za-z0-9])thread:(?:subagent:[0-9a-f]{8,64}|delegated-task:[A-Za-z0-9._:%-]{6,200})(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+SESSION_ID_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])(?:ses|msg)_[A-Za-z0-9]{8,}(?![A-Za-z0-9])|"
+    r"(?<![A-Za-z0-9])thread:(?:subagent:[0-9a-f]{8,64}|delegated-task:[A-Za-z0-9._:%-]{6,200})(?![A-Za-z0-9])|"
+    r"(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f]))",
+    re.IGNORECASE,
+)
+SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"AKIA[0-9A-Z]{16}|op:[0-9a-f]{32,}|-----BEGIN [A-Z ]+ PRIVATE KEY-----)"
+)
+PATH_RE = re.compile(r"(?:/home/|/Users/|[A-Za-z]:[/\\])")
+_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[/\\]")
+_EFFORT_SUFFIX_RE = re.compile(r"^(?P<model>.+?)-(?P<effort>minimal|low|medium|high|xhigh|max)$")
+
+_EXTERNAL_MAX_FILE_BYTES = 512 * 1024 * 1024
+_EXTERNAL_MAX_LINE_BYTES = 8 * 1024 * 1024
+_EXTERNAL_MAX_SCAN_FILES = 5000
+_EXTERNAL_MAX_SCAN_ENTRIES = 20000
+_EXTERNAL_MAX_LINEAGE_DEPTH = 8
+_EXTERNAL_HEAD_BYTES = 256
+
+_REVIEW_AGENT_LABELS = frozenset({"reviewer", "security-reviewer"})
+_REVIEW_ROLE_TO_AGENT_LABEL = {"code_reviewer": "reviewer", "security_reviewer": "security-reviewer"}
+_EXTERNAL_SPEC_ROLES = frozenset(
+    {
+        "primary_author",
+        "fix_round",
+        "architect_escalation",
+        "recon_explorer",
+        "visual_artist",
+        "test_author",
+        "docs_author",
+        "other",
+        "code_reviewer",
+        "security_reviewer",
+    }
+)
+_CODEX_ERROR_INFO_TO_CATEGORY: dict[str, str] = {
+    "context_window_exceeded": "context-limit",
+    "usage_limit_exceeded": "quota",
+    "quota_exceeded": "quota",
+    "rate_limit_exceeded": "rate-limit",
+    "server_overloaded": "provider-internal",
+    "internal_server_error": "provider-internal",
+    "unauthorized": "auth",
+    "bad_request": "invalid-request",
+    "http_connection_failed": "transport",
+    "response_stream_connection_failed": "transport",
+    "response_stream_disconnected": "transport",
+    "response_too_many_failed_attempts": "transport",
+    "model_not_found": "model-not-found",
+}
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _hash_id(raw_id: str) -> str:
+    return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:16]
+
+
+def _check_spec_privacy(raw: str, label: str, *, allow_uuid: bool = False) -> None:
+    text = str(raw or "")
+    for cand in (text, text.lower()):
+        if SECRET_RE.search(cand):
+            raise ValueError(f"{label} contains secret-like token")
+        if PATH_RE.search(cand):
+            raise ValueError(f"{label} contains local filesystem path")
+        if allow_uuid:
+            if LEGACY_SESSION_ID_RE.search(cand) or T3CODE_SUBAGENT_SEARCH_RE.search(cand):
+                raise ValueError(f"{label} contains raw session/message ID")
+        elif SESSION_ID_RE.search(cand):
+            raise ValueError(f"{label} contains raw session/message ID")
+
+
+def _contains_sensitive_scalar(text: Any) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    stripped = text.strip()
+    if stripped.startswith(("/", "\\")) or ".." in stripped or _DRIVE_PATH_RE.match(stripped):
+        return True
+    for cand in (stripped, stripped.lower()):
+        if SECRET_RE.search(cand) or PATH_RE.search(cand) or SESSION_ID_RE.search(cand):
+            return True
+    return False
+
+
+def sanitize_external_model_ref(
+    provider: Any,
+    model: Any,
+    effort: Any,
+    *,
+    parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
+) -> dict[str, str]:
+    """Normalize client-reported model metadata; secrets, paths (incl. absolute POSIX), and raw IDs become 'unknown'."""
+    raw_prov = "" if (not isinstance(provider, str) or _contains_sensitive_scalar(provider)) else provider.strip()
+    raw_model = "" if (not isinstance(model, str) or _contains_sensitive_scalar(model)) else model.strip()
+    raw_eff = "" if (not isinstance(effort, str) or _contains_sensitive_scalar(effort)) else effort.strip()
+    ref = parse_ref({"providerID": raw_prov, "id": raw_model, "variant": raw_eff}) or {
+        "provider": "unknown",
+        "model": "unknown",
+        "effort": "unknown",
+    }
+    for key in ("provider", "model", "effort"):
+        if _contains_sensitive_scalar(ref[key]):
+            ref[key] = "unknown"
+    return ref
+
+
+def classify_external_agent_name(name: Any) -> str | None:
+    if not isinstance(name, str) or not name.strip():
+        return None
+    base = name.strip().rsplit("/", 1)[-1].lower()
+    tokens = {t for t in re.split(r"[^a-z0-9]+", base) if t}
+    if tokens & {"review", "reviewer", "reviewing"}:
+        return "security-reviewer" if tokens & {"security", "sec", "appsec"} else "reviewer"
+    if tokens & {"research", "researcher", "explorer", "explore", "recon"}:
+        return "explorer"
+    if "architect" in tokens:
+        return "architect"
+    return None
+
+
+def parse_external_ts_ms(value: Any) -> int | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def reject_symlink_chain(path: Path, store_root: Path) -> Path | None:
+    """Verify neither store_root nor any segment under store_root is a symlink and resolve within store_root."""
+    try:
+        if store_root.is_symlink():
+            return None
+        rel = path.relative_to(store_root)
+    except (OSError, ValueError):
+        return None
+    cur = store_root
+    for part in rel.parts:
+        cur = cur / part
+        try:
+            if cur.is_symlink():
+                return None
+        except OSError:
+            return None
+    try:
+        root_real = store_root.resolve(strict=True)
+        real = path.resolve(strict=True)
+        real.relative_to(root_real)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return real
+
+
+def open_external_store_file(path: Path, store_root: Path) -> Any | None:
+    """Open a regular file under store_root strictly read-only (refuses symlinks, escapes, and oversize files)."""
+    real = reject_symlink_chain(path, store_root)
+    if real is None:
+        return None
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(str(real), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _EXTERNAL_MAX_FILE_BYTES:
+            os.close(fd)
+            return None
+        return os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def iter_external_jsonl(
+    fh: Any,
+    *,
+    skip_head_re: re.Pattern[bytes] | None = None,
+    stats: dict[str, bool] | None = None,
+) -> Any:
+    """Stream JSONL objects with bounded line reads; content-bearing line types are skipped before json.loads()."""
+    with fh:
+        while True:
+            raw = fh.readline(_EXTERNAL_MAX_LINE_BYTES + 1)
+            if not raw:
+                break
+            if len(raw) > _EXTERNAL_MAX_LINE_BYTES:
+                skipped = bool(skip_head_re is not None and skip_head_re.search(raw[:_EXTERNAL_HEAD_BYTES]))
+                while raw and not raw.endswith(b"\n"):
+                    raw = fh.readline(65536)
+                if not skipped and stats is not None:
+                    stats["truncated"] = True
+                continue
+            if skip_head_re is not None and skip_head_re.search(raw[:_EXTERNAL_HEAD_BYTES]):
+                continue
+            try:
+                obj = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                if stats is not None:
+                    stats["truncated"] = True
+                    stats["decode_error"] = True
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
+def make_external_row(
+    *,
+    client: str,
+    session_key: str,
+    turn_key: str,
+    agent: str,
+    ref: dict[str, str],
+    outcome: str,
+    failure_category: str | None,
+    created_ms: int,
+    done_ms: int,
+    tokens: dict[str, int] | None,
+) -> dict[str, Any]:
+    finish = {"succeeded": "stop", "aborted": "aborted", "failed": "error"}.get(outcome)
+    tok = tokens or {}
+    return {
+        "id": f"{client}:{session_key}:{turn_key}",
+        "session_id": session_key,
+        "time_created": created_ms,
+        "agent": agent,
+        "provider_id": ref["provider"],
+        "model_id": ref["model"],
+        "variant": ref["effort"],
+        "finish": finish,
+        "error_type": "external.failed" if outcome == "failed" else None,
+        "error_status": None,
+        "failure_category": failure_category,
+        "time_completed": done_ms,
+        "tok_in": tok.get("input", 0),
+        "tok_out": tok.get("output", 0),
+        "tok_reas": tok.get("reasoning", 0),
+        "tok_cread": tok.get("cache_read", 0),
+        "tok_cwrite": tok.get("cache_write", 0),
+        "has_tokens": tokens is not None,
+        "cost_usd": None,
+        "external": client,
+    }
+
+
+def _row_done_ms(row: dict[str, Any]) -> int:
+    tc = row.get("time_completed")
+    if isinstance(tc, (int, float)) and not isinstance(tc, bool):
+        return int(tc)
+    return int(row.get("time_created") or 0)
+
+
+class ExternalTelemetryAdapter:
+    """Pluggable strictly read-only adapter contract for one external coding client's local store."""
+
+    client: str = ""
+    env_vars: tuple[str, ...] = ()
+
+    def default_store(self, env: Any) -> Path:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def validate_session_id(self, sid: str) -> bool:
+        return bool(EXTERNAL_UUID_RE.fullmatch(sid))
+
+    def env_roots(self, env: Any) -> list[str]:
+        for var in self.env_vars:
+            val = str(env.get(var) or "").strip().lower()
+            if self.validate_session_id(val):
+                return [val]
+        return []
+
+    def collect_raw(
+        self,
+        store: Path,
+        roots: list[tuple[str, str | None]],
+        *,
+        walk_to_root: bool,
+        parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
+    ) -> dict[str, Any]:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def key(self, sid: str) -> str:
+        return f"{self.client}:{sid}"
+
+
+class CodexRolloutAdapter(ExternalTelemetryAdapter):
+    """Read-only adapter for Codex CLI / app-server JSONL rollouts ($CODEX_HOME/sessions/**/rollout-*.jsonl)."""
+
+    client = "codex"
+    env_vars = ("CODEX_THREAD_ID",)
+    _NAME_RE = re.compile(
+        r"^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-"
+        r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$"
+    )
+    _SKIP_RE = re.compile(
+        rb'"type"\s*:\s*"(?:response_item|compacted|item_completed|agent_message|user_message|'
+        rb'agent_reasoning|exec_command|world_state)'
+    )
+    _META_SKIP_RE = re.compile(
+        rb'"type"\s*:\s*"(?:response_item|compacted|item_completed|agent_message|user_message|'
+        rb'agent_reasoning|exec_command|world_state|event_msg|turn_context)'
+    )
+    _USAGE_FIELDS = (
+        "input_tokens",
+        "cached_input_tokens",
+        "cache_write_input_tokens",
+        "output_tokens",
+        "reasoning_output_tokens",
+    )
+
+    def default_store(self, env: Any) -> Path:
+        return Path(env.get("CODEX_HOME") or (Path.home() / ".codex"))
+
+    def _index(self, store: Path) -> tuple[dict[str, tuple[str, Path]], bool]:
+        idx: dict[str, tuple[str, Path]] = {}
+        scanned_files = 0
+        scanned_entries = 0
+        scan_truncated = False
+        stack: list[Path] = []
+        for sub in ("archived_sessions", "sessions"):
+            base = store / sub
+            if base.is_symlink():
+                scan_truncated = True
+            elif base.is_dir():
+                stack.append(base)
+        while stack:
+            cur_dir = stack.pop()
+            subdirs: list[Path] = []
+            try:
+                with os.scandir(cur_dir) as it:
+                    for entry in it:
+                        scanned_entries += 1
+                        if scanned_entries > _EXTERNAL_MAX_SCAN_ENTRIES:
+                            return idx, True
+                        try:
+                            if entry.is_symlink():
+                                scan_truncated = True
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                subdirs.append(Path(entry.path))
+                                continue
+                        except OSError:
+                            scan_truncated = True
+                            continue
+                        m = self._NAME_RE.fullmatch(entry.name)
+                        if not m:
+                            continue
+                        idx.setdefault(m.group(2), (m.group(1), Path(entry.path)))
+                        scanned_files += 1
+                        if scanned_files >= _EXTERNAL_MAX_SCAN_FILES:
+                            return idx, True
+            except OSError:
+                scan_truncated = True
+                continue
+            for d in sorted(subdirs):
+                stack.append(d)
+        return idx, scan_truncated
+
+    def _read_meta(self, path: Path, store: Path) -> dict[str, Any] | None:
+        fh = open_external_store_file(path, store)
+        if fh is None:
+            return None
+        seen = 0
+        for rec in iter_external_jsonl(fh, skip_head_re=self._META_SKIP_RE):
+            seen += 1
+            if rec.get("type") == "session_meta" and isinstance(rec.get("payload"), dict):
+                return self._meta_from_payload(rec["payload"], rec.get("timestamp"))
+            if seen >= 8:
+                break
+        return None
+
+    @staticmethod
+    def _meta_from_payload(p: dict[str, Any], ts: Any) -> dict[str, Any]:
+        parent: Any = None
+        role_name: Any = None
+        path_name: Any = None
+        builtin_review = False
+        internal = False
+        src = p.get("source")
+        if isinstance(src, dict):
+            sub = src.get("subagent")
+            if isinstance(sub, dict):
+                spawn = sub.get("thread_spawn")
+                if isinstance(spawn, dict):
+                    parent = spawn.get("parent_thread_id")
+                    role_name = spawn.get("agent_role")
+                    path_name = spawn.get("agent_path")
+            elif sub == "review":
+                builtin_review = True
+            elif sub == "compact":
+                internal = True
+        parent = parent or p.get("parent_thread_id")
+        role_name = role_name or p.get("agent_role")
+        path_name = path_name or p.get("agent_path")
+        parent_id = parent.strip().lower() if isinstance(parent, str) else None
+        if parent_id is not None and not EXTERNAL_UUID_RE.fullmatch(parent_id):
+            parent_id = None
+        label = "reviewer" if builtin_review else None
+        if label is None and isinstance(role_name, str) and role_name.strip().lower() not in ("default", "worker"):
+            label = classify_external_agent_name(role_name)
+        if label is None:
+            label = classify_external_agent_name(path_name)
+        return {
+            "parent_id": parent_id,
+            "label": label,
+            "provider": p.get("model_provider") if isinstance(p.get("model_provider"), str) else None,
+            "time_created": parse_external_ts_ms(p.get("timestamp")) or parse_external_ts_ms(ts) or 0,
+            "internal": internal,
+        }
+
+    def _walk_up(self, sid: str, idx: dict[str, tuple[str, Path]], store: Path) -> tuple[str, str | None, bool]:
+        cur = sid
+        visited = {cur}
+        for _ in range(_EXTERNAL_MAX_LINEAGE_DEPTH):
+            if cur not in idx:
+                break
+            meta = self._read_meta(idx[cur][1], store)
+            parent = meta.get("parent_id") if meta else None
+            if not parent or parent in visited:
+                return cur, None, False
+            if parent not in idx:
+                return cur, parent, False
+            visited.add(parent)
+            cur = parent
+        if cur in idx:
+            meta = self._read_meta(idx[cur][1], store)
+            parent = meta.get("parent_id") if meta else None
+            if parent and parent not in visited:
+                return cur, (parent if parent not in idx else None), True
+        return cur, None, False
+
+    @classmethod
+    def _usage_vector(cls, usage: Any) -> dict[str, int] | None:
+        if not isinstance(usage, dict):
+            return None
+        # Both input_tokens and output_tokens are required to establish an exact cumulative baseline;
+        # any supplied field that is null, negative, or non-integer invalidates the vector.
+        if "input_tokens" not in usage or "output_tokens" not in usage:
+            return None
+        vec: dict[str, int] = {}
+        for field in cls._USAGE_FIELDS:
+            if field in usage:
+                val = usage[field]
+                if not _is_int(val) or val < 0:
+                    return None
+                vec[field] = int(val)
+            else:
+                vec[field] = 0
+        return vec
+
+    @staticmethod
+    def _error_category(p: dict[str, Any]) -> str:
+        info = p.get("codex_error_info")
+        name: Any = info
+        if isinstance(info, dict) and len(info) == 1:
+            name = next(iter(info))
+        if isinstance(name, str):
+            return _CODEX_ERROR_INFO_TO_CATEGORY.get(name.strip().lower(), "unknown")
+        return "unknown"
+
+    def _parse_rollout(
+        self,
+        path: Path,
+        store: Path,
+        key: str,
+        meta: dict[str, Any],
+        agent: str,
+        parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
+    ) -> tuple[list[dict[str, Any]], list[tuple[int, str]], bool] | None:
+        fh = open_external_store_file(path, store)
+        if fh is None:
+            return None
+        turns: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        current: str | None = None
+        last_total: dict[str, int] | None = None
+        baseline_uncertain = False
+        last_model: Any = None
+        last_effort: Any = None
+        provider = meta.get("provider")
+        valid_records = 0
+        scan_stats: dict[str, bool] = {"truncated": False, "decode_error": False}
+
+        def ensure(tid: str, ts_ms: int | None) -> dict[str, Any]:
+            if tid not in turns:
+                turns[tid] = {
+                    "start": ts_ms,
+                    "done": None,
+                    "outcome": None,
+                    "fcat": None,
+                    "errors": [],
+                    "model": last_model,
+                    "effort": last_effort,
+                    "has_tokens": False,
+                    "token_corrupt": False,
+                    "tokens": {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
+                }
+                order.append(tid)
+            elif turns[tid]["start"] is None:
+                turns[tid]["start"] = ts_ms
+            return turns[tid]
+
+        for rec in iter_external_jsonl(fh, skip_head_re=self._SKIP_RE, stats=scan_stats):
+            valid_records += 1
+            if scan_stats["truncated"] or scan_stats["decode_error"]:
+                baseline_uncertain = True
+            rtype = rec.get("type")
+            p = rec.get("payload")
+            if not isinstance(p, dict):
+                continue
+            ts_ms = parse_external_ts_ms(rec.get("timestamp"))
+            if rtype == "turn_context":
+                tid_raw = p.get("turn_id")
+                tid = tid_raw if isinstance(tid_raw, str) and tid_raw else (current or f"turn-{len(order)}")
+                if current is not None and tid != current and current in turns:
+                    prev_t = turns[current]
+                    if prev_t["outcome"] is not None and not prev_t["has_tokens"] and not prev_t["token_corrupt"]:
+                        baseline_uncertain = True
+                model = p.get("model") if isinstance(p.get("model"), str) else None
+                effort = p.get("effort") if isinstance(p.get("effort"), str) else None
+                if effort is None:
+                    collab = p.get("collaboration_mode")
+                    settings = collab.get("settings") if isinstance(collab, dict) else None
+                    re_val = settings.get("reasoning_effort") if isinstance(settings, dict) else None
+                    effort = re_val if isinstance(re_val, str) else None
+                last_model, last_effort = model, effort
+                t = ensure(tid, ts_ms)
+                t["model"], t["effort"] = model, effort
+                current = tid
+                continue
+            if rtype != "event_msg":
+                continue
+            etype = p.get("type")
+            tid_raw = p.get("turn_id")
+            tid_opt = tid_raw if isinstance(tid_raw, str) and tid_raw else None
+            if etype == "task_started":
+                tid = tid_opt or f"turn-{len(order)}"
+                if current is not None and tid != current and current in turns:
+                    prev_t = turns[current]
+                    if prev_t["outcome"] is not None and not prev_t["has_tokens"] and not prev_t["token_corrupt"]:
+                        baseline_uncertain = True
+                ensure(tid, ts_ms)
+                current = tid
+            elif etype == "task_complete":
+                tid = tid_opt or current
+                if tid is None:
+                    continue
+                t = ensure(tid, ts_ms)
+                if t["outcome"] != "aborted":
+                    t["outcome"] = "succeeded"
+                    t["fcat"] = None
+                t["done"] = ts_ms
+                if not t["has_tokens"] and not t["token_corrupt"]:
+                    baseline_uncertain = True
+            elif etype == "turn_aborted":
+                tid = tid_opt or current
+                if tid is None:
+                    continue
+                t = ensure(tid, ts_ms)
+                t["outcome"] = "aborted"
+                t["fcat"] = "aborted"
+                t["done"] = ts_ms
+                if not t["has_tokens"] and not t["token_corrupt"]:
+                    baseline_uncertain = True
+            elif etype == "error":
+                tid = tid_opt or current
+                if tid is None:
+                    continue
+                t = ensure(tid, ts_ms)
+                fcat = self._error_category(p)
+                if ts_ms is not None:
+                    err_tok = dict(t["tokens"]) if t["has_tokens"] else None
+                    t["errors"].append((ts_ms, fcat, err_tok))
+                    t["tokens"] = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
+                if t["outcome"] is None:
+                    t["outcome"] = "failed"
+                    t["fcat"] = fcat
+                if t["done"] is None:
+                    t["done"] = ts_ms
+            elif etype == "token_count":
+                info = p.get("info")
+                if info is None:
+                    continue
+                if not isinstance(info, dict):
+                    baseline_uncertain = True
+                    if current is not None and current in turns:
+                        turns[current]["token_corrupt"] = True
+                    continue
+                total = self._usage_vector(info.get("total_token_usage"))
+                if total is None:
+                    baseline_uncertain = True
+                    if current is not None and current in turns:
+                        turns[current]["token_corrupt"] = True
+                    continue
+                prev = last_total or {k: 0 for k in total}
+                includes_reas = info.get("last_usage_includes_reasoning", True) is not False
+                # Validate absolute and delta consistency BEFORE clearing baseline_uncertain so consecutive corrupt
+                # readings can never overwrite last_total or clear taint prematurely.
+                if total["cached_input_tokens"] > total["input_tokens"] or (
+                    includes_reas and total["reasoning_output_tokens"] > total["output_tokens"]
+                ):
+                    baseline_uncertain = True
+                    if current is not None and current in turns:
+                        turns[current]["token_corrupt"] = True
+                    continue
+                if last_total is not None and any(total[k] < prev.get(k, 0) for k in total):
+                    last_total = total
+                    baseline_uncertain = True
+                    if current is not None and current in turns:
+                        turns[current]["token_corrupt"] = True
+                    continue
+                delta = {k: total[k] - prev.get(k, 0) for k in total}
+                if delta["cached_input_tokens"] > delta["input_tokens"] or (
+                    includes_reas and delta["reasoning_output_tokens"] > delta["output_tokens"]
+                ):
+                    baseline_uncertain = True
+                    if current is not None and current in turns:
+                        turns[current]["token_corrupt"] = True
+                    continue
+                if baseline_uncertain:
+                    last_total = total
+                    baseline_uncertain = False
+                    if current is not None and current in turns:
+                        turns[current]["token_corrupt"] = True
+                    continue
+                last_total = total
+                if current is not None and current in turns:
+                    turns[current]["has_tokens"] = True
+                    tok = turns[current]["tokens"]
+                    tok["input"] += delta["input_tokens"] - delta["cached_input_tokens"]
+                    tok["cache_read"] += delta["cached_input_tokens"]
+                    tok["cache_write"] += delta["cache_write_input_tokens"]
+                    tok["output"] += (
+                        delta["output_tokens"] - delta["reasoning_output_tokens"]
+                        if includes_reas
+                        else delta["output_tokens"]
+                    )
+                    tok["reasoning"] += delta["reasoning_output_tokens"]
+
+        if valid_records == 0:
+            return None
+        rows: list[dict[str, Any]] = []
+        user_turns: list[tuple[int, str]] = []
+        zero_tokens = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
+        scan_damaged = scan_stats["truncated"] or scan_stats["decode_error"]
+        for tid in order:
+            t = turns[tid]
+            start_ms = t["start"] if t["start"] is not None else t["done"]
+            if start_ms is not None:
+                user_turns.append((start_ms, _hash_id(f"{key}:{tid}")))
+            if t["outcome"] is None or t["done"] is None:
+                continue
+            ref = sanitize_external_model_ref(provider, t["model"], t["effort"], parse_ref=parse_ref)
+            # Never fabricate zero tokens for terminal turns lacking observed usage (or when non-skipped JSONL records were dropped/damaged).
+            if scan_damaged or t["token_corrupt"]:
+                turn_tokens: dict[str, int] | None = None
+            elif t["has_tokens"]:
+                turn_tokens = t["tokens"]
+            else:
+                turn_tokens = None
+            if t["outcome"] == "failed":
+                # Keep error event IDs stable and distinct from a later recovery completion (`:done`),
+                # attributing only observed tokens consumed before each error so recovery never double-counts.
+                err_items = t["errors"] or [(t["done"], t["fcat"] or "unknown", turn_tokens)]
+                for eidx, (err_ms, err_cat, err_tok) in enumerate(err_items):
+                    row_tok = None if (scan_damaged or t["token_corrupt"]) else err_tok
+                    rows.append(
+                        make_external_row(
+                            client=self.client,
+                            session_key=key,
+                            turn_key=f"{tid}:err{eidx}",
+                            agent=agent,
+                            ref=ref,
+                            outcome="failed",
+                            failure_category=err_cat,
+                            created_ms=start_ms if start_ms is not None else err_ms,
+                            done_ms=err_ms,
+                            tokens=row_tok,
+                        )
+                    )
+                continue
+            if t["errors"]:
+                for eidx, (err_ms, err_cat, err_tok) in enumerate(t["errors"]):
+                    if scan_damaged or t["token_corrupt"]:
+                        row_tok = None
+                    elif err_tok is not None:
+                        row_tok = err_tok
+                    elif turn_tokens is not None:
+                        row_tok = zero_tokens
+                    else:
+                        row_tok = None
+                    rows.append(
+                        make_external_row(
+                            client=self.client,
+                            session_key=key,
+                            turn_key=f"{tid}:err{eidx}",
+                            agent=agent,
+                            ref=ref,
+                            outcome="failed",
+                            failure_category=err_cat,
+                            created_ms=start_ms if start_ms is not None else err_ms,
+                            done_ms=err_ms,
+                            tokens=row_tok,
+                        )
+                    )
+            rows.append(
+                make_external_row(
+                    client=self.client,
+                    session_key=key,
+                    turn_key=f"{tid}:done",
+                    agent=agent,
+                    ref=ref,
+                    outcome=t["outcome"],
+                    failure_category=t["fcat"],
+                    created_ms=start_ms if start_ms is not None else t["done"],
+                    done_ms=t["done"],
+                    tokens=turn_tokens,
+                )
+            )
+        return rows, user_turns, scan_stats["truncated"]
+
+    def collect_raw(
+        self,
+        store: Path,
+        roots: list[tuple[str, str | None]],
+        *,
+        walk_to_root: bool,
+        parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
+    ) -> dict[str, Any]:
+        root_keys = [self.key(sid) for sid, _ in roots]
+        if store.is_symlink():
+            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": root_keys}
+        if not store.is_dir():
+            return {"found": False, "reason": "no_local_db", "missing_roots": root_keys}
+        idx, scan_truncated = self._index(store)
+        resolved: list[tuple[str, str | None]] = []
+        missing_parents: list[str] = []
+        for sid, role in roots:
+            if walk_to_root:
+                rid, missing_parent, depth_truncated = self._walk_up(sid, idx, store)
+                if missing_parent:
+                    missing_parents.append(self.key(missing_parent))
+                if depth_truncated:
+                    scan_truncated = True
+            else:
+                rid = sid
+            if all(rid != r for r, _ in resolved):
+                resolved.append((rid, role))
+        present = [(sid, role) for sid, role in resolved if sid in idx]
+        missing = [self.key(sid) for sid, _ in resolved if sid not in idx] + missing_parents
+        if not present:
+            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": missing}
+
+        min_ts = min(idx[sid][0] for sid, _ in present)
+        present_ids = {sid for sid, _ in present}
+        metas: dict[str, dict[str, Any]] = {}
+        for sid, (ts, fpath) in idx.items():
+            if ts >= min_ts or sid in present_ids:
+                meta = self._read_meta(fpath, store)
+                if meta is not None:
+                    metas[sid] = meta
+                else:
+                    scan_truncated = True
+        children_of: dict[str, list[str]] = defaultdict(list)
+        for sid, meta in metas.items():
+            if meta.get("parent_id") and not meta.get("internal"):
+                children_of[meta["parent_id"]].append(sid)
+
+        role_of = {sid: role for sid, role in present}
+        sessions: dict[str, dict[str, Any]] = {}
+        rows: list[dict[str, Any]] = []
+        user_turns: dict[str, list[tuple[int, str]]] = {}
+        out_roots: list[str] = []
+        incomplete_tokens = False
+        queue = [sid for sid, _ in present]
+        seen: set[str] = set()
+        while queue:
+            sid = queue.pop(0)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            key = self.key(sid)
+            meta = metas.get(sid)
+            if meta is None:
+                missing.append(key)
+                continue
+            is_root = sid in present_ids
+            explicit_role = role_of.get(sid)
+            if explicit_role in _REVIEW_ROLE_TO_AGENT_LABEL:
+                agent = _REVIEW_ROLE_TO_AGENT_LABEL[explicit_role]
+            elif explicit_role is not None:
+                agent = self.client
+            else:
+                agent = meta.get("label") or (self.client if is_root else f"{self.client}-subagent")
+            parsed = self._parse_rollout(idx[sid][1], store, key, meta, agent, parse_ref)
+            if parsed is None:
+                missing.append(key)
+                continue
+            sess: dict[str, Any] = {
+                "id": key,
+                "parent_id": self.key(meta["parent_id"]) if meta.get("parent_id") else None,
+                "agent": agent,
+                "time_created": meta.get("time_created") or 0,
+                "external": self.client,
+            }
+            if explicit_role and explicit_role not in _REVIEW_ROLE_TO_AGENT_LABEL:
+                sess["dev_role"] = explicit_role
+            sessions[key] = sess
+            if is_root:
+                out_roots.append(key)
+            rows.extend(parsed[0])
+            user_turns[key] = parsed[1]
+            if parsed[2]:
+                scan_truncated = True
+                incomplete_tokens = True
+            for child in sorted(children_of.get(sid, []), key=lambda c: metas[c].get("time_created") or 0):
+                if child not in seen:
+                    queue.append(child)
+        if not sessions:
+            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": missing}
+        return {
+            "found": True,
+            "reason": None,
+            "roots": out_roots,
+            "missing_roots": missing,
+            "truncated": scan_truncated,
+            "incomplete_tokens": incomplete_tokens,
+            "sessions": sessions,
+            "rows": rows,
+            "user_turns": user_turns,
+        }
+
+
+EXTERNAL_TELEMETRY_ADAPTERS: dict[str, ExternalTelemetryAdapter] = {
+    adapter.client: adapter for adapter in (CodexRolloutAdapter(),)
+}
+
+
+def parse_external_session_spec(
+    spec: str,
+    *,
+    adapters: dict[str, ExternalTelemetryAdapter] | None = None,
+) -> tuple[str, str, str | None]:
+    """Parse --external-session '[role=]client:session-id' into (client, session_id, role|None)."""
+    registry = EXTERNAL_TELEMETRY_ADAPTERS if adapters is None else adapters
+    raw = str(spec or "").strip()
+    if not raw:
+        raise ValueError("--external-session must be non-empty")
+    _check_spec_privacy(raw, "--external-session", allow_uuid=True)
+    role: str | None = None
+    target = raw
+    if "=" in raw:
+        role_raw, target = raw.split("=", 1)
+        role = role_raw.strip()
+        target = target.strip()
+        if role not in _EXTERNAL_SPEC_ROLES:
+            raise ValueError(
+                f"Unsupported --external-session role {role!r}; allowed: {', '.join(sorted(_EXTERNAL_SPEC_ROLES))}"
+            )
+    if ":" not in target:
+        raise ValueError("--external-session must use '[role=]client:session-id' (e.g. codex:<uuid>)")
+    client_raw, sid_raw = target.split(":", 1)
+    client = client_raw.strip().lower()
+    sid = sid_raw.strip().lower()
+    adapter = registry.get(client)
+    if adapter is None:
+        raise ValueError(
+            f"Unsupported --external-session client {client!r}; allowed: {', '.join(sorted(registry))}"
+        )
+    if not adapter.validate_session_id(sid):
+        raise ValueError(f"--external-session {client} ID must be a valid session/conversation identifier")
+    return client, sid, role
+
+
+def finalize_external_collection(
+    raw: dict[str, Any], *, since_ms: int | None, inclusive_since: bool = False
+) -> dict[str, Any]:
+    """Convert adapter output into the `_collect_sessions_readonly` shape (window-filtered)."""
+    if not raw.get("found"):
+        return {
+            "found": False,
+            "reason": raw.get("reason") or "telemetry_unavailable",
+            "missing_roots": list(raw.get("missing_roots") or []),
+        }
+    sessions: dict[str, dict[str, Any]] = raw["sessions"]
+    children_of: dict[str, list[str]] = defaultdict(list)
+    for key, sess in sessions.items():
+        if sess.get("parent_id") in sessions:
+            children_of[sess["parent_id"]].append(key)
+    root_of: dict[str, str] = {}
+    roots_of: dict[str, list[str]] = defaultdict(list)
+    for root in raw["roots"]:
+        visited: set[str] = set()
+        stack = [root]
+        while stack:
+            cur = stack.pop(0)
+            if cur in visited:
+                continue
+            visited.add(cur)
+            root_of.setdefault(cur, root)
+            roots_of[cur].append(root)
+            stack.extend(children_of.get(cur, []))
+    all_rows = [r for r in raw["rows"] if r["session_id"] in root_of]
+    dev_sessions = {r["session_id"] for r in all_rows if r["agent"] not in _REVIEW_AGENT_LABELS}
+    if since_ms is None:
+        rows = all_rows
+    elif inclusive_since:
+        rows = [r for r in all_rows if _row_done_ms(r) >= since_ms]
+    else:
+        rows = [r for r in all_rows if _row_done_ms(r) > since_ms]
+    ambiguous = since_ms is not None and any(since_ms - 1000 < _row_done_ms(r) <= since_ms for r in all_rows)
+    # Timsort is stable: keying without row id preserves within-session emission order (e.g. error before same-ms recovery).
+    rows.sort(key=lambda r: (int(r["time_created"] or 0), _row_done_ms(r), str(r["session_id"] or "")))
+    return {
+        "found": True,
+        "root_ids": list(raw["roots"]),
+        "missing_roots": list(raw.get("missing_roots") or []),
+        "root_of": root_of,
+        "roots_of": dict(roots_of),
+        "dev_sessions": dev_sessions,
+        "ambiguous_boundary": ambiguous,
+        "truncated": bool(raw.get("truncated")),
+        "incomplete_tokens": bool(raw.get("incomplete_tokens")),
+        "sessions": {k: v for k, v in sessions.items() if k in root_of},
+        "messages": rows,
+        "user_turns_by_session": {k: sorted(v) for k, v in (raw.get("user_turns") or {}).items() if k in root_of},
+    }
+
+
+def collect_external_telemetry(
+    specs: list[tuple[str, str, str | None]],
+    *,
+    parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
+    env: Any | None = None,
+    stores: dict[str, Path] | None = None,
+    since_ms: int | None = None,
+    inclusive_since: bool = False,
+    adapters: dict[str, ExternalTelemetryAdapter] | None = None,
+) -> list[dict[str, Any]]:
+    """Run each external adapter strictly read-only for explicit specs (+ env-discovered roots when env given)."""
+    registry = EXTERNAL_TELEMETRY_ADAPTERS if adapters is None else adapters
+    by_client: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
+    env_discovered: set[str] = set()
+    for client, sid, role in specs:
+        if client not in registry:
+            raise ValueError(f"Unsupported external telemetry client {client!r}")
+        if all(sid != s for s, _ in by_client[client]):
+            by_client[client].append((sid, role))
+    if env is not None:
+        for client, adapter in registry.items():
+            for sid in adapter.env_roots(env):
+                if all(sid != s for s, _ in by_client[client]):
+                    by_client[client].append((sid, None))
+                    env_discovered.add(client)
+    results: list[dict[str, Any]] = []
+    for client in sorted(by_client):
+        roots = by_client[client]
+        if not roots:
+            continue
+        adapter = registry[client]
+        store = (stores or {}).get(client) or adapter.default_store(env if env is not None else os.environ)
+        try:
+            raw = adapter.collect_raw(
+                Path(store), roots, walk_to_root=client in env_discovered, parse_ref=parse_ref
+            )
+        except (OSError, ValueError, RecursionError, MemoryError):
+            raw = {
+                "found": False,
+                "reason": "telemetry_unavailable",
+                "missing_roots": [adapter.key(s) for s, _ in roots],
+            }
+        results.append(finalize_external_collection(raw, since_ms=since_ms, inclusive_since=inclusive_since))
+    return results
+
+
+def merge_collected_telemetry(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge OpenCode + external collection results; not-found parts contribute missing roots only."""
+    found_parts = [p for p in parts if p.get("found")]
+    missing: list[str] = []
+    for p in parts:
+        missing.extend(p.get("missing_roots") or [])
+    if not found_parts:
+        reason = next((p.get("reason") for p in parts if p.get("reason")), None) or "telemetry_unavailable"
+        return {"found": False, "reason": reason, "missing_roots": missing}
+    merged: dict[str, Any] = {
+        "found": True,
+        "root_ids": [],
+        "missing_roots": missing,
+        "root_of": {},
+        "roots_of": {},
+        "dev_sessions": set(),
+        "ambiguous_boundary": False,
+        "truncated": False,
+        "incomplete_tokens": False,
+        "sessions": {},
+        "messages": [],
+        "user_turns_by_session": {},
+    }
+    for p in found_parts:
+        merged["root_ids"].extend(p.get("root_ids") or [])
+        merged["root_of"].update(p.get("root_of") or {})
+        for sid, rlist in (p.get("roots_of") or {}).items():
+            existing = merged["roots_of"].setdefault(sid, [])
+            for r in rlist:
+                if r not in existing:
+                    existing.append(r)
+        merged["dev_sessions"].update(p.get("dev_sessions") or set())
+        merged["ambiguous_boundary"] = merged["ambiguous_boundary"] or bool(p.get("ambiguous_boundary"))
+        merged["truncated"] = merged["truncated"] or bool(p.get("truncated"))
+        merged["incomplete_tokens"] = merged["incomplete_tokens"] or bool(p.get("incomplete_tokens"))
+        merged["sessions"].update(p.get("sessions") or {})
+        merged["messages"].extend(p.get("messages") or [])
+        merged["user_turns_by_session"].update(p.get("user_turns_by_session") or {})
+    merged["messages"].sort(key=lambda r: (int(r.get("time_created") or 0), _row_done_ms(r), str(r.get("session_id") or "")))
+    return merged

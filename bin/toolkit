@@ -106,6 +106,12 @@ def main(argv: list[str] | None = None) -> int:
             default=[],
             help="Root OpenCode session ID (repeatable; defaults to $OPENCODE_SESSION_ID)",
         )
+        sp.add_argument(
+            "--external-session",
+            action="append",
+            default=[],
+            help="External-client session '[role=]client:uuid' read strictly read-only (repeatable; clients: codex)",
+        )
         sp.add_argument("--db", type=Path, default=None, help="Override path to read-only opencode.db")
         sp.add_argument("--manual-only", action="store_true", help="Declare a manual-only PR with no AI models")
         sp.add_argument(
@@ -136,7 +142,10 @@ def main(argv: list[str] | None = None) -> int:
             help="Explicit review pass 'role[:independence[:scope[:coverage]]]=provider/model[#effort]|human|none' (repeatable)",
         )
 
-    p_pcol = prov_sub.add_parser("collect", help="Collect pr-provenance:v1 strictly read-only from git + opencode.db")
+    p_pcol = prov_sub.add_parser(
+        "collect",
+        help="Collect pr-provenance:v1 strictly read-only from git + opencode.db + external-client session stores",
+    )
     _add_collect_args(p_pcol)
     p_pcol.add_argument("--format", choices=("json", "markdown", "upstream", "plain"), default="json")
     p_pcol.add_argument("--record-local", action="store_true", help="Also append record + exact local metrics to private 0600 ledger")
@@ -252,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
                     review_head_rev=args.review_head,
                     dev_declarations=args.dev,
                     review_pass_declarations=args.review_pass,
+                    external_sessions=args.external_session,
                 )
                 # Self-validate generated output before returning or recording (fail closed).
                 rendered_md = render_pr_provenance_markdown(collected["payload"])
