@@ -88,6 +88,30 @@ h3, h4 { margin: 0; line-height: 1.2; }
 .prose h2 { font-size: clamp(1.85rem, 3vw, 2.4rem); }
 .prose p { margin: .8rem 0 1.2rem; }
 .prose figure { margin-top: 1.2rem; }
+.article-grid > .prose { min-width: 0; }
+.comparison { background: #eef1e7; border-top: .2rem solid var(--green); }
+.prose .comparison { margin: 0; }
+.figure-line, .mark-label { display: flex; gap: .6rem; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
+.figure-line { padding-bottom: .65rem; border-bottom: 1px solid var(--rule); }
+.prose .comparison h2 { max-width: 26ch; font-size: clamp(1.75rem, 3vw, 2.4rem); }
+.comparison ul { list-style: none; margin: 1.25rem 0; padding: 0; }
+.comparison li { margin: .85rem 0; }
+.mark-label { font-size: .98rem; font-weight: 600; }
+.mark-label strong { font: 650 .94rem var(--mono); }
+.mark-label small { display: inline-block; color: var(--muted); font-weight: normal; font-size: .8rem; }
+.ruler { display: block; height: .65rem; margin: .3rem 0 .9rem; border-left: 1px solid var(--ink);
+  background: repeating-linear-gradient(90deg, #bac7b7 0 1px, transparent 1px 25%), #dfe6d9; }
+.ruler i { height: 100%; display: block; background: var(--green); }
+.tiles { display: flex; gap: .22rem; flex-wrap: wrap; margin: .3rem 0 1rem; }
+.tiles i { width: .86rem; height: .86rem; border: 1px solid #788776; border-radius: 1px; }
+.tiles .filled { background: var(--green); border-color: var(--green); }
+.comparison figcaption { font-size: .92rem; }
+.archive-table { overflow-x: auto; margin: 1rem 0; background: #f0f1e7; padding: 1rem; }
+.archive-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.archive-table caption { text-align: left; font-size: 1.25rem; padding-bottom: .6rem; }
+.archive-table th, .archive-table td { text-align: left; border-top: 1px solid var(--rule); padding: .45rem; font-size: .9rem; }
+.archive-table th[scope=row] { font-weight: 550; overflow-wrap: anywhere; }
+.archive-table thead th { color: var(--muted); font-size: .8rem; }
 figcaption { border-top: 1px solid var(--rule); padding-top: .85rem; }
 .decision { background: var(--wash); border-left: .2rem solid var(--green); padding: 1rem 1.5rem; }
 .guide { margin: 2.5rem auto; }

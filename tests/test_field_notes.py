@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -39,6 +40,35 @@ class FieldNotesTests(unittest.TestCase):
             docs = (root / "studies/docs-access/index.html").read_text()
             self.assertIn("12/12 documentation trials", docs)
             self.assertIn("passed 11/12", docs)
+            edition = tomllib.loads((SITE / "archive.toml").read_text())
+            pinned = subprocess.check_output(
+                ["git", "ls-tree", "-r", "--name-only", edition["revision"], "benchmarks/reports"],
+                cwd=SITE.parent, text=True).splitlines()
+            # Every report and the JSON-only creative tool measurement must be
+            # reachable; method proposals (such as RERUN_PLAN.md) aren't trials.
+            expected = {Path(p).parent.name for p in pinned if Path(p).name in ("report.md", "summary.json")}
+            visited = {tomllib.loads(p.read_text())["report"] for p in (SITE / "studies").glob("*.toml")}
+            index = (root / "index.html").read_text()
+            for study in edition["notes"]:
+                slug = study["slug"]
+                self.assertIn(f'href="/agent-toolkit/studies/{slug}/"', index)
+                html = (root / f"studies/{slug}/index.html").read_text()
+                self.assertIn('aria-labelledby="comparison-title"', html)
+                self.assertIn(f'href="#{study["figure"]["run"]}"', html)
+                for run, _ in study["runs"]:
+                    self.assertNotIn(run, visited)
+                    visited.add(run)
+                    self.assertIn(f'id="{run}"', html)
+                    self.assertIn(f'/{edition["revision"]}/benchmarks/reports/{run}/', html)
+            self.assertEqual(visited, expected)
+            for slug, fragment in [
+                ("lean-delegation", "sol-delegated-beam-mcp 8/8 0 $0.2118"),
+                ("stained-glass-svg", "Direct 1/4 Vector skill 4/4"),
+                ("ui-clarity", "control 15/18 11/18 treatment 13/18 9/18"),
+                ("explicit-leadership", "gpt-6-luna lead 30/32 0"),
+            ]:
+                html = (root / f"studies/{slug}/index.html").read_text()
+                self.assertIn(fragment, " ".join(Text(html).parts))
             for file in root.rglob("*"):
                 if file.is_file():
                     self.assertIn(file.name, {"index.html", "notes.css"})

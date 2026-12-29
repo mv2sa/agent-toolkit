@@ -1,0 +1,277 @@
+# Public snapshot for this retrospective edition. A run appears once, in its
+# editorial family; its result table and fragment URL identify it individually.
+revision = "9bd4215e627ef8ad8f77c6f119c47d3bfb3492ac"
+published = 2026-12-29
+
+[[notes]]
+number = 3
+slug = "lean-delegation"
+figure = {run="round4-lean-beam-mcp", metric="proof-cost", title="The price of a passing proof", rows=[["Direct CLI","sol-direct"],["Code Mode + Beam","sol-beam-codemode"],["Standalone specialist","scientist-beam-mcp"],["Delegated specialist","sol-delegated-beam-mcp"]], caption="US dollars per passing proof, including unsuccessful attempts. All four strategies ran the same Lean 4.36 tasks."}
+topic = "Tool access"
+title = "Does delegating a Lean proof pay for itself?"
+finding = "All four configurations passed every trial in the Lean 4.36 comparison. Delegating to the same model with Beam cost {extra_cost}% more per passing proof than using the Lean CLI directly."
+context = "An early scientist-role experiment looked promising. The follow-ups moved from general scientific tasks to proofs checked by Lean's kernel. The last comparison held the model fixed and changed how it reached the proof tools. Compare prices within that run: the earlier experiments used different problems and versions."
+decision = "Start with the prover already on the machine."
+decision_detail = "The toolkit did not ship the scientist role or Beam integration. Tool isolation reduced standing overhead, but that did not make a delegated proof cheaper. These small, repeated task sets leave open what happens on harder proofs."
+runs = [
+  ["round4-lean-beam-mcp", "Same model, four ways to reach Lean 4.36"],
+  ["round3-lean4-scientist", "Earlier kernel-verified comparison on Lean 4.33"],
+  ["round2-scientist-eval", "The scientific-task pilot that motivated a proof benchmark"],
+]
+
+[[notes]]
+number = 4
+slug = "stained-glass-svg"
+figure = {run="vector-v2-overlap-orphan-eval", metric="mosaic", title="Four chances to repair the same kind of drawing", caption="Each pane represents one scored mosaic repair. Filled panes passed the geometry checks; outlined panes did not. Counts combine Luna and Sol, not brand-cleanup tasks."}
+topic = "Creative tools"
+title = "Can a vector skill repair stained glass?"
+finding = "On the stained-glass task, direct execution passed {mosaic_direct} trials; the vector skill passed {mosaic_guided}. On the easier brand cleanup, every configuration already passed."
+context = "A panel can look filled while its shapes still overlap or leave stray pieces. The benchmark checked the SVG geometry. The first table isolates the mosaic task; the next also includes the simpler brand cleanup. A configuration labeled direct was not a guarantee that no child agent ran."
+decision = "Use geometry checks where appearance is a poor test."
+decision_detail = "The vector profile earned a place on vector projects. The cleanup task alone would have hidden the repair difference. Earlier authoring and follow-up runs also show why a result on one drawing should not stand in for every kind of vector work."
+runs = [
+  ["vector-v2-overlap-orphan-eval", "Repairing the mosaic versus cleaning a brand asset"],
+  ["creative-c3-vector-cleanup", "Earlier cleanup comparison"],
+  ["creative-c4-vector-author", "Drawing a new vector asset"],
+  ["round2-artist-c4-v2", "A second authoring comparison on Sol"],
+]
+
+[[notes]]
+number = 5
+slug = "blender-guidance"
+figure = {run="creative-c1-blender-enclosure", metric="passes", title="The enclosure exposed a difference", rows=[["Luna · direct","luna-direct"],["Luna · modeling skill","luna-blender-skill"],["Sol · direct","sol-direct"],["Sol · modeling skill","sol-blender-skill"]], caption="Filled squares are passing enclosure builds. There were two attempts per configuration. The separate repair task was already at ceiling."}
+topic = "Creative tools"
+title = "When does Blender guidance change the result?"
+finding = "A modeling skill helped both models complete the enclosure task. On the repair task every configuration passed, including direct execution."
+context = "The experiment separated creating a new part from repairing an existing model. It also measured a different cost: how many input tokens the main agent saw before doing any work when Blender tools were advertised globally or isolated on the artist."
+decision = "Separate task guidance from access to the tool."
+decision_detail = "A project can load modeling guidance without giving every agent a Blender tool catalog. The cold-input measurement is not a task outcome or a charge per completed model; a small negative difference from baseline is not evidence of a speedup."
+runs = [
+  ["creative-c1-blender-enclosure", "Building an enclosure"],
+  ["creative-c2-blender-repair", "Repairing an existing model"],
+  ["creative-mcp-isolation", "Standing cost of Blender tools"],
+]
+
+[[notes]]
+number = 6
+slug = "documentation-tool-overhead"
+figure = {run="stage0-docs-mcp-overhead", metric="overhead", title="Same documentation server, different startup cost", rows=[["No docs server","baseline_codemode_settled"],["Context7 · Code Mode","context7_codemode"],["Context7 · legacy tools","context7_legacy"]], caption="Additional cold input tokens relative to the settled baseline, before a single tool call. Other servers are in the full table."}
+topic = "Tool access"
+title = "What does a documentation server cost before the first lookup?"
+finding = "The baseline repeated exactly, yet connected servers had quite different input sizes. Exposing Context7 through Code Mode cost fewer standing tokens than exposing its legacy tools."
+context = "One Sol model started with each configuration and executed no tools. The runner waited for the provider and server before measuring the first step. Read each difference against the baseline in the same table, not against the prices or pass counts in the documentation-access study."
+decision = "Measure the advertised interface before measuring its usefulness."
+decision_detail = "This establishes a cold input cost for a particular runtime and server configuration. Whether those tokens buy better answers requires outcome trials."
+runs = [["stage0-docs-mcp-overhead", "Cold input by documentation configuration"]]
+
+[[notes]]
+number = 7
+slug = "coding-baselines"
+figure = {run="phase4-multiturn-k2", metric="passes", title="One more completed multi-turn job", rows=[["Direct execution","path-a-direct"],["Core skills","path-a-core-skills"],["Delegation available","path-a-delegated"]], caption="Each square is one scored multi-turn trial. This matched comparison excludes the earlier broad screen, whose arm sizes differ."}
+topic = "Agent workflows"
+title = "What changes between a single coding task and a continuing job?"
+finding = "The direct Sol baseline passed most tasks in the broad screen. Bundled delegation finished every trial in the later multi-turn comparison, but spent more than direct execution."
+context = "The early tracks compared models and agent configurations; some arms ran on smaller subsets. The bounded verification run was a single check, not a head-to-head experiment. The later multi-turn and specialist runs used different cases. Read each table on its own."
+decision = "Choose a baseline that completes the same job."
+decision_detail = "Perfect results on a small subset cannot outrank a larger run on percentage alone. Use the broad screen to find questions, then compare matched configurations on the continuing task you care about."
+reference = "PHASE4_SUMMARY.md"
+runs = [
+  ["track-a-full-25", "Single-task screen with unequal arm sizes"],
+  ["track-b-complete", "Longer multi-turn cases"],
+  ["path-a-verify-bounded", "One bounded verification run"],
+  ["phase4-multiturn-k2", "Matched multi-turn comparison"],
+  ["phase4-specialists-k3", "Specialists on the focused subset"],
+]
+
+[[notes]]
+number = 8
+slug = "specialist-delegation"
+figure = {run="agent1on1-a5-designer", metric="billed", title="Two designs passed either way on Sol", rows=[["Direct execution","sol-direct"],["Designer available","sol-only-designer"]], caption="Total billed cost for the two Sol attempts in each arm. This is the cost of making a specialist available, not a count of actual calls."}
+topic = "Agent workflows"
+title = "When is a second agent worth calling?"
+finding = "The architect and explorer comparisons did not raise pass counts. The designer also matched direct execution on its task, despite a much higher Sol cost."
+context = "These ablations made one specialist available at a time. Availability does not prove it was called. The artist test here measures an isolated delegation decision; the separate Blender and vector studies measure completed creative work."
+decision = "Keep the calling condition with the result."
+decision_detail = "The historical decisions narrowed where specialists were called rather than making every task go through another agent. The routine restraint probe tested whether the agent could leave delegation alone, not whether it could solve a harder task."
+runs = [
+  ["agent1on1-a1-architect", "Architecture escalation"],
+  ["agent1on1-a4-explorer", "Codebase exploration"],
+  ["round2-explorer-structured", "Structured explorer follow-up"],
+  ["agent1on1-a5-designer", "Design delegation"],
+  ["agent1on1-a6-artist", "Artist delegation"],
+  ["round2-restraint-s2", "Routine-task restraint"],
+]
+
+[[notes]]
+number = 9
+slug = "reviewer-routing"
+figure = {run="round2-reviewer-crossfamily", metric="seconds", title="Faster reviews did not pass the task", rows=[["Direct execution","sol-direct"],["Cross-family reviewer","sol-only-reviewer"],["Same-family reviewer","sol-only-reviewer-sol"]], caption="Mean seconds per attempt. The pass counts beside each label are essential: elapsed time alone would suggest a winner."}
+topic = "Code review"
+title = "Does choosing a different reviewer improve the review?"
+finding = "Changing the reviewer family affected time and cost even when none of the configurations passed the follow-up task. A faster review was not necessarily a correct review."
+context = "The first experiments isolated general and security reviewers. A verifier problem affected the early security comparison, so the failed rows should not be interpreted as a ranking of security expertise. Later experiments changed routing and the step budget."
+decision = "Read the verifier result alongside the price."
+decision_detail = "Compare like tasks, distinguish elapsed time from billed cost, and keep a repaired test separate from the original. The small number of repeats does not establish a universal routing preference."
+runs = [
+  ["agent1on1-a2-reviewer", "General reviewer ablation"],
+  ["agent1on1-a3-security-reviewer", "Historical security review with verifier limitation"],
+  ["round2-reviewer-crossfamily", "Same-family and cross-family routing"],
+  ["round2-security-steps8", "Revised security review fixture"],
+]
+
+[[notes]]
+number = 10
+slug = "review-completion"
+figure = {run="hosted-review-policy-eval", metric="hosted", title="When did a policy grant credit it should have withheld?", rows=[["Earlier policy","control_v130"],["Revised policy","treatment_hosted_credit"]], caption="Incorrect hosted-review credits across the full policy suite. Fewer is better. These are decision errors, not the number of code defects found."}
+topic = "Code review"
+title = "How do you tell whether a review actually finished?"
+finding = "A bounded second pass helped on incomplete reviews. Later tests found that explicit coverage rules reduced incorrect credit for hosted reviews, while some individual cases still regressed."
+context = "Three generations asked different questions: who reviews a change, how to avoid stopping before every module is covered, and when a hosted review counts. A completed review and a passing defect check are separate measurements. The unbounded-only variant ran on a subset."
+decision = "Require evidence of coverage on the revision being shipped."
+decision_detail = "The hosted-credit policy improved overall decisions but regressed on the small trust-boundary routing case. The historical forty-step policy was superseded. None of these runs licenses treating any green status as a finished review."
+runs = [
+  ["pr10-dual-review-policy-eval", "Initial calls and incomplete-review recovery"],
+  ["reviewer-unbounded-eval", "Step limits, batched reads and confirmed coverage"],
+  ["hosted-review-policy-eval", "When a hosted review can count"],
+]
+
+[[notes]]
+number = 11
+slug = "skill-authoring"
+figure = {run="v1-k4-skill-creator-polished", metric="passes", title="The polished skill on the hard authoring cases", rows=[["Luna · control","luna-skill-control"],["Luna · skill","luna-skill-skill-creator"],["Sol · control","sol-skill-control"],["Sol · skill","sol-skill-skill-creator"]], caption="Filled squares passed the artifact checks. The earlier revisions below provide context, not additional repeats of this final comparison."}
+topic = "Skill design"
+title = "What makes instructions for writing a skill useful?"
+finding = "Early skill-creator revisions failed alongside their controls. Later revisions passed tasks that direct execution continued to miss."
+context = "The task was to produce a usable skill, not merely to describe one. Read the sequence as development history: fixtures, instructions and verifiers changed between rounds. Within each table the control is the appropriate comparison."
+decision = "Make the required artifact testable."
+decision_detail = "The polished skill improved both models on the matched hard task. Its earlier failures are part of the evidence: shipping the first plausible instructions would have produced a different result."
+runs = [
+  ["phase4-skill-v2-k4-skill-creator", "First authoring comparison"],
+  ["phase4-skill-v3-k4-skill-creator", "Third revision"],
+  ["phase4-skill-v4-k4-skill-creator", "Fourth revision"],
+  ["hard2x2-k4-skill-creator", "Hard cases on two models"],
+  ["v1-k4-skill-creator-polished", "Polished instructions on the matched cases"],
+]
+
+[[notes]]
+number = 12
+slug = "extension-and-maintenance"
+figure = {run="hard2x2-k3-openchamber-ext", metric="passes", title="Knowing the extension contract mattered", rows=[["Luna · control","luna-skill-control"],["Luna · extension skill","luna-skill-openchamber-ext"],["Sol · control","sol-skill-control"],["Sol · extension skill","sol-skill-openchamber-ext"]], caption="One square per scored hard extension case. Maintenance tasks are evaluated separately below."}
+topic = "Skill design"
+title = "Which repository-specific rules does a model need in writing?"
+finding = "Extension guidance mattered once the task required rules that direct execution missed. Maintenance guidance also beat its control on the harder cases."
+context = "An easy extension task left no room for either condition to improve. The later extension and maintenance tasks tested local contracts. The rows compare a skill with its own control, not extension development with maintenance."
+decision = "Spend instruction tokens on rules the baseline misses."
+decision_detail = "This supports attaching extension-specific guidance where that contract applies and testing maintenance instructions on actual failure cases. It does not measure the value of loading every skill into every session."
+runs = [
+  ["phase4-skill-k3-openchamber-ext", "Extension pilot"],
+  ["phase4-skill-v2-k3-openchamber-ext", "Extension contract follow-up"],
+  ["hard2x2-k3-openchamber-ext", "Matched extension cases"],
+  ["phase4-skill-v2-k5-agent-maintainer", "Maintenance guidance"],
+  ["phase4-skill-v3-k5-agent-maintainer", "Maintenance follow-up"],
+  ["hard2x2-k5-agent-maintainer", "Matched maintenance cases"],
+]
+
+[[notes]]
+number = 13
+slug = "diagnosis-and-domain-rules"
+figure = {run="hard2x2-h1-diagnosing-bugs", metric="passes", title="A ceiling leaves no measured improvement", rows=[["Luna · control","luna-skill-control"],["Luna · debugging skill","luna-skill-diagnosing-bugs"],["Sol · control","sol-skill-control"],["Sol · debugging skill","sol-skill-diagnosing-bugs"]], caption="Every filled square is a pass. The direct controls already solved all of these debugging trials."}
+topic = "Skill design"
+title = "Can a benchmark tell when extra guidance adds nothing?"
+finding = "Debugging and research-project safety guidance repeatedly tied controls on pass counts. Longer instructions did not fix a measurable deficit on those tasks."
+context = "These are two separate examples of a ceiling effect. Each table retains its original control and model. A rule required by a particular project can matter for governance even when these examples do not demonstrate a general accuracy gain."
+decision = "Separate a local requirement from an observed improvement."
+decision_detail = "The case for a project-specific safety profile differs from the case for a global debugging skill. No observed difference on a small fixture is not proof that the rule never matters."
+runs = [
+  ["phase4-skill-k1-diagnosing-bugs", "Debugging pilot"],
+  ["phase4-skill-v2-k1-diagnosing-bugs", "Revised debugging fixture"],
+  ["hard2x2-h1-diagnosing-bugs", "Matched debugging cases"],
+  ["phase4-skill-k2-sciencejournal", "Research-project rules pilot"],
+  ["phase4-skill-v2-k2-sciencejournal", "Second rules comparison"],
+  ["phase4-skill-v3-k2-sciencejournal", "Third rules comparison"],
+  ["hard2x2-h2-sciencejournal", "Matched project-rule cases"],
+]
+
+[[notes]]
+number = 14
+slug = "research-skills"
+figure = {run="hard2x2-h5-stat-analysis", metric="passes", title="The same analysis instructions had different baselines", rows=[["Luna · control","luna-skill-control"],["Luna · analysis skill","luna-skill-stat-analysis"],["Sol · control","sol-skill-control"],["Sol · analysis skill","sol-skill-stat-analysis"]], caption="Filled squares passed. The Luna comparison lost passes; neither Sol configuration solved the case. Pooling them would hide that distinction."}
+topic = "Skill design"
+title = "Which research skills earned their overhead?"
+finding = "Power analysis and skill discovery tied their controls. Statistical-analysis and peer-review instructions sometimes reduced pass counts; the research-handoff result depended on the model and case."
+context = "The experiments covered different jobs, from planning an analysis to passing work to a colleague. A strategy that helps one job is not a treatment for the others. Inspect the model-specific rows before adopting an aggregate conclusion."
+decision = "Keep negative and mixed results in the decision record."
+decision_detail = "A useful-sounding label is not a benchmark result. In particular, an early handoff improvement was smaller in the later two-model comparison. These repeated cases are too few to estimate effects across research practice."
+runs = [
+  ["hard2x2-h4-stat-power", "Power analysis"],
+  ["hard2x2-h5-stat-analysis", "Statistical analysis"],
+  ["hard2x2-h6-crit-review", "Critical thinking and peer review"],
+  ["hard2x2-h7-skill-discovery", "Skill discovery"],
+  ["phase4-skill-v2-k6-research-handoff", "Research handoff pilot"],
+  ["hard2x2-k6-research-handoff", "Matched research handoffs"],
+]
+
+[[notes]]
+number = 15
+slug = "skill-activation"
+figure = {run="phase4-trigger-eval-realistic", metric="activation", title="Loading the right skill was not always an exact match", caption="Both rows use the same positive prompts. An exact match excludes an unintended second skill. The separate near-miss prompts are not in either denominator."}
+topic = "Skill design"
+title = "Did the right skill load, and only that skill?"
+finding = "A prompt could load the intended skill and still load an unrelated one. Counting exact single-skill matches exposed mistakes that an activation rate alone concealed."
+context = "Positive prompts call for a skill; negative prompts are near misses or routine work. The initial screen is historical. Later natural-language sets explicitly avoided nudging the model. The catalog and prompt sets changed, so do not add their denominators together."
+decision = "Test activation, exact selection and restraint separately."
+decision_detail = "The seven-skill catalog achieved exact matches throughout its positive set with no unwanted activation on the negatives. That tests discovery, not task success after a skill loads. The vector follow-up is a narrower check."
+runs = [
+  ["phase4-trigger-eval", "Initial activation screen"],
+  ["phase4-trigger-eval-realistic", "Natural prompts and co-activation"],
+  ["phase4-trigger-eval-v2", "Revised trigger descriptions"],
+  ["v1-trigger-eval", "First release catalog"],
+  ["agents-v1-trigger-eval", "Catalog alongside specialists"],
+  ["v1.2-trigger-eval-all7", "Seven-skill catalog"],
+  ["vector-v2-trigger-eval", "Focused vector follow-up"],
+]
+
+[[notes]]
+number = 16
+slug = "explicit-leadership"
+figure = {run="lead-manual-confirmation", metric="manual", title="One Luna decision separated attachment from the portable prompt", caption="Filled squares are correct Luna decisions in the final confirmation. Sol's results and the unsafe-choice counts remain in the source table."}
+topic = "Agent workflows"
+title = "Should a roadmap skill load automatically?"
+finding = "Explicit attachment delivered the instructions reliably. It improved on the unprompted control but fell one decision short of the portable prompt on Luna in the final confirmation."
+context = "The first comparisons tested natural discovery, a pasted prompt and explicit kickoff. The next two tested the actual attachment mechanism. The release synthesis also records two earlier exploratory prototypes. These were simulated decisions, not a live parent coordinating workers."
+decision = "Ship manual attachment under the documented exception."
+decision_detail = "Automatic discovery was rejected. Manual confirmation passed the safety and attachment checks but failed the predeclared accuracy rule. The owner approved a limited release; that did not turn the failed qualification into a pass."
+reference = "lead-evaluation.md"
+runs = [
+  ["lead-six-arm", "Six strategies for roadmap decisions"],
+  ["lead-confirmation", "Confirmation on expanded cases"],
+  ["lead-manual", "First native attachment comparison"],
+  ["lead-manual-confirmation", "Final native attachment confirmation"],
+]
+
+[[notes]]
+number = 17
+slug = "milestone-handoff"
+figure = {run="milestone-handoff", metric="workers", title="Every worker finished the clear handoff", caption="One square per worker, not per verifier check. The only intended difference in the first message was the explicit invocation."}
+topic = "Agent workflows"
+title = "Do workers need an explicit execution-skill call?"
+finding = "Every worker in the handoff experiment loaded the execution skill and passed. Spelling out the invocation did not improve the result on an already clear brief."
+context = "An earlier ablation asked whether the execution skill improved task completion. The later experiment changed only the kickoff line. It tested the receiving worker over continuing turns, not whether an autonomous parent would dispatch or recover the work."
+decision = "Distinguish using the skill from spelling its name."
+decision_detail = "A natural handoff already specified an approved plan and end-to-end execution. The explicit condition was slower in every pair, but each route ran just once. This does not settle how to phrase an ambiguous assignment."
+runs = [
+  ["agent1on1-a7-execute-end-to-end", "Execution skill against control"],
+  ["milestone-handoff", "Natural versus explicit kickoff"],
+]
+
+[[notes]]
+number = 18
+slug = "ui-clarity"
+figure = {run="ui-clarity", metric="words", title="Less copy came with fewer eligible screens", rows=[["Control","control"],["Clarity checklist","treatment"]], caption="Bars show desktop words summed across matched pairs. The eligibility counts alongside them use the same pairs. Shorter copy did not mean safer screens."}
+topic = "Interface design"
+title = "What did the shorter interface leave out?"
+finding = "The final matched previews used about half as many words, but fewer passed the safety and eligibility checks. One design put privacy information behind a disclosure before consent."
+context = "An early text-only decision task was near ceiling. Three subsequent stages evaluated rendered screens. The word totals below are sums within matched pairs, not averages per screen. Invalid outputs reduced coverage; the final stage retained 37 of 40 outputs and 18 complete pairs."
+decision = "Treat visible consent information as part of the feature."
+decision_detail = "Qualification failed. The skill shipped only as an opt-in profile by maintainer exception. Its added privacy instruction has not been measured. The published rerun plan is not another set of results."
+runs = [["ui-clarity", "Matched screen outcomes and the failed safety gate"]]
