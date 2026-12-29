@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from html import escape
 from math import isfinite
 
+PROFILE_MOSAIC = ("https://raw.githubusercontent.com/mv2sa/mv2sa/"
+                  "11d2593c3a71abc7469256bd26248959e31655c9/assets/field-notes/mosaic.png")
+DRAFT_SVG = ("https://github.com/mv2sa/agent-toolkit/blob/9bd4215e627ef8ad8f77c6f119c47d3bfb3492ac/"
+             "benchmarks/tasks/creative/c5-vector-mosaic-cloisonne/environment/repo/brand/emblem-draft.svg")
+
 
 @dataclass(frozen=True)
 class Mark:
@@ -72,6 +77,18 @@ def comparison_marks(spec, data, tables):
 def graphic(spec, marks):
     if not marks or any(not isfinite(m.value) or m.value < 0 for m in marks):
         raise ValueError("Comparison marks must be finite, nonnegative measurements")
+    if spec["metric"] == "mosaic":
+        direct, guided = marks
+        return f'''<figure class="comparison mosaic" aria-labelledby="comparison-title">
+          <div class="figure-line label"><span>Fig. 01 / Geometry repair</span></div>
+          <h2 id="comparison-title">{escape(spec["title"])}</h2>
+          <a href="{PROFILE_MOSAIC}" aria-label="Open full-size mosaic comparison">
+          <img src="{PROFILE_MOSAIC}" width="1384" height="666" alt="The original emblem has a broken
+          outer ring and stray tiles; the illustrative reconstruction shows a continuous ring."></a>
+          <figcaption>{escape(spec["caption"])} Direct repairs passed {escape(direct.display)} trials;
+          guided repairs passed {escape(guided.display)}.
+          <a href="{DRAFT_SVG}">Original task SVG ↗</a> · <a href="#{escape(spec["run"])}">Source table ↓</a>
+          </figcaption></figure>'''
     maximum = max(m.value for m in marks)
     rows = []
     for m in marks:

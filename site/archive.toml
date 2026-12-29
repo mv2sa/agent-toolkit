@@ -22,7 +22,7 @@ runs = [
 [[notes]]
 number = 4
 slug = "stained-glass-svg"
-figure = {run="vector-v2-overlap-orphan-eval", metric="mosaic", title="Four chances to repair the same kind of drawing", caption="Each pane represents one scored mosaic repair. Filled panes passed the geometry checks; outlined panes did not. Counts combine Luna and Sol, not brand-cleanup tasks."}
+figure = {run="vector-v2-overlap-orphan-eval", metric="mosaic", title="What a stained-glass repair had to preserve", caption="On the left is the benchmark input. The right-hand emblem from the profile illustration shows the intended geometry; it is not an output from a scored trial."}
 topic = "Creative tools"
 title = "Can a vector skill repair stained glass?"
 finding = "On the stained-glass task, direct execution passed {mosaic_direct} trials; the vector skill passed {mosaic_guided}. On the easier brand cleanup, every configuration already passed."

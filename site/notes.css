@@ -106,6 +106,7 @@ h3, h4 { margin: 0; line-height: 1.2; }
 .tiles i { width: .86rem; height: .86rem; border: 1px solid #788776; border-radius: 1px; }
 .tiles .filled { background: var(--green); border-color: var(--green); }
 .comparison figcaption { font-size: .92rem; }
+.mosaic img { display: block; width: 100%; height: auto; margin: 1rem 0; }
 .archive-table { overflow-x: auto; margin: 1rem 0; background: #f0f1e7; padding: 1rem; }
 .archive-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .archive-table caption { text-align: left; font-size: 1.25rem; padding-bottom: .6rem; }
