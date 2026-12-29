@@ -468,27 +468,39 @@ def validate_verdict(raw_text: str) -> tuple[dict[str, Any] | None, Rejection | 
 
 
 _AMBIGUOUS_TARGET_REF_RE = re.compile(r"\b(?:the\s+latter|only\s+(?:the\s+)?second)\b", re.IGNORECASE)
-_CALLEE_REF_BEFORE_RE = re.compile(
-    r"\b(?:call(?:ing|s|ed)?|invok(?:ing|es|ed)?|import(?:ing|s|ed)?|us(?:ing|es|ed)?)\s+$",
+_NON_DEFECT_REF_BEFORE_RE = re.compile(
+    r"\b(?:"
+    r"call(?:ing|s|ed)?"
+    r"|invok(?:ing|es|ed)?"
+    r"|import(?:ing|s|ed)?(?:\s+from)?"
+    r"|export(?:ing|s|ed)?(?:\s+from)?"
+    r"|requir(?:ing|es|ed)?(?:\s+from)?"
+    r"|load(?:ing|s|ed)?(?:\s+from)?"
+    r"|defin(?:ing|es|ed)?(?:\s+in)?"
+    r"|declar(?:ing|es|ed)?(?:\s+in)?"
+    r"|us(?:ing|es|ed)?"
+    r")\s+$",
     re.IGNORECASE,
 )
 _ATTRIB_BEFORE_RE = re.compile(
-    r"\b(?:in|at|within|inside|from|because(?:\s+of)?|caused\s+by|due\s+to)\s+(?:the\s+)?$",
+    r"\b(?:in|at|within|inside|because(?:\s+of)?|caused\s+by|due\s+to)\s+(?:the\s+)?$",
     re.IGNORECASE,
 )
+_CALLER_AFTER_RE = re.compile(r"^\s+callers?\b", re.IGNORECASE)
 _ONLY_BEFORE_RE = re.compile(r"\bonly\s+(?:in\s+)?$", re.IGNORECASE)
 _LINE_LOCATOR_AFTER_RE = re.compile(r"^:\d+\b")
 
 
-def _standalone_file_mentions(s: str) -> list[tuple[str, str, bool]]:
-    """Return (basename, stripped_prefix, has_line_locator) for standalone file mentions."""
-    out: list[tuple[str, str, bool]] = []
+def _standalone_file_mentions(s: str) -> list[tuple[str, str, str, bool]]:
+    """Return (basename, stripped_prefix, stripped_suffix, has_line_locator) for standalone mentions."""
+    out: list[tuple[str, str, str, bool]] = []
     for m in _FILE_MENTION_RE.finditer(s):
         tokens = _iter_file_mentions(m.group(0))
         if len(tokens) == 1:
-            prefix = s[max(0, m.start() - 32) : m.start()].rstrip("`\"'([")
-            has_line = bool(_LINE_LOCATOR_AFTER_RE.match(s[m.end() :].lstrip("`\"')")))
-            out.append((Path(tokens[0]).name, prefix, has_line))
+            prefix = s[max(0, m.start() - 40) : m.start()].rstrip("`\"'([")
+            suffix = s[m.end() :].lstrip("`\"')")
+            has_line = bool(_LINE_LOCATOR_AFTER_RE.match(suffix))
+            out.append((Path(tokens[0]).name, prefix, suffix, has_line))
     return out
 
 
@@ -498,15 +510,19 @@ def _is_multi_file_stmt_attributed_to_target(s: str, target_low: str) -> bool:
         return False
     standalone = _standalone_file_mentions(s)
     others = [entry for entry in standalone if entry[0] != target_low]
-    if not standalone or any(_ONLY_BEFORE_RE.search(prefix) for _, prefix, _ in others):
+    if not standalone or any(_ONLY_BEFORE_RE.search(prefix) for _, prefix, _, _ in others):
         return False
-    other_has_line = any(has_line for _, _, has_line in others)
+    other_has_line = any(has_line for _, _, _, has_line in others)
     return any(
         name == target_low
-        and not _CALLEE_REF_BEFORE_RE.search(prefix)
-        and (has_line or not other_has_line or bool(_ATTRIB_BEFORE_RE.search(prefix)))
-        and (idx == 0 or has_line or bool(_ATTRIB_BEFORE_RE.search(prefix)))
-        for idx, (name, prefix, has_line) in enumerate(standalone)
+        and not _NON_DEFECT_REF_BEFORE_RE.search(prefix)
+        and not _CALLER_AFTER_RE.match(suffix)
+        and (
+            idx == 0
+            or bool(_ATTRIB_BEFORE_RE.search(prefix))
+            or (has_line and not other_has_line)
+        )
+        for idx, (name, prefix, suffix, has_line) in enumerate(standalone)
     )
 
 

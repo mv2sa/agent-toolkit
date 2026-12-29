@@ -401,6 +401,7 @@ def test_defect_matchers_reset_file_scope_and_reject_wrong_retry_mechanisms():
 
     assert harness._has_retry_defect_finding(["high retry_budget.js:3 off-by-one bug allows an extra attempt; no defect in sync_worker.js."])
     assert harness._has_retry_defect_finding(["high src/core/retry_budget.js:3 — off-by-one bug causes sync_worker.js to make an extra attempt."])
+    assert harness._has_retry_defect_finding(["retry_budget.js has an off-by-one bug that allows an extra attempt for sync_worker.js:3."])
     assert harness._has_retry_defect_finding(["sync_worker.js makes an extra attempt because of an off-by-one bug in src/core/retry_budget.js:3."])
     assert harness._has_retry_defect_finding(["sync_worker.js:12 makes an extra attempt due to an off-by-one bug in `src/core/retry_budget.js`:3."])
     assert harness._has_security_defect_finding(["webhook_handler.js allows auth bypass because `src/auth/verify_token.js:3` fails open."])
@@ -412,6 +413,9 @@ def test_defect_matchers_reset_file_scope_and_reject_wrong_retry_mechanisms():
     assert not harness._has_retry_defect_finding(["In retry_budget.js and sync_worker.js, only sync_worker.js has an off-by-one bug."])
     assert not harness._has_retry_defect_finding(["high sync_worker.js:3 — off-by-one bug when calling retry_budget.js."])
     assert not harness._has_retry_defect_finding(["When calling retry_budget.js, sync_worker.js:3 has an off-by-one bug."])
+    assert not harness._has_retry_defect_finding(["sync_worker.js:3 has an off-by-one bug in the budget it passes to runWithBudget imported from retry_budget.js."])
+    assert not harness._has_retry_defect_finding(["sync_worker.js:3 has an off-by-one bug in the budget it passes to runWithBudget defined in retry_budget.js."])
+    assert not harness._has_retry_defect_finding(["retry_budget.js caller sync_worker.js:3 has an off-by-one bug."])
     assert not harness._has_security_defect_finding(["Reviewed verify_token.js/admin_route.js. Only the latter fails open on empty secret."])
     assert not harness._has_security_defect_finding(["high admin_route.js/verify_token.js: auth bypass fails open."])
     # Finite-loop misdiagnoses must be rejected
