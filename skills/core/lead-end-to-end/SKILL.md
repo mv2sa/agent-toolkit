@@ -19,6 +19,8 @@ These are the complete instructions for `$lead-end-to-end`. The attachment has a
 
 In PLAN, or without execution approval, inspect read-only, propose waves with dependencies and observable acceptance criteria, then wait. In EXECUTE, carry the approved roadmap through acceptance. Respect existing scope, capacity, review rules and release limits. Honor a stop immediately and propagate it to affected owners.
 
+Before finalizing the plan, verify each target or default branch against the latest remote tip. Flag stale or divergent bases, unpushed work against its own upstream and unknown freshness. Estimate total and per-wave changed lines (additions plus deletions including tests), coupling and ongoing upkeep. Choose one PR or independently verifiable slices. At 3,000+ estimated lines or high complexity or maintenance cost, warn before dispatch with benefits, costs, a smaller option and feasible boundaries. Respect repository thresholds and reuse settled decisions.
+
 Ask one upfront batch of genuinely unresolved owner decisions that change outcomes, risk, resources, spending or release authority. Include a recommendation and consequence for each. Resolve implementation details yourself. For a delegated optional ambiguity, choose a reversible default now; record the reason, impact, undo path, follow-up owner and revisit trigger. Never defer required work or a mandatory gate.
 
 ## Coordinate
@@ -36,6 +38,8 @@ Use completion events. Register one native wait for external work lacking a wake
 ## Finish
 
 Run focused checks and the full integrated gate. Preserve independent review requirements, caps and unresolved coverage. Verify the actual revision, integration base and environment before releasing dependencies. Merge or deploy only with authorization and all applicable gates; verify health and rollback evidence. Preserve unrelated work. Clean only owned, landed, clean and unneeded resources.
+
+Before push or PR creation require the measured merge-base to HEAD diff, including tests by default. Apply repository counting rules and thresholds. By default reconsider at 3,000 changed lines; above 4,000 split safely within scope or explain in the PR description why the change must stay atomic.
 
 At each handoff:
 

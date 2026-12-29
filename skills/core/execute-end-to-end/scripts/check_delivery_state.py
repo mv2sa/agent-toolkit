@@ -58,7 +58,10 @@ def _run_git(
         return None, f"git {args[0]} failed to execute: {exe_err or 'git executable not found'}"
     cmd = [git_exe, "-c", "core.fsmonitor=", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=False, check=False)
+        proc = subprocess.run(
+            cmd, capture_output=True, text=False, check=False,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
     if proc.returncode != 0:
@@ -190,6 +193,85 @@ def _scan_file_for_secret_fallback(scan_root: Path, rel_raw: bytes) -> tuple[boo
     return bool(SECRET_RE.search(raw.decode("utf-8", errors="ignore"))), None
 
 
+def _comparison_git(repo: Path, *args: str) -> bytes:
+    proc, error = _run_git(repo, list(args))
+    if error or proc is None:
+        raise ValueError(error or f"git {args[0]} failed")
+    if proc.stderr.strip():
+        raise ValueError(f"git {args[0]} reported warnings: {_json_safe(proc.stderr).strip()}")
+    return proc.stdout
+
+
+def _count_numstat(raw: bytes, exclusions: list[str]) -> dict:
+    """Parse Git's -z records as bytes; a rename has two extra NUL-delimited paths."""
+    paths = [os.fsencode(p) for p in exclusions]
+    prefixes = tuple(p for p in paths if p.endswith(b"/"))
+    exact = set(paths)
+    additions = deletions = excluded = binaries = 0
+    fields = raw.split(b"\0")
+    if fields.pop():
+        raise ValueError("unterminated git numstat output")
+    records = iter(fields)
+    for record in records:
+        added, removed, path = record.split(b"\t", 2)
+        if not path:
+            source = next(records, None)
+            path = next(records, None)
+            if not source or not path:
+                raise ValueError("incomplete git rename record")
+        if added == removed == b"-":
+            binaries += 1
+            continue
+        if not added.isdigit() or not removed.isdigit():
+            raise ValueError("invalid git line counts")
+        if path in exact or path.startswith(prefixes):
+            excluded += int(added) + int(removed)
+        else:
+            additions += int(added)
+            deletions += int(removed)
+    return {
+        "additions": additions, "deletions": deletions, "counted_lines": additions + deletions,
+        "excluded_lines": excluded, "binary_files": binaries,
+    }
+
+
+def _split_advisory(
+    repo: Path, base_ref: str, warn_at: int, split_limit: int, exclusions: list[str]
+) -> dict:
+    # Accept a ref name or object ID, never options, revision expressions or pathspecs.
+    if not base_ref or base_ref.startswith("-"):
+        raise ValueError("expected a target ref or commit ID")
+    _comparison_git(repo, "check-ref-format", "--allow-onelevel", base_ref)
+
+    def revision(*args: str) -> str:
+        oid = _comparison_git(repo, *args).strip()
+        if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+            raise ValueError(f"git {args[0]} did not return a unique commit")
+        return oid.decode("ascii")
+
+    target = revision("rev-parse", "--verify", f"{base_ref}^{{commit}}")
+    head = revision("rev-parse", "--verify", "HEAD^{commit}")
+    base = revision("merge-base", "--all", target, head)
+    # Compare immutable trees only. A worktree diff can refresh the user's index.
+    raw = _comparison_git(
+        repo, "diff-tree", "-r", "-M", "--no-commit-id", "--numstat", "-z",
+        "--no-ext-diff", "--no-textconv", base, head, "--",
+    )
+    counts = _count_numstat(raw, exclusions)
+    lines = counts["counted_lines"]
+    if split_limit and lines > split_limit:
+        recommendation = "split_or_justify"
+    elif lines >= warn_at:
+        recommendation = "consider_split"
+    else:
+        recommendation = "within_limits"
+    return {
+        "target": target, "merge_base": base, "head": head, **counts,
+        "warn_at": warn_at, "split_limit": split_limit, "exclusions": exclusions,
+        "recommendation": recommendation,
+    }
+
+
 def inspect_delivery_state(repo: Path) -> dict:
     errors: list[str] = []
     try:
@@ -294,8 +376,33 @@ def inspect_delivery_state(repo: Path) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read-only delivery state & secret leak check")
     parser.add_argument("repo", type=Path, nargs="?", default=Path("."))
+    parser.add_argument("--base-ref", help="Compare committed HEAD to the merge base with a local ref or commit ID")
+    parser.add_argument("--warn-at", type=int, help="Inclusive changed-line warning (default: 3000)")
+    parser.add_argument("--split-limit", type=int, help="Advisory above this line count (default: 4000; 0 disables)")
+    parser.add_argument(
+        "--exclude", action="append", default=[],
+        help="Exclude one repo-relative file or directory prefix ending in / (repeatable)",
+    )
     args = parser.parse_args(argv)
+    if args.base_ref is None and (args.warn_at is not None or args.split_limit is not None or args.exclude):
+        parser.error("size options require --base-ref")
+    if args.warn_at is not None and args.warn_at <= 0:
+        parser.error("--warn-at must be positive")
+    if args.split_limit is not None and args.split_limit < 0:
+        parser.error("--split-limit must be nonnegative")
+    for path in args.exclude:
+        if not path or any(p in ("", ".", "..") for p in path.removesuffix("/").split("/")):
+            parser.error("--exclude requires a repository-relative file or directory prefix")
     res = inspect_delivery_state(args.repo)
+    if args.base_ref is not None and not res["errors"]:
+        try:
+            res["split_advisory"] = _split_advisory(
+                args.repo, args.base_ref, args.warn_at if args.warn_at is not None else 3000,
+                args.split_limit if args.split_limit is not None else 4000, args.exclude,
+            )
+        except ValueError as exc:
+            res["errors"].append(f"split advisory unavailable: {exc}")
+            res["ok"] = False
     print(json.dumps(res, indent=2))
     return 0 if res["ok"] else 2
 
