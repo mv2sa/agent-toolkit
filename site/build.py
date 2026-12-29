@@ -238,7 +238,7 @@ def build(output):
         if path in pages:
             raise ValueError(f"Duplicate study URL: {path}")
         pages[path] = (study["title"], study["finding"], article(study))
-    files = {"notes.css": (SITE / "notes.css").read_text()}
+    files = {name: (SITE / name).read_text() for name in ("notes.css", "night.css")}
     for path, (title, description, body) in pages.items():
         files[path + "index.html"] = FRAME.substitute(
             title=escape(title if not path else title + " | Agent Toolkit Field Notes"),

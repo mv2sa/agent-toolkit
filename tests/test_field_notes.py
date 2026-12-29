@@ -82,7 +82,7 @@ class FieldNotesTests(unittest.TestCase):
                 self.assertIn(fragment, " ".join(Text(html).parts))
             for file in root.rglob("*"):
                 if file.is_file():
-                    self.assertIn(file.name, {"index.html", "notes.css"})
+                    self.assertIn(file.name, {"index.html", "notes.css", "night.css"})
 
     def test_bad_project_path_and_fragment_fail(self):
         for target in ["/methodology/", "/agent-toolkit/missing/", "#unpublished", "notes.css#missing"]:

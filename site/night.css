@@ -1,0 +1,20 @@
+:root {
+  color-scheme: dark;
+  --paper: #141c19;
+  --ink: #e9ede4;
+  --muted: #b1bfb3;
+  --green: #93d9b6;
+  --rule: #52645a;
+  --wash: #24372e;
+  --panel: #202b25;
+  --comparison: #223028;
+  --shadow: #101713;
+  --on-green: #10271d;
+  --green-hover: #b0e8c8;
+  --focus: #f6b381;
+  --track: #39483e;
+  --second-bar: #aeb9a6;
+  --ruler: #39483e;
+  --tick: #617267;
+  --outline: #90a293;
+}

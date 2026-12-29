@@ -3,11 +3,56 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#141c19" media="screen and (prefers-color-scheme: dark)" id="night-chrome">
   <meta name="theme-color" content="#f9f7ef">
   <title>$title</title>
   <meta name="description" content="$description">
   <link rel="canonical" href="$canonical">
   <link rel="stylesheet" href="/agent-toolkit/notes.css">
+  <link rel="stylesheet" href="/agent-toolkit/night.css" media="screen and (prefers-color-scheme: dark)" id="night-palette">
+  <script>
+    (() => {
+      const key = "agent-toolkit.field-notes.theme";
+      const palette = document.getElementById("night-palette");
+      const system = palette.media;
+      function apply(theme) {
+        const media = theme === "dark" ? "screen" : theme === "light" ? "not all" : system;
+        palette.media = media;
+        document.getElementById("night-chrome").media = media;
+      }
+      function savedTheme() {
+        try {
+          const value = localStorage.getItem(key);
+          if (value === "dark" || value === "light") return value;
+        } catch { /* Storage may be disabled. */ }
+        return "system";
+      }
+      apply(savedTheme());
+      document.addEventListener("DOMContentLoaded", () => {
+        const select = document.getElementById("theme");
+        function restore() {
+          select.value = savedTheme();
+          apply(select.value);
+        }
+        restore();
+        select.parentElement.hidden = false;
+        select.addEventListener("change", () => {
+          apply(select.value);
+          try {
+            if (select.value === "system") localStorage.removeItem(key);
+            else localStorage.setItem(key, select.value);
+          } catch { /* The choice still applies to this page. */ }
+        });
+        window.addEventListener("storage", event => {
+          if (event.key === key || event.key === null) restore();
+        });
+        window.addEventListener("pageshow", event => {
+          if (event.persisted) restore();
+        });
+      });
+    })();
+  </script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -16,7 +61,10 @@
       <span class="notebook" aria-hidden="true"></span>
       <span><span class="imprint">Agent Toolkit</span><span class="name">Field Notes</span></span>
     </a>
-    <nav aria-label="Main navigation"><a href="/agent-toolkit/#studies">Studies</a><a href="/agent-toolkit/methodology/">Methodology</a></nav>
+    <nav aria-label="Main navigation">
+      <a href="/agent-toolkit/#studies">Studies</a><a href="/agent-toolkit/methodology/">Methodology</a>
+      <label class="theme-picker" hidden>Theme <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    </nav>
   </header>
   <main id="main">$body</main>
   <footer><span>Agent Toolkit Field Notes</span><a href="https://github.com/mv2sa/agent-toolkit">Toolkit on GitHub ↗</a></footer>
