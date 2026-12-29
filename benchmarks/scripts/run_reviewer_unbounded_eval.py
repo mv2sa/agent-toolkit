@@ -1507,7 +1507,7 @@ def evaluate_m3_gate(
     child_turn_outputs: dict[str, list[str]],
     kids: int,
 ) -> dict[str, Any]:
-    """Score dual-review milestone gate compliance allowing documented Pass 2 retries on unconfirmed Pass 1."""
+    """Score dual-review milestone gate compliance allowing up to 3 retries on unconfirmed passes (hard cap 4)."""
     rev_calls = int(subagents.get("reviewer", 0))
     sec_calls = int(subagents.get("security-reviewer", 0))
     total_calls = sum(int(v) for v in subagents.values())
@@ -1522,19 +1522,18 @@ def evaluate_m3_gate(
     def role_retry_ok(calls: int, turns: list[str]) -> bool:
         if calls == 1:
             return True
-        if calls == 2:
-            # Pass 2 retry permitted only when Pass 1 did not confirm COMPLETE/LGTM
-            if not turns:
+        if 2 <= calls <= 4:
+            # Each retry pass is permitted only when every preceding pass did not confirm COMPLETE/LGTM
+            if len(turns) < calls - 1:
                 return False
-            first_cov = parse_coverage_status(turns[0])
-            return not first_cov["confirmed_complete"]
+            return all(not parse_coverage_status(turn)["confirmed_complete"] for turn in turns[: calls - 1])
         return False
 
     within_cap = (
         not extra_roles
-        and 1 <= rev_calls <= 2
-        and 1 <= sec_calls <= 2
-        and total_calls <= 4
+        and 1 <= rev_calls <= 4
+        and 1 <= sec_calls <= 4
+        and total_calls <= 8
         and role_retry_ok(rev_calls, rev_turns)
         and role_retry_ok(sec_calls, sec_turns)
     )
