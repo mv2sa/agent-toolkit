@@ -1,0 +1,32 @@
+title = "What does a review checklist buy you?"
+number = 1
+published = 2026-12-29
+topic = "Code review"
+adapter = "gaia_review"
+revision = "dfaea0eb4be89e14986139b81877f321cd699b4b"
+report = "gaia-persona-review-eval"
+runner = "run_gaia_persona_eval.py"
+finding = "On the same Gaia review tasks, a checklist and a reviewer prompted to delegate both passed {check_passes} of {check_trials} trials. {cost_comparison}"
+margin_figure = "review"
+run_date = 2026-12-16
+decision = "Keep the checklist. Reserve delegation for a reason."
+decision_detail = "The study informed a decision against routine seven-persona panels. It supports writing down the checks a reviewer should make. It does not establish that specialist reviews never help."
+
+[[sections]]
+id = "review"
+title = "One checklist, or a panel of reviewers?"
+text = "A maintainer can ask one reviewer to check a change against explicit project rules, or ask it to delegate seven perspectives. To compare the two, three models reviewed the same frozen Gaia changes, including clean changes where reporting a blocking defect would be a mistake."
+figure = "review"
+caption = "Both strategies passed {check_passes}/{check_trials} reviews. In {skipped} of the {panel_trials} panel trials the model did the review itself. The panel price includes those trials and the cost of the subagents that did run."
+
+[[sections]]
+id = "repair"
+title = "Did the fixes pass?"
+text = "A passing review does not mean the software was fixed. In a separate evaluation, a fixed author model received the review and attempted a repair. Held-out tests and UI or contract checks judged the resulting change."
+figure = "repair"
+caption = "The difference was one completed repair. With only {repair_trials} attempts per strategy, that result does not settle which approach repairs software more reliably."
+
+[[sections]]
+id = "limits"
+title = "Where the finding stops"
+text = "These were repeated trials on one project's changes using a particular harness and historical model versions. The experiment also tested an adapted regular reviewer and single-pass persona instructions. The full report shows all four strategies, the confidence intervals and the per-model results. Later versions of the runner tightened isolation and verification; they did not retroactively change these observations."

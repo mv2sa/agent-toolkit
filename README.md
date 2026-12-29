@@ -4,6 +4,8 @@ Most AI coding setups accumulate unmeasured prompts, overlapping skills, and ext
 
 Curated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 5 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`, `ui`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
 
+**[Read Agent Toolkit Field Notes](https://mv2sa.github.io/agent-toolkit/)** for short studies with the numbers, limitations and original evidence. Start with [what a review checklist buys you](https://mv2sa.github.io/agent-toolkit/studies/review-checklist/), or see [how to publish a study](site/README.md).
+
 ## Quick Start
 
 ```bash

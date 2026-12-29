@@ -1,0 +1,55 @@
+name: Field Notes
+
+on:
+  pull_request:
+    paths: ['site/**', 'tests/test_field_notes.py', '.github/workflows/pages.yml']
+  push:
+    branches: [main]
+    paths: ['site/**', 'tests/test_field_notes.py', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Supersede the previous build as well as its deployment on the same ref.
+concurrency:
+  group: field-notes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # Studies read evidence at immutable historical revisions.
+          persist-credentials: false
+      - name: Verify evidence, links and publishable paths
+        run: python3 -m unittest discover -s tests -p test_field_notes.py
+      - name: Build publication
+        id: site
+        run: |
+          publication="$(python3 site/build.py)"
+          echo "path=$publication" >> "$GITHUB_OUTPUT"
+      - name: Package public pages
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: ${{ steps.site.outputs.path }}
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy publication
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
