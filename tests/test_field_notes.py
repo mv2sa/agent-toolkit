@@ -1,9 +1,11 @@
 """Verify the public collection against the historical reviewer report."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -39,6 +41,45 @@ class FieldNotesTests(unittest.TestCase):
             docs = (root / "studies/docs-access/index.html").read_text()
             self.assertIn("12/12 documentation trials", docs)
             self.assertIn("passed 11/12", docs)
+            edition = tomllib.loads((SITE / "archive.toml").read_text())
+            pinned = subprocess.check_output(
+                ["git", "ls-tree", "-r", "--name-only", edition["revision"], "benchmarks/reports"],
+                cwd=SITE.parent, text=True).splitlines()
+            # Every report and the JSON-only creative tool measurement must be
+            # reachable; method proposals (such as RERUN_PLAN.md) aren't trials.
+            expected = {Path(p).parent.name for p in pinned if Path(p).name in ("report.md", "summary.json")}
+            visited = {tomllib.loads(p.read_text())["report"] for p in (SITE / "studies").glob("*.toml")}
+            index = (root / "index.html").read_text()
+            for study in edition["notes"]:
+                slug = study["slug"]
+                self.assertIn(f'href="/agent-toolkit/studies/{slug}/"', index)
+                html = (root / f"studies/{slug}/index.html").read_text()
+                self.assertIn('aria-labelledby="comparison-title"', html)
+                self.assertIn(f'href="#{study["figure"]["run"]}"', html)
+                for run, _ in study["runs"]:
+                    self.assertNotIn(run, visited)
+                    visited.add(run)
+                    section = html.split(f'<section id="{run}">', 1)[1].split("</section>", 1)[0]
+                    self.assertIn(f'/{edition["revision"]}/benchmarks/reports/{run}/', section)
+                    setups = re.findall(r'href="https://github\.com/mv2sa/agent-toolkit/blob/'
+                                        r'([0-9a-f]{40})/((?!benchmarks/reports/)[^"]+)"', section)
+                    self.assertEqual(len(setups), 1, run)
+                    commit, path = setups[0]
+                    self.assertEqual(subprocess.check_output(["git", "cat-file", "-t", f"{commit}:{path}"],
+                                                            cwd=SITE.parent, text=True).strip(), "blob")
+                    if run == "round4-lean-beam-mcp":
+                        self.assertEqual(path, "benchmarks/scripts/run_lean_beam_mcp_eval.py")
+                    if run == "pr10-dual-review-policy-eval":
+                        self.assertEqual((commit, path), ("48082c974be770e43a88d3108579b9087bbadf9d", "global/AGENTS.md"))
+            self.assertEqual(visited, expected)
+            for slug, fragment in [
+                ("lean-delegation", "sol-delegated-beam-mcp 8/8 0 $0.2118"),
+                ("stained-glass-svg", "Direct 1/4 Vector skill 4/4"),
+                ("ui-clarity", "control 15/18 11/18 treatment 13/18 9/18"),
+                ("explicit-leadership", "gpt-6-luna lead 30/32 0"),
+            ]:
+                html = (root / f"studies/{slug}/index.html").read_text()
+                self.assertIn(fragment, " ".join(Text(html).parts))
             for file in root.rglob("*"):
                 if file.is_file():
                     self.assertIn(file.name, {"index.html", "notes.css"})

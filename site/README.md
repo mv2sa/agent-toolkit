@@ -33,3 +33,18 @@ unrelated files out of the artifact.
    for **GitHub Actions**, a merged publication change builds and deploys only
    the generated HTML and CSS from `main`. `workflow_dispatch` on `main` can
    redeploy. To roll back, revert the publication change and redeploy.
+
+The retrospective edition in `site/archive.toml` groups related runs by question.
+Each run has a permanent fragment on its note and a link to revision-pinned
+evidence. Add a run to only one family and keep its original denominator.
+Each run links the setup at the commit that published its input table.
+Harbor and trigger results use their common runners. Add a `[setups]` entry
+for a dedicated runner or name the retained fixture or policy if the original
+implementation was not archived. The build checks that the target exists at that commit.
+`site/archive.py` reads aggregate JSON or, for the two manual leadership
+comparisons, the published Markdown result table. The archive does not
+replace the featured standalone study. A planned rerun is not a data source.
+Each archive note selects a result and metric in `figure`. Use a counted
+trial grid for small samples or a shared zero-based bar scale for quantities
+such as cost or words. Keep the visible labels, denominators and linked full
+table; the drawing is supplementary to the text.
