@@ -1,0 +1,25 @@
+title = "When does web access suffice for documentation?"
+number = 2
+published = 2026-12-29
+topic = "Tool access"
+adapter = "docs_access"
+revision = "dfaea0eb4be89e14986139b81877f321cd699b4b"
+report = "stage1-docs-mcp-eval"
+runner = "run_docs_mcp_stage1_eval.py"
+finding = "Web access alone passed {web_record} documentation trials. Adding Context7 passed {context_record} on the same tasks."
+margin_figure = "docs"
+run_date = 2026-12-20
+decision = "Treat a documentation server as an opt-in tool."
+decision_detail = "There was no observed pass-count gain over web access here. Test a server against the libraries you actually use before making it a default."
+
+[[sections]]
+id = "docs"
+title = "Can an agent find the current API?"
+text = "Two models tackled three documentation questions twice each: a framework upgrade, a library version with a newer API, and an obscure package. Both strategies could use the web. One could also ask Context7 for documentation. A separate routine-edit task tested whether the agent could leave tools alone; those trials are excluded from this comparison."
+figure = "docs"
+caption = "Counts combine the two models on documentation tasks only. The single miss with Context7 available was on the obscure-package task. That does not show the server caused the miss."
+
+[[sections]]
+id = "limits"
+title = "Where the finding stops"
+text = "Three libraries cannot stand in for every documentation lookup. One version test exercised a recent minor API, not an older-major compatibility trap. The public report includes the offline control, other tool configurations, per-task results and limitations of the original runner."
