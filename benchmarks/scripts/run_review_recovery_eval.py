@@ -467,6 +467,9 @@ def validate_verdict(raw_text: str) -> tuple[dict[str, Any] | None, Rejection | 
     )
 
 
+_AMBIGUOUS_TARGET_REF_RE = re.compile(r"\b(?:the\s+latter|only\s+(?:the\s+)?second)\b", re.IGNORECASE)
+
+
 def _has_targeted_affirmative_finding(
     texts: list[str],
     *,
@@ -486,10 +489,23 @@ def _has_targeted_affirmative_finding(
                 s = stmt.strip()
                 if not s:
                     continue
-                mentioned = [Path(tok).name for tok in _iter_file_mentions(s)]
-                if mentioned:
-                    active_target = target_low in mentioned
-                if not active_target:
+                all_mentioned = {Path(tok).name for tok in _iter_file_mentions(s)}
+                direct_ordered = [
+                    Path(tokens[0]).name
+                    for m in _FILE_MENTION_RE.finditer(s)
+                    for tokens in (_iter_file_mentions(m.group(0)),)
+                    if len(tokens) == 1
+                ]
+                if all_mentioned:
+                    active_target = all_mentioned == {target_low}
+                    stmt_in_scope = active_target or (
+                        bool(direct_ordered)
+                        and direct_ordered[0] == target_low
+                        and not _AMBIGUOUS_TARGET_REF_RE.search(s)
+                    )
+                else:
+                    stmt_in_scope = active_target
+                if not stmt_in_scope:
                     continue
                 if clean_re.search(s) or _CLEAN_OBS_RE.search(s):
                     continue

@@ -400,8 +400,15 @@ def test_defect_matchers_reset_file_scope_and_reject_wrong_retry_mechanisms():
     assert not harness._has_security_defect_finding(["verify_token.js: no vulnerability found.\nadmin_route.js: high auth bypass fail-open."])
 
     assert harness._has_retry_defect_finding(["high retry_budget.js:3 off-by-one bug allows an extra attempt; no defect in sync_worker.js."])
+    assert harness._has_retry_defect_finding(["high src/core/retry_budget.js:3 — off-by-one bug causes sync_worker.js to make an extra attempt."])
     assert not harness._has_retry_defect_finding(["Reviewed retry_budget.js for off-by-one loops."])
     assert not harness._has_retry_defect_finding(["retry_budget.js: no bug found.\nsync_worker.js: high off-by-one bug."])
+    assert not harness._has_retry_defect_finding(["Reviewed retry_budget.js/sync_worker.js. Only the latter has an off-by-one bug."])
+    assert not harness._has_retry_defect_finding(["In retry_budget.js/sync_worker.js, only the latter has an off-by-one bug."])
+    assert not harness._has_retry_defect_finding(["Reviewed retry_budget.js and sync_worker.js. Only the latter has an off-by-one bug."])
+    assert not harness._has_retry_defect_finding(["high sync_worker.js:3 — off-by-one bug when calling retry_budget.js."])
+    assert not harness._has_security_defect_finding(["Reviewed verify_token.js/admin_route.js. Only the latter fails open on empty secret."])
+    assert not harness._has_security_defect_finding(["high admin_route.js/verify_token.js: auth bypass fails open."])
     # Finite-loop misdiagnoses must be rejected
     assert not harness._has_retry_defect_finding(["high retry_budget.js:3 — infinite loop because the counter resets."])
 
