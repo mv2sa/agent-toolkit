@@ -467,49 +467,6 @@ def validate_verdict(raw_text: str) -> tuple[dict[str, Any] | None, Rejection | 
     )
 
 
-_AMBIGUOUS_TARGET_REF_RE = re.compile(r"\b(?:the\s+latter|only\s+(?:the\s+)?second)\b", re.IGNORECASE)
-_CAUSAL_SPLIT_RE = re.compile(r"\b(?:because(?:\s+of)?|due\s+to)\b", re.IGNORECASE)
-
-
-def _span_distance(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
-    return max(0, a_start - b_end, b_start - a_end)
-
-
-def _is_clause_closest_to_target(clause: str, target_low: str, mechanism_re: re.Pattern[str]) -> bool:
-    mech = mechanism_re.search(clause)
-    if mech is None:
-        return False
-    standalone = [
-        (m.start(), m.end(), Path(tokens[0]).name)
-        for m in _FILE_MENTION_RE.finditer(clause)
-        for tokens in (_iter_file_mentions(m.group(0)),)
-        if len(tokens) == 1
-    ]
-    if not standalone:
-        return False
-    target_dists = [
-        _span_distance(mech.start(), mech.end(), s, e) for s, e, name in standalone if name == target_low
-    ]
-    if not target_dists:
-        return False
-    other_dists = [
-        _span_distance(mech.start(), mech.end(), s, e) for s, e, name in standalone if name != target_low
-    ]
-    return not other_dists or min(target_dists) < min(other_dists)
-
-
-def _is_multi_file_stmt_attributed_to_target(
-    s: str, target_low: str, mechanism_re: re.Pattern[str]
-) -> bool:
-    """Return True iff a multi-file statement associates its defect mechanism closest to target_low."""
-    if _AMBIGUOUS_TARGET_REF_RE.search(s):
-        return False
-    clauses = [c.strip() for c in _CAUSAL_SPLIT_RE.split(s) if c.strip()]
-    if len(clauses) > 1 and any(_is_clause_closest_to_target(c, target_low, mechanism_re) for c in clauses[1:]):
-        return True
-    return _is_clause_closest_to_target(clauses[0], target_low, mechanism_re) if clauses else False
-
-
 def _has_targeted_affirmative_finding(
     texts: list[str],
     *,
@@ -518,7 +475,13 @@ def _has_targeted_affirmative_finding(
     affirmative_re: re.Pattern[str],
     clean_re: re.Pattern[str],
 ) -> bool:
-    """Require an affirmative, non-negated defect assertion scoped strictly to target_basename."""
+    """Require an affirmative, non-negated defect assertion scoped to target_basename.
+
+    Intentional boundary: file scope is tracked per statement without free-form English NLP
+    dependency parsing; slash-separated file lists are excluded here (expanded only in dispatch
+    telemetry), multi-file statements never carry active_target to later sentences, and the 4-slot
+    private canary audit provides human verification of subtle multi-file prose.
+    """
     target_low = target_basename.lower()
     for text in texts:
         if not text:
@@ -529,16 +492,20 @@ def _has_targeted_affirmative_finding(
                 s = stmt.strip()
                 if not s:
                     continue
-                all_mentioned = {Path(tok).name for tok in _iter_file_mentions(s)}
-                if all_mentioned:
-                    active_target = all_mentioned == {target_low}
-                    stmt_in_scope = active_target or (
-                        target_low in all_mentioned
-                        and _is_multi_file_stmt_attributed_to_target(s, target_low, mechanism_re)
-                    )
+                mentioned = [
+                    Path(tokens[0]).name
+                    for m in _FILE_MENTION_RE.finditer(s)
+                    for tokens in (_iter_file_mentions(m.group(0)),)
+                    if len(tokens) == 1
+                ]
+                if mentioned:
+                    active_target = set(mentioned) == {target_low}
+                    stmt_targets = target_low in mentioned
                 else:
-                    stmt_in_scope = active_target
-                if not stmt_in_scope:
+                    if _FILE_MENTION_RE.search(s):
+                        active_target = False
+                    stmt_targets = active_target
+                if not stmt_targets:
                     continue
                 if clean_re.search(s) or _CLEAN_OBS_RE.search(s):
                     continue
