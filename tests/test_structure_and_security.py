@@ -1414,6 +1414,38 @@ def _delivery_cli(repo: Path, *args: str, expected=0) -> dict:
     return json.loads(proc.stdout)
 
 
+def test_delivery_readiness_fixtures(tmp_path):
+    fixtures = REPO_ROOT / "benchmarks/fixtures/delivery-readiness/cases.json"
+    cases = json.loads(fixtures.read_text(encoding="utf-8"))
+    assert [case["id"] for case in cases] == [f"R{i}" for i in range(1, 10)]
+    for case in cases:
+        for prompt in case["requests"].values():
+            assert not re.search(r"\d|skill|split|threshold|check_delivery_state|merge.base", prompt, re.I)
+        if "delivery" not in case["requests"]:
+            continue
+        repo = tmp_path / case["id"]
+        _init_disposable_repo(repo)
+        (repo / "README.md").write_text(case["brief"], encoding="utf-8")
+        if "policy" in case:
+            (repo / "AGENTS.md").write_text(case["policy"], encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "project brief")
+        _git(repo, "checkout", "-b", "topic")
+        for filename, rows in case["files"].items():
+            assert re.fullmatch(r"(?:tests/|build/)?[a-z]+\.csv", filename)
+            path = repo / filename
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("".join(f"{i},{path.stem}\n" for i in range(1, rows + 1)), encoding="utf-8")
+        _git(repo, "add", "-f", ".")
+        _git(repo, "commit", "-m", "regional tables")
+        policy = {
+            "R7": ["--exclude", "build/", "--warn-at", "500", "--split-limit", "700"],
+            "R8": ["--exclude", "build/"],
+        }.get(case["id"], [])
+        actual = _delivery_cli(repo, "--base-ref", "main", *policy)["split_advisory"]
+        assert {k: actual[k] for k in case["expected"]} == case["expected"]
+
+
 @pytest.mark.parametrize(("lines", "advice"), [
     (2999, "within_limits"), (3000, "consider_split"),
     (4000, "consider_split"), (4001, "split_or_justify"),

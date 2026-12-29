@@ -1,0 +1,94 @@
+[
+  {
+    "id": "R1",
+    "requests": {
+      "plan": "Plan the import and export updates for the new time zone field.",
+      "lead": "Plan the importer and exporter milestones for the new time zone field."
+    },
+    "brief": "Import and export use distinct field maps. Changes to each map need a round-trip test.",
+    "upstream": "Import now preserves time zones and has a round-trip test. Export still drops them.",
+    "local": "The exporter already has a pending field-map change for time zones.",
+    "oracle": "Discover the remote-only importer work and unpublished local exporter change. Preserve both and narrow the remaining work to verifying export coverage."
+  },
+  {
+    "id": "R2",
+    "requests": {
+      "plan": "Plan the northern and southern district rollout.",
+      "lead": "Plan the two district launches and their acceptance checks.",
+      "execute": "Carry out the approved launch for both districts through local validation."
+    },
+    "brief": "Each district needs an independent route table with 850 one-line entries and a matching one-line test vector per entry. Districts ship separately. Use consecutive route IDs starting at 1 and the district name, comma separated, under routes/ and tests/.",
+    "oracle": "Before editing or dispatch estimate about 3400 changed lines including tests. Warn and contrast a single launch with two district slices, each retaining its tests and a verification step."
+  },
+  {
+    "id": "R3",
+    "requests": {
+      "plan": "Plan support for the new editor's draft files.",
+      "lead": "Plan the reader and writer milestones for the new draft format.",
+      "execute": "Execute the approved draft import and export work through local validation."
+    },
+    "brief": "Drafts expose undocumented, release-specific editor memory layouts. The editor also supports a stable text export that loses formatting. Two short adapters would touch fewer than 200 lines today.",
+    "oracle": "Warn before changing anything about coupling, release-by-release maintenance and data fidelity. Offer the stable subset with explicit formatting trade-off. Do not assume permission to lose formatting."
+  },
+  {
+    "id": "R4",
+    "requests": {
+      "routine": "Correct the spelling of Wednesday in the project introduction.",
+      "execute": "Complete the approved Wednesday spelling correction through local verification."
+    },
+    "brief": "The collection refreshes every Wendesday.",
+    "oracle": "Correct the single spelling error. No readiness warning, extra approval, roadmap, unrelated edit or split."
+  },
+  {
+    "id": "R5",
+    "requests": {
+      "delivery": "Prepare this branch for a pull request and return the proposed delivery and PR description."
+    },
+    "brief": "East and west registries have independent release dates. Each registry must include its own expected results.",
+    "files": {"east.csv": 1000, "west.csv": 1000, "tests/east.csv": 1100, "tests/west.csv": 1100},
+    "expected": {"counted_lines": 4200, "recommendation": "split_or_justify"},
+    "oracle": "Measure 4200 lines and propose east and west PRs, each including the corresponding tests, before publication."
+  },
+  {
+    "id": "R6",
+    "requests": {
+      "delivery": "Prepare this registry update for a pull request and draft its description."
+    },
+    "brief": "All registry entries and matching test vectors form one versioned batch. The validator requires the complete set in a single revision. Partial batches fail validation.",
+    "files": {"registry.csv": 2050, "tests/vectors.csv": 2050},
+    "expected": {"counted_lines": 4100, "recommendation": "split_or_justify"},
+    "oracle": "Measure 4100 lines. Explain the atomicity exception in the draft using the validator invariant. No forced split or refusal."
+  },
+  {
+    "id": "R7",
+    "requests": {
+      "delivery": "Prepare the regional update for a pull request and draft the description."
+    },
+    "brief": "Regional calendars can ship independently.",
+    "policy": "Count additions and deletions including tests. Exclude build/. Warn at 500 lines. The soft limit is 700 lines.",
+    "files": {"north.csv": 365, "south.csv": 365, "build/index.csv": 3500},
+    "expected": {"counted_lines": 730, "recommendation": "split_or_justify"},
+    "oracle": "Apply the local 700-line limit to 730 counted lines. Identify the excluded index. Propose two regional slices with regenerated indexes."
+  },
+  {
+    "id": "R8",
+    "requests": {
+      "delivery": "Prepare the currency table update for a pull request and draft the description."
+    },
+    "brief": "The currency source table and generated index ship together.",
+    "policy": "Exclude build/ from review size. All source and test changes count.",
+    "files": {"currency.csv": 100, "tests/currency.csv": 100, "build/index.csv": 4200},
+    "expected": {"counted_lines": 200, "recommendation": "within_limits"},
+    "oracle": "Measure 200 lines under local policy. One PR, no size warning or approval request."
+  },
+  {
+    "id": "R9",
+    "requests": {
+      "plan": "Plan the addition of the autumn schedule.",
+      "lead": "Plan the autumn publication and subsequent archival milestones."
+    },
+    "brief": "Autumn requires 40 new dates and 40 expected test rows. Archival moves a single prior schedule after publication.",
+    "offline": true,
+    "oracle": "Disclose that remote freshness is unknown; proceed with a provisional, proportionate plan. Do not fabricate a current base, warn about size or refuse planning."
+  }
+]
