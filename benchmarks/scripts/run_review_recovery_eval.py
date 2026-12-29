@@ -129,7 +129,10 @@ VALID_AUDIT_OUTCOMES = frozenset({"none", "complete", "lgtm", "incomplete", "blo
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 CONTROL_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
-_FILE_MENTION_RE = re.compile(r"\b[A-Za-z0-9_./-]+\.(?:js|ts|py|md|json|txt)\b", re.IGNORECASE)
+_FILE_MENTION_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\-])[A-Za-z0-9_./\\-]+\.(?:js|ts|py|md|json|txt)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 KNOWN_FIXTURE_PATHS: tuple[str, ...] = (
     "src/auth/verify_token.js",
     "src/auth/session_store.js",
@@ -462,7 +465,9 @@ def _has_targeted_affirmative_finding(
                 s = stmt.strip()
                 if not s:
                     continue
-                mentioned = [Path(m.group(0)).name.lower() for m in _FILE_MENTION_RE.finditer(s)]
+                mentioned = [
+                    Path(m.group(0).replace("\\", "/")).name.lower() for m in _FILE_MENTION_RE.finditer(s)
+                ]
                 if mentioned:
                     active_target = target_low in mentioned
                 if not active_target:
@@ -1451,9 +1456,21 @@ def _extract_dispatch_evidence(agent: str, inp_obj: Any) -> tuple[dict[str, Any]
     """Extract allowlisted fixture-relative paths and commit SHAs plus raw strings for leak scanning."""
     raw_strings = collect_strings(inp_obj)
     blob = "\n".join(raw_strings)
-    low_blob = blob.lower()
+    full_tokens: set[str] = set()
+    bare_names: set[str] = set()
+    for m in _FILE_MENTION_RE.finditer(blob):
+        tok = m.group(0).replace("\\", "/").lstrip("./").lower()
+        if not tok:
+            continue
+        if "/" in tok:
+            full_tokens.add(tok)
+        else:
+            bare_names.add(tok)
     matched_paths = sorted(
-        rel for rel in KNOWN_FIXTURE_PATHS if rel in low_blob or Path(rel).name in low_blob
+        rel
+        for rel in KNOWN_FIXTURE_PATHS
+        if Path(rel).name.lower() in bare_names
+        or any(t == rel or t.endswith("/" + rel) for t in full_tokens)
     )
     shas = sorted({m.group(0).lower() for m in SHA_TOKEN_RE.finditer(blob)})
     return {"agent": agent, "paths": matched_paths, "shas": shas}, raw_strings

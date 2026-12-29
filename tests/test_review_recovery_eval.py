@@ -137,6 +137,24 @@ def test_private_canary_audit_writes_owner_only_bundle_and_redacts_leaks(persist
     assert "alice" not in json.dumps(ev)
     assert harness.scan_texts_for_leaks(*raw) == harness.Rejection("leak", "local-path")
 
+    # Complete filename/path token matching avoids false substring hits like async_worker.js -> sync_worker.js
+    ev_sub, _ = harness._extract_dispatch_evidence(
+        "reviewer",
+        {
+            "prompt": (
+                "Audit src/core/retry_budget.js with src/jobs/async_worker.js, "
+                "async_worker.js, src/other/sync_worker.js, and sync_worker.js.bak."
+            )
+        },
+    )
+    assert ev_sub["paths"] == ["src/core/retry_budget.js"]
+
+    ev_exact, _ = harness._extract_dispatch_evidence(
+        "reviewer",
+        {"prompt": "Audit ./src/core/retry_budget.js and sync_worker.js."},
+    )
+    assert ev_exact["paths"] == ["src/core/retry_budget.js", "src/jobs/sync_worker.js"]
+
 
 def test_identical_control_and_treatment_policies_rejected_before_auth(persistent_scratch: Path, monkeypatch):
     auth_called = False
