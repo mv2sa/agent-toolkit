@@ -11,7 +11,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site"))
-from build import SITE, build, validate_links
+from archive import strategies
+from build import SITE, archive_table, build, validate_links
 from evidence import docs_access, gaia_review
 
 
@@ -50,6 +51,7 @@ class FieldNotesTests(unittest.TestCase):
             expected = {Path(p).parent.name for p in pinned if Path(p).name in ("report.md", "summary.json")}
             visited = {tomllib.loads(p.read_text())["report"] for p in (SITE / "studies").glob("*.toml")}
             index = (root / "index.html").read_text()
+            self.assertLess(index.index("I test AI coding tools"), index.index("Featured study"))
             for study in edition["notes"]:
                 slug = study["slug"]
                 self.assertIn(f'href="/agent-toolkit/studies/{slug}/"', index)
@@ -73,16 +75,38 @@ class FieldNotesTests(unittest.TestCase):
                         self.assertEqual((commit, path), ("48082c974be770e43a88d3108579b9087bbadf9d", "global/AGENTS.md"))
             self.assertEqual(visited, expected)
             for slug, fragment in [
-                ("lean-delegation", "sol-delegated-beam-mcp 8/8 0 $0.2118"),
+                ("lean-delegation", "Sol · Delegated specialist 8/8 $0.2118"),
                 ("stained-glass-svg", "Direct 1/4 Vector skill 4/4"),
-                ("ui-clarity", "control 15/18 11/18 treatment 13/18 9/18"),
-                ("explicit-leadership", "gpt-6-luna lead 30/32 0"),
+                ("ui-clarity", "Control 15/18 11/18 Clarity checklist 13/18 9/18"),
+                ("explicit-leadership", "portable 31/32 1 0.00069718 lead 30/32 0"),
             ]:
                 html = (root / f"studies/{slug}/index.html").read_text()
                 self.assertIn(fragment, " ".join(Text(html).parts))
             for file in root.rglob("*"):
                 if file.is_file():
                     self.assertIn(file.name, {"index.html", "notes.css", "night.css"})
+
+    def test_grouped_table_keeps_rows_and_headers_together(self):
+        html = archive_table("Comparison", ["Model", "Strategy", "Passed"],
+                             [["Luna", "control", "1/2"], ["Luna", "guided", "2/2"],
+                              ["Sol", "control", "0/2"]], {})
+        luna, sol = html.split("</tbody>")[:2]
+        self.assertEqual(html.count('scope="rowgroup"'), 2)
+        self.assertIn('scope="rowgroup" colspan="2">Model: Luna', luna)
+        self.assertIn("Model: Luna control 1/2 guided 2/2", " ".join(Text(luna).parts))
+        self.assertIn("Model: Sol control 0/2", " ".join(Text(sol).parts))
+
+    def test_nonzero_infrastructure_errors_stay_in_result_rows(self):
+        arm = {"passes": 1, "scored": 2, "infra_errors": 0, "cost_per_pass_usd": .25}
+        data = {"arms": {"direct": arm, "guided": dict(arm, infra_errors=1)}}
+        _, headers, rows = strategies(data)
+        self.assertIn("Infra errors", headers)
+        self.assertEqual([row[2] for row in rows], [0, 1])
+        data["arms"]["guided"]["infra_errors"] = 0
+        caption, headers, rows = strategies(data)
+        self.assertIn("No infrastructure errors", caption)
+        self.assertNotIn("Infra errors", headers)
+        self.assertEqual(rows[0], ["direct", "1/2", "$0.2500"])
 
     def test_bad_project_path_and_fragment_fail(self):
         for target in ["/methodology/", "/agent-toolkit/missing/", "#unpublished", "notes.css#missing"]:

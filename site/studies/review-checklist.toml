@@ -6,27 +6,27 @@ adapter = "gaia_review"
 revision = "dfaea0eb4be89e14986139b81877f321cd699b4b"
 report = "gaia-persona-review-eval"
 runner = "run_gaia_persona_eval.py"
-finding = "On the same Gaia review tasks, a checklist and a reviewer prompted to delegate both passed {check_passes} of {check_trials} trials. {cost_comparison}"
+finding = "On the same Gaia changes, a checklist and a reviewer asked to delegate each passed {check_passes} of {check_trials} reviews. {cost_comparison}"
 margin_figure = "review"
 run_date = 2026-12-16
-decision = "Keep the checklist. Reserve delegation for a reason."
-decision_detail = "The study informed a decision against routine seven-persona panels. It supports writing down the checks a reviewer should make. It does not establish that specialist reviews never help."
+decision = "Start with the checklist."
+decision_detail = "These results support writing down the review rules rather than routinely calling seven reviewers. A specialist may still help on other work."
 
 [[sections]]
 id = "review"
 title = "One checklist, or a panel of reviewers?"
-text = "A maintainer can ask one reviewer to check a change against explicit project rules, or ask it to delegate seven perspectives. To compare the two, three models reviewed the same frozen Gaia changes, including clean changes where reporting a blocking defect would be a mistake."
+text = "Three models reviewed the same Gaia changes. One setup gave the reviewer a checklist; the other asked it to delegate seven perspectives. Some changes were clean, so reporting a blocker was a mistake."
 figure = "review"
-caption = "Both strategies passed {check_passes}/{check_trials} reviews. In {skipped} of the {panel_trials} panel trials the model did the review itself. The panel price includes those trials and the cost of the subagents that did run."
+caption = "Both passed {check_passes}/{check_trials}. In {skipped} of the {panel_trials} panel trials the model reviewed alone. The price includes those trials and every subagent that ran."
 
 [[sections]]
 id = "repair"
 title = "Did the fixes pass?"
-text = "A passing review does not mean the software was fixed. In a separate evaluation, a fixed author model received the review and attempted a repair. Held-out tests and UI or contract checks judged the resulting change."
+text = "In a separate test, the same author model tried repairs using the reviews. Held-out tests and interface or contract checks scored the fixes."
 figure = "repair"
-caption = "The difference was one completed repair. With only {repair_trials} attempts per strategy, that result does not settle which approach repairs software more reliably."
+caption = "One repair separated the strategies. With {repair_trials} attempts each, neither has a clear lead."
 
 [[sections]]
 id = "limits"
-title = "Where the finding stops"
-text = "These were repeated trials on one project's changes using a particular harness and historical model versions. The experiment also tested an adapted regular reviewer and single-pass persona instructions. The full report shows all four strategies, the confidence intervals and the per-model results. Later versions of the runner tightened isolation and verification; they did not retroactively change these observations."
+title = "Study limits"
+text = "These models reviewed changes from one project more than once. The report gives all four strategies, results by model and confidence intervals. Later runners tightened isolation and verification; these counts come from the original run."

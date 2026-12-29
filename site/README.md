@@ -52,3 +52,7 @@ Each archive note selects a result and metric in `figure`. Use a counted
 trial grid for small samples or a shared zero-based bar scale for quantities
 such as cost or words. Keep the visible labels, denominators and linked full
 table; the drawing is supplementary to the text.
+
+For dense tables, keep numbers in columns and label repeated cases, models
+or stages once per group. `[table_labels.<run>]` supplies plain names for
+source IDs. Per-run source links retain the original labels and precision.

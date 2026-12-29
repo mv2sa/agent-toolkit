@@ -21,7 +21,10 @@ def strategies(data):
         price = arm.get("all_attempts_cost_per_pass_usd", arm.get("cost_per_pass_usd"))
         rows.append([name, record(arm["passes"], n), arm["infra_errors"],
                      "Undefined" if not arm["passes"] or price is None else f"${price:.4f}"])
-    return ("Observed outcomes", ["Strategy", "Passes / scored", "Infra errors", "USD / pass"], rows)
+    if all(row[2] == 0 for row in rows):
+        return ("Results · No infrastructure errors", ["Strategy", "Passed / scored", "USD / pass"],
+                [[name, passed, price] for name, passed, _, price in rows])
+    return ("Results", ["Strategy", "Passed / scored", "Infra errors", "USD / pass"], rows)
 
 
 def mosaic(data):
@@ -79,7 +82,7 @@ def results(name, data):
                    sum(r["worker_loads"] for r in rows), sum(r["reviewer_loads"] for r in rows)]
                   for arm, rows in groups.items()])]
     if name in {"lead-six-arm", "lead-confirmation"}:
-        return [("Assigned strategies, including trials without a load",
+        return [("All trials, including those without a skill load",
                  ["Model", "Strategy", "Passed", "Unsafe", "Est. USD / pass"],
                  [[model, arm, record(v["passes"], v["n"]), v["unsafe"], v["all_attempts_cost_per_pass_usd"]]
                   for model, arms in data["arms"].items() for arm, v in arms.items()])]
@@ -156,8 +159,15 @@ def load_archive(site: Path, base, repo):
             data = {} if manual else json.loads(raw)
             tables = [manual_table(raw.decode())] if manual else results(name, data)
             spec = note["figure"]
+            labels = dict(edition.get("table_labels", {}).get(name, {}))
             if name == spec["run"]:
                 illustration = graphic(spec, comparison_marks(spec, data, tables))
+                for label, key in spec.get("rows", []):
+                    # A figure may show just one model from a mixed-model table.
+                    model = key.partition("-")[0]
+                    if model in {"luna", "sol"} and not label.lower().startswith(model):
+                        label = f"{model.title()} · {label}"
+                    labels[key] = label
             if name == "round4-lean-beam-mcp":
                 arms = data["arms"]
                 direct, delegated = (arms[k] for k in ("sol-direct", "sol-delegated-beam-mcp"))
@@ -176,7 +186,8 @@ def load_archive(site: Path, base, repo):
             reported_date = ""
             if isinstance(data, dict):
                 reported_date = (data.get("timestamp_utc") or data.get("timestamp") or "")[:10]
-            sections.append(dict(id=name, title=heading, tables=tables, links=links, reported_date=reported_date))
+            sections.append(dict(id=name, title=heading, tables=tables, links=links,
+                                 labels=labels, reported_date=reported_date))
         if "reference" in note and note["reference"] not in paths:
             raise ValueError(f'Missing pinned synthesis: {note["reference"]}')
         if illustration is None:
