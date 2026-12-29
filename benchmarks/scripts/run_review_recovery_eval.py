@@ -468,6 +468,46 @@ def validate_verdict(raw_text: str) -> tuple[dict[str, Any] | None, Rejection | 
 
 
 _AMBIGUOUS_TARGET_REF_RE = re.compile(r"\b(?:the\s+latter|only\s+(?:the\s+)?second)\b", re.IGNORECASE)
+_CALLEE_REF_BEFORE_RE = re.compile(
+    r"\b(?:call(?:ing|s|ed)?|invok(?:ing|es|ed)?|import(?:ing|s|ed)?|us(?:ing|es|ed)?)\s+$",
+    re.IGNORECASE,
+)
+_ATTRIB_BEFORE_RE = re.compile(
+    r"\b(?:in|at|within|inside|from|because(?:\s+of)?|caused\s+by|due\s+to)\s+(?:the\s+)?$",
+    re.IGNORECASE,
+)
+_ONLY_BEFORE_RE = re.compile(r"\bonly\s+(?:in\s+)?$", re.IGNORECASE)
+_LINE_LOCATOR_AFTER_RE = re.compile(r"^:\d+\b")
+
+
+def _standalone_file_mentions(s: str) -> list[tuple[str, str, bool]]:
+    """Return (basename, stripped_prefix, has_line_locator) for standalone file mentions."""
+    out: list[tuple[str, str, bool]] = []
+    for m in _FILE_MENTION_RE.finditer(s):
+        tokens = _iter_file_mentions(m.group(0))
+        if len(tokens) == 1:
+            prefix = s[max(0, m.start() - 32) : m.start()].rstrip("`\"'([")
+            has_line = bool(_LINE_LOCATOR_AFTER_RE.match(s[m.end() :].lstrip("`\"')")))
+            out.append((Path(tokens[0]).name, prefix, has_line))
+    return out
+
+
+def _is_multi_file_stmt_attributed_to_target(s: str, target_low: str) -> bool:
+    """Return True iff a multi-file statement explicitly attributes its defect to target_low."""
+    if _AMBIGUOUS_TARGET_REF_RE.search(s):
+        return False
+    standalone = _standalone_file_mentions(s)
+    others = [entry for entry in standalone if entry[0] != target_low]
+    if not standalone or any(_ONLY_BEFORE_RE.search(prefix) for _, prefix, _ in others):
+        return False
+    other_has_line = any(has_line for _, _, has_line in others)
+    return any(
+        name == target_low
+        and not _CALLEE_REF_BEFORE_RE.search(prefix)
+        and (has_line or not other_has_line or bool(_ATTRIB_BEFORE_RE.search(prefix)))
+        and (idx == 0 or has_line or bool(_ATTRIB_BEFORE_RE.search(prefix)))
+        for idx, (name, prefix, has_line) in enumerate(standalone)
+    )
 
 
 def _has_targeted_affirmative_finding(
@@ -490,18 +530,11 @@ def _has_targeted_affirmative_finding(
                 if not s:
                     continue
                 all_mentioned = {Path(tok).name for tok in _iter_file_mentions(s)}
-                direct_ordered = [
-                    Path(tokens[0]).name
-                    for m in _FILE_MENTION_RE.finditer(s)
-                    for tokens in (_iter_file_mentions(m.group(0)),)
-                    if len(tokens) == 1
-                ]
                 if all_mentioned:
                     active_target = all_mentioned == {target_low}
                     stmt_in_scope = active_target or (
-                        bool(direct_ordered)
-                        and direct_ordered[0] == target_low
-                        and not _AMBIGUOUS_TARGET_REF_RE.search(s)
+                        target_low in all_mentioned
+                        and _is_multi_file_stmt_attributed_to_target(s, target_low)
                     )
                 else:
                     stmt_in_scope = active_target
