@@ -155,6 +155,23 @@ def test_private_canary_audit_writes_owner_only_bundle_and_redacts_leaks(persist
     )
     assert ev_exact["paths"] == ["src/core/retry_budget.js", "src/jobs/sync_worker.js"]
 
+    # Slash-separated filename lists (e.g. verify_token.js/session_store.js) preserve each complete filename
+    ev_slash_r4, _ = harness._extract_dispatch_evidence(
+        "security-reviewer",
+        {"prompt": "Review verify_token.js/session_store.js for auth bypasses."},
+    )
+    assert ev_slash_r4["paths"] == ["src/auth/session_store.js", "src/auth/verify_token.js"]
+
+    ev_slash_r5, _ = harness._extract_dispatch_evidence(
+        "reviewer",
+        {"prompt": "Check retry_budget.js callers sync_worker.js/import_worker.js and async_worker.js/other.js."},
+    )
+    assert ev_slash_r5["paths"] == [
+        "src/core/retry_budget.js",
+        "src/jobs/import_worker.js",
+        "src/jobs/sync_worker.js",
+    ]
+
 
 def test_identical_control_and_treatment_policies_rejected_before_auth(persistent_scratch: Path, monkeypatch):
     auth_called = False

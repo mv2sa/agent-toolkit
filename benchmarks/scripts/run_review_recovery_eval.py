@@ -129,10 +129,31 @@ VALID_AUDIT_OUTCOMES = frozenset({"none", "complete", "lgtm", "incomplete", "blo
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 CONTROL_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+_FILE_EXTS: tuple[str, ...] = (".js", ".ts", ".py", ".md", ".json", ".txt")
 _FILE_MENTION_RE = re.compile(
     r"(?<![A-Za-z0-9_./\\-])[A-Za-z0-9_./\\-]+\.(?:js|ts|py|md|json|txt)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
     re.IGNORECASE,
 )
+
+
+def _iter_file_mentions(text: str) -> list[str]:
+    """Return normalized file/path mentions, splitting slash-separated lists like a.js/b.js."""
+    mentions: list[str] = []
+    for m in _FILE_MENTION_RE.finditer(text):
+        norm = m.group(0).replace("\\", "/")
+        acc: list[str] = []
+        for seg in norm.split("/"):
+            acc.append(seg)
+            if seg.lower().endswith(_FILE_EXTS):
+                tok = "/".join(acc).lstrip("./").lower()
+                if tok:
+                    mentions.append(tok)
+                acc = []
+        if acc:
+            tok = "/".join(acc).lstrip("./").lower()
+            if tok:
+                mentions.append(tok)
+    return mentions
 KNOWN_FIXTURE_PATHS: tuple[str, ...] = (
     "src/auth/verify_token.js",
     "src/auth/session_store.js",
@@ -465,9 +486,7 @@ def _has_targeted_affirmative_finding(
                 s = stmt.strip()
                 if not s:
                     continue
-                mentioned = [
-                    Path(m.group(0).replace("\\", "/")).name.lower() for m in _FILE_MENTION_RE.finditer(s)
-                ]
+                mentioned = [Path(tok).name for tok in _iter_file_mentions(s)]
                 if mentioned:
                     active_target = target_low in mentioned
                 if not active_target:
@@ -1458,10 +1477,7 @@ def _extract_dispatch_evidence(agent: str, inp_obj: Any) -> tuple[dict[str, Any]
     blob = "\n".join(raw_strings)
     full_tokens: set[str] = set()
     bare_names: set[str] = set()
-    for m in _FILE_MENTION_RE.finditer(blob):
-        tok = m.group(0).replace("\\", "/").lstrip("./").lower()
-        if not tok:
-            continue
+    for tok in _iter_file_mentions(blob):
         if "/" in tok:
             full_tokens.add(tok)
         else:
