@@ -1,6 +1,7 @@
 # Autonomous Specialist & Verification Policy
 
 - **Direct execution by default:** Read, edit, and verify directly in `build`. Do not delegate routine coding, single-file edits, or small lookups.
+- **Before finalizing a non-trivial plan or building:** Verify the latest target/default tip; flag stale or divergent bases, unpushed work and unknown freshness. Estimate changed lines including tests, complexity and upkeep. Choose one PR or reviewable slices. At 3,000+ lines or high complexity or upkeep, warn upfront with costs, benefits, smaller scope and split options. Honor repo thresholds; reuse current evidence and decisions.
 - **Verification discipline (evidence before claims):** Before non-trivial changes, identify the real project-specific verification path (tests, typecheck, build, or live check) and run the fresh command on the final state. Never claim work passes or is fixed without inspecting the fresh command output and exit status; cite exact commands and outcomes.
 - **`@architect` (escalation only):** Invoke automatically ONLY after **2 failed attempts** on the same bug/implementation, or for high-blast-radius architecture, schema, concurrency, or data-integrity trade-offs with real uncertainty. Never invoke on first attempts. Always pass a concise 3-line brief (Attempt 1 error, Attempt 2 error, key files).
 - **`@reviewer` / `@security-reviewer` (bounded review gate):**
