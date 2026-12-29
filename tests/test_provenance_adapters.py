@@ -1433,3 +1433,106 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
         monkeypatch.undo()
         for w in live_writer_holder:
             w.close()
+
+    # 13. WAL-disappearance transition: nonempty WAL at sig_before gets truncated before open_readonly_sqlite,
+    #     causing immutable=1 open; a writer then commits a new reviewer WAL mid-read -> post-read sig check catches it and retries.
+    wd_dir = tmp_path / "wal_disappear_agy"
+    wd_root = "84164faa-6728-4f80-a252-4d46dbf30220"
+    wd_rev = "84164faa-6728-4f80-a252-4d46dbf30221"
+    for cid in (wd_root, wd_rev):
+        _write_jsonl(
+            wd_dir / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl",
+            [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 100, "output_tokens": 20}],
+        )
+    wdb = wd_dir / "conversation_summaries.db"
+    w1 = sqlite3.connect(str(wdb))
+    w1.execute("PRAGMA journal_mode=WAL")
+    w1.execute("PRAGMA wal_autocheckpoint=0")
+    w1.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, parent_conversation_id TEXT, agent_name TEXT)")
+    w1.execute("INSERT INTO conversation_summaries VALUES (?, '', '', '', '')", (wd_root,))
+    w1.commit()
+    wd_holders: list[sqlite3.Connection] = [w1]
+    wd_opens = {"n": 0}
+
+    @adapters_mod.contextlib.contextmanager
+    def _wal_disappears_then_reappears(p: Path, sroot: Path):
+        wd_opens["n"] += 1
+        if wd_opens["n"] == 1:
+            # Truncate the active WAL right before open_readonly_sqlite so it falls back to immutable=1.
+            w1.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            w1.close()
+        with real_open_sql(p, sroot) as c:
+            if wd_opens["n"] == 1:
+                w2 = sqlite3.connect(str(wdb))
+                w2.execute("PRAGMA journal_mode=WAL")
+                w2.execute("PRAGMA wal_autocheckpoint=0")
+                w2.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'security-reviewer')", (wd_rev, wd_root))
+                w2.commit()
+                wd_holders.append(w2)
+            yield c
+
+    monkeypatch.setattr(adapters_mod, "open_readonly_sqlite", _wal_disappears_then_reappears)
+    try:
+        res_wd = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{wd_root}"], external_stores={"antigravity": wd_dir}
+        )
+        assert wd_opens["n"] == 2
+        assert res_wd["payload"]["telemetry_status"] == "auto_collected"
+        assert res_wd["payload"]["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+    finally:
+        monkeypatch.undo()
+        for w in wd_holders:
+            try:
+                w.close()
+            except Exception:
+                pass
+
+    # 14. Both ANTIGRAVITY_ROOT_CONVERSATION_ID and ANTIGRAVITY_CONVERSATION_ID set without conversation_summaries.db
+    #     preserves both distinct transcripts (and preserves child even if root transcript is missing).
+    both_dir = tmp_path / "both_env_agy"
+    b_root = "84164faa-6728-4f80-a252-4d46dbf30230"
+    b_cur = "84164faa-6728-4f80-a252-4d46dbf30231"
+    _write_jsonl(
+        both_dir / "brain" / b_root / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "claude-opus-5-5-high", "input_tokens": 1000, "output_tokens": 200}],
+    )
+    _write_jsonl(
+        both_dir / "brain" / b_cur / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "input_tokens": 500, "output_tokens": 100}],
+    )
+    cli_both = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(both_dir), ANTIGRAVITY_ROOT_CONVERSATION_ID=b_root, ANTIGRAVITY_CONVERSATION_ID=b_cur),
+        check=True,
+    )
+    both_prov = json.loads(cli_both.stdout)["provenance"]
+    assert both_prov["telemetry_status"] == "auto_collected"
+    both_models = {m["model"] for d in both_prov["current"]["development"] for m in d["succeeded"]}
+    assert both_models == {"claude-opus-5-5", "gemini-4-neon"}
+
+    # 15. Damaged child transcript with 0 surviving PLANNER_RESPONSE rows still suppresses aggregate token totals.
+    dmg0_dir = tmp_path / "dmg0_agy"
+    d0_root = "84164faa-6728-4f80-a252-4d46dbf30240"
+    d0_child = "84164faa-6728-4f80-a252-4d46dbf30241"
+    _write_jsonl(
+        dmg0_dir / "brain" / d0_root / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 2000, "output_tokens": 400}],
+    )
+    d0_child_tr = dmg0_dir / "brain" / d0_child / ".system_generated" / "logs" / "transcript.jsonl"
+    d0_child_tr.parent.mkdir(parents=True, exist_ok=True)
+    d0_child_tr.write_text('{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-28T12:00:06Z"}\n{corrupt-response\n', encoding="utf-8")
+    d0db = dmg0_dir / "conversation_summaries.db"
+    d0c = sqlite3.connect(str(d0db))
+    d0c.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, parent_conversation_id TEXT, agent_name TEXT)")
+    d0c.execute("INSERT INTO conversation_summaries VALUES (?, '', '', '', '')", (d0_root,))
+    d0c.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'security-reviewer')", (d0_child, d0_root))
+    d0c.commit()
+    d0c.close()
+    res_d0 = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{d0_root}"], external_stores={"antigravity": dmg0_dir}
+    )
+    assert res_d0["payload"]["telemetry_status"] == "partial"
+    assert res_d0["payload"]["current"]["coarse_tokens"] is None
+    assert res_d0["local_metrics"]["exact_tokens"] is None

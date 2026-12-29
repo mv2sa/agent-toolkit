@@ -1068,6 +1068,15 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
     def default_store(self, env: Any) -> Path:
         return Path(env.get("ANTIGRAVITY_APP_DATA_DIR") or (Path.home() / ".gemini" / "antigravity"))
 
+    def env_roots(self, env: Any) -> list[str]:
+        """Collect all distinct valid Antigravity env IDs; lineage walk-up deduplicates child into root when linked."""
+        out: list[str] = []
+        for var in self.env_vars:
+            val = str(env.get(var) or "").strip().lower()
+            if val and self.validate_session_id(val) and val not in out:
+                out.append(val)
+        return out
+
     def _transcript(self, store: Path, sid: str) -> Path:
         return store / "brain" / sid / ".system_generated" / "logs" / "transcript.jsonl"
 
@@ -1081,7 +1090,6 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
             ok_before, sig_before = _sqlite_store_sig(db_path)
             if not ok_before:
                 return {}, db_present
-            used_immutable = sig_before[1] is None or sig_before[1][2] == 0
             with open_readonly_sqlite(db_path, store) as conn:
                 if conn is None:
                     return {}, db_present
@@ -1168,11 +1176,10 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
                                 frontier.append((cid_s, depth + 1))
                 except sqlite3.Error:
                     return {}, True
-            if used_immutable:
-                ok_after, sig_after = _sqlite_store_sig(db_path)
-                if not ok_after or sig_after != sig_before:
-                    # A writer modified the store or created a WAL during the immutable=1 read; retry via snapshot or fail closed.
-                    continue
+            ok_after, sig_after = _sqlite_store_sig(db_path)
+            if not ok_after or sig_after != sig_before:
+                # Store or WAL changed during read (including WAL truncation before immutable=1 open); retry or fail closed.
+                continue
             return out, truncated
         return {}, True
 
@@ -1313,6 +1320,7 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
         user_turns: dict[str, list[tuple[int, str]]] = {}
         out_roots: list[str] = []
         missing: list[str] = list(missing_parents)
+        incomplete_tokens = False
         queue = [sid for sid, _ in resolved]
         seen: set[str] = set()
         while queue:
@@ -1354,7 +1362,9 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
                 out_roots.append(key)
             rows.extend(parsed[0])
             user_turns[key] = parsed[1]
-            truncated = truncated or parsed[3]
+            if parsed[3]:
+                truncated = True
+                incomplete_tokens = True
             for child in sorted(children_of.get(sid, [])):
                 if child not in seen:
                     queue.append(child)
@@ -1366,6 +1376,7 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
             "roots": out_roots,
             "missing_roots": missing,
             "truncated": truncated,
+            "incomplete_tokens": incomplete_tokens,
             "sessions": sessions,
             "rows": rows,
             "user_turns": user_turns,
