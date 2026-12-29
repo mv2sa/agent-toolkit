@@ -1325,7 +1325,7 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
         user_turns: dict[str, list[tuple[int, str]]] = {}
         out_roots: list[str] = []
         missing: list[str] = list(missing_parents)
-        incomplete_tokens = False
+        incomplete_tokens = bool(missing_parents)
         queue = [sid for sid, _ in resolved]
         seen: set[str] = set()
         while queue:
@@ -1375,7 +1375,12 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
                 if child not in seen:
                     queue.append(child)
         if not sessions:
-            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": missing or root_keys}
+            return {
+                "found": False,
+                "reason": "telemetry_unavailable",
+                "missing_roots": missing or root_keys,
+                "incomplete_tokens": incomplete_tokens,
+            }
         return {
             "found": True,
             "reason": None,
@@ -1439,6 +1444,7 @@ def finalize_external_collection(
             "found": False,
             "reason": raw.get("reason") or "telemetry_unavailable",
             "missing_roots": list(raw.get("missing_roots") or []),
+            "incomplete_tokens": bool(raw.get("incomplete_tokens")),
         }
     sessions: dict[str, dict[str, Any]] = raw["sessions"]
     children_of: dict[str, list[str]] = defaultdict(list)
@@ -1549,7 +1555,7 @@ def merge_collected_telemetry(parts: list[dict[str, Any]]) -> dict[str, Any]:
         "dev_sessions": set(),
         "ambiguous_boundary": False,
         "truncated": False,
-        "incomplete_tokens": False,
+        "incomplete_tokens": any(bool(p.get("incomplete_tokens")) for p in parts),
         "sessions": {},
         "messages": [],
         "user_turns_by_session": {},

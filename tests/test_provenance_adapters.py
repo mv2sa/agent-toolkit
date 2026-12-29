@@ -1573,3 +1573,46 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     assert res_ng["local_metrics"]["exact_tokens"] == {"input": 1200, "cache_read": 0, "cache_write": 0, "output": 300, "reasoning": 0}
     assert adapters_mod.AntigravityTranscriptAdapter._SKIP_RE.search(b'{"step_index":2,"type":"GENERIC","content":"x"}')
     assert not adapters_mod.AntigravityTranscriptAdapter._SKIP_RE.search(b'{"tool_calls":[{"type":"GENERIC"}],"type":"PLANNER_RESPONSE"}')
+
+    # 18. Missing parent rejected during env walk-up suppresses child-only totals (incomplete_tokens=True).
+    mp_dir = tmp_path / "mp_agy"
+    mp_parent = "84164faa-6728-4f80-a252-4d46dbf30260"
+    mp_child = "84164faa-6728-4f80-a252-4d46dbf30261"
+    _write_jsonl(
+        mp_dir / "brain" / mp_child / ".system_generated" / "logs" / "transcript.jsonl",
+        [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:05Z", "model": "gemini-4-neon-high", "input_tokens": 900, "output_tokens": 150}],
+    )
+    mpdb = mp_dir / "conversation_summaries.db"
+    mpc = sqlite3.connect(str(mpdb))
+    mpc.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, parent_conversation_id TEXT, agent_name TEXT)")
+    mpc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', '', '')", (mp_parent,))
+    mpc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'research')", (mp_child, mp_parent))
+    mpc.commit()
+    mpc.close()
+    cli_mp = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        capture_output=True,
+        text=True,
+        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(mp_dir), ANTIGRAVITY_CONVERSATION_ID=mp_child),
+        check=True,
+    )
+    mp_prov = json.loads(cli_mp.stdout)["provenance"]
+    assert mp_prov["telemetry_status"] == "partial"
+    assert mp_prov["current"]["coarse_tokens"] is None
+
+    # 19. Mixed OpenCode + wholly malformed Antigravity (found=False) suppresses aggregate exact/coarse totals.
+    d0_child_tr.write_bytes(b"{corrupt-only\n")
+    oc_mix_db = tmp_path / "oc_mix_agy.db"
+    _make_readonly_opencode_db(oc_mix_db)
+    res_mix_dmg = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=["ses_ROOT00000001"],
+        db_path=oc_mix_db,
+        external_sessions=[f"antigravity:{d0_child}"],
+        external_stores={"antigravity": dmg0_dir},
+        review_head_rev=head1,
+    )
+    assert res_mix_dmg["payload"]["telemetry_status"] == "partial"
+    assert res_mix_dmg["payload"]["current"]["coarse_tokens"] is None
+    assert res_mix_dmg["local_metrics"]["exact_tokens"] is None
