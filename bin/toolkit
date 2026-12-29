@@ -110,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             "--external-session",
             action="append",
             default=[],
-            help="External-client session '[role=]client:uuid' read strictly read-only (repeatable; clients: codex)",
+            help="External-client session '[role=]client:uuid' read strictly read-only (repeatable; clients: codex, antigravity)",
         )
         sp.add_argument("--db", type=Path, default=None, help="Override path to read-only opencode.db")
         sp.add_argument("--manual-only", action="store_true", help="Declare a manual-only PR with no AI models")
