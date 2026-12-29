@@ -1327,7 +1327,7 @@ def _extract_model_id(msg_data: dict[str, Any], sess: dict[str, Any], default_mo
 
 
 def _collect_turn_transcripts(
-    msg_rows: list[sqlite3.Row],
+    msg_rows: list[dict[str, Any]],
     by_id: dict[str, dict[str, Any]],
     root_sids: set[str],
     text_by_msg: dict[str, list[str]],
@@ -1408,9 +1408,12 @@ def read_trial_db(
                 else:
                     root_sids.add(sid)
 
-            msg_rows = conn.execute(
-                "SELECT id, session_id, type, data FROM session_message ORDER BY time_created ASC, seq ASC"
-            ).fetchall()
+            msg_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, session_id, type, data FROM session_message ORDER BY time_created ASC, seq ASC"
+                )
+            ]
 
             total_steps = malformed = missing_tok = 0
             billed_usd = 0.0
