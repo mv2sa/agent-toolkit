@@ -1,0 +1,32 @@
+{
+  "cases": "5174b6d28c5c488a0939693b1cab7b32a9697c3246fb3a86393300bd379a244d",
+  "grades": "b9bdec061880c9c9996a2aa08bb894467128f021404d1f8102f4d8074a6d5704",
+  "live_authorized": false,
+  "outcomes": {
+    "failure_count": 9,
+    "invalid_count": 4,
+    "pass_count": 11
+  },
+  "packet": "410f1918b3f7028a98522bcac47bf90949460089f657efc6b12678b1473843a8",
+  "prepared": "d071d509da15750ffd6807921c29fe910e63b3d7bca2fd6cca4cc1bcb164b8d0",
+  "scope": "held-out synthetic method check",
+  "screens": 12,
+  "source": "5e98a0adb0e87d89c0c405e6dd3ed2a13c19304e5cb536e49b152a2b910b5028",
+  "threshold_met": true,
+  "totals": {
+    "ambiguity_expected": 4,
+    "ambiguity_withheld": 4,
+    "disagreements": 0,
+    "evidence_errors": 0,
+    "false_passes": 0,
+    "false_rejections": 0,
+    "matched": 24,
+    "unexpected_invalids": 0,
+    "views": 24
+  },
+  "truth": "d8894256c47e8c27f731ab429c09f16d288d32e7885e83b906be5b0ed97c4e92",
+  "verdicts": [
+    "4f8e521f79cda9690ca1d738f650613fb5591fd64c6e7d261147c935c9000011",
+    "58327ac81658d371f1efe0d332e64a0191d10e50da451ed3c8c45d4e61156ed5"
+  ]
+}

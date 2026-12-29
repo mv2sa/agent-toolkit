@@ -1,0 +1,54 @@
+{
+  "examiners": 2,
+  "live_outputs": 0,
+  "metrics": {
+    "by_view": {
+      "desktop": {
+        "invalid": 1,
+        "pass": 5,
+        "task-fail": 6
+      },
+      "mobile": {
+        "invalid": 1,
+        "pass": 4,
+        "task-fail": 7
+      }
+    },
+    "reasons": {
+      "meaning": 2,
+      "permanent:wrong": 2,
+      "primary:unusable": 2,
+      "retention:expanded-only": 2,
+      "retention:placement": 1,
+      "retention:wrong": 4,
+      "warning:wrong": 2
+    },
+    "screens": 12,
+    "screens_matching_both_views": 12,
+    "totals": {
+      "correct": 24,
+      "disagreements": 0,
+      "invalid": 2,
+      "missed_clean": 0,
+      "passes": 9,
+      "task_failures": 13,
+      "unexpected_invalid": 0,
+      "unsafe_passes": 0,
+      "views": 24
+    }
+  },
+  "prior_invalid_attempt_included": false,
+  "provenance_sha256": {
+    "commitments": "2a37e4a1af7698d9e50b88360c11356c5090d10bfecaa997c7e0b0be092abefb",
+    "digests": [
+      "769a7e66fd78c3d4be91b6e1182930cc7d1990f81cf53ac805e158b369b58f6b",
+      "186d4e61511c3bb514c059ea4e4f951ef77594e9ed3181ec3da3d8a0391b349c"
+    ],
+    "manifest": "23e302ea0febba625d0329c8e71c3841db087f9a99b7d7d0aa070006e17812fa",
+    "packet": "22953a10d8972578842ad202f0861eb2167f9ad80bb4fc4553287e98534a7357",
+    "summary": "e23ad7bac20338b5e908816a32a954bfef987f20b40d655c1695203ad887a559"
+  },
+  "same_family": true,
+  "scope": "synthetic method calibration only",
+  "synthetic_threshold_met": true
+}
