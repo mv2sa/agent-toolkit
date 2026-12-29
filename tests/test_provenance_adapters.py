@@ -1616,3 +1616,56 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     assert res_mix_dmg["payload"]["telemetry_status"] == "partial"
     assert res_mix_dmg["payload"]["current"]["coarse_tokens"] is None
     assert res_mix_dmg["local_metrics"]["exact_tokens"] is None
+
+    # 20. Missing/symlinked Antigravity store in mixed OpenCode run suppresses aggregate totals.
+    sym_agy_store = tmp_path / "sym_agy_mix"
+    sym_agy_store.symlink_to(dmg0_dir)
+    for bad_store in (tmp_path / "missing_agy_mix", sym_agy_store):
+        res_mix_store = collect_pr_provenance(
+            repo=repo,
+            base_ref="main",
+            session_ids=["ses_ROOT00000001"],
+            db_path=oc_mix_db,
+            external_sessions=[f"antigravity:{d0_root}"],
+            external_stores={"antigravity": bad_store},
+            review_head_rev=head1,
+        )
+        assert res_mix_store["payload"]["telemetry_status"] == "partial"
+        assert res_mix_store["payload"]["current"]["coarse_tokens"] is None
+        assert res_mix_store["local_metrics"]["exact_tokens"] is None
+
+    # 21. Lineage truncation (node cap) suppresses aggregate exact/coarse totals.
+    monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINEAGE_NODES", 1)
+    try:
+        res_lin_trunc = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{d0_root}"], external_stores={"antigravity": dmg0_dir}
+        )
+    finally:
+        monkeypatch.undo()
+    assert res_lin_trunc["payload"]["telemetry_status"] == "partial"
+    assert res_lin_trunc["payload"]["current"]["coarse_tokens"] is None
+    assert res_lin_trunc["local_metrics"]["exact_tokens"] is None
+
+    # 22. Mid-read OSError inside _parse_transcript isolates the failed parent session and preserves readable child.
+    real_parse_tr = adapters_mod.AntigravityTranscriptAdapter._parse_transcript
+    d0_child_tr.write_text(
+        json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:08Z", "model": "gemini-4-neon-high", "input_tokens": 500, "output_tokens": 80}) + "\n",
+        encoding="utf-8",
+    )
+
+    def _oserr_on_parent(self, p: Path, s: Path, k: str, a: str, pr):
+        if k.endswith(d0_root):
+            raise OSError("simulated mid-read I/O error")
+        return real_parse_tr(self, p, s, k, a, pr)
+
+    monkeypatch.setattr(adapters_mod.AntigravityTranscriptAdapter, "_parse_transcript", _oserr_on_parent)
+    try:
+        res_ioerr = collect_pr_provenance(
+            repo=repo, base_ref="main", external_sessions=[f"antigravity:{d0_root}"], external_stores={"antigravity": dmg0_dir}
+        )
+    finally:
+        monkeypatch.undo()
+    assert res_ioerr["payload"]["telemetry_status"] == "partial"
+    assert res_ioerr["payload"]["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+    assert res_ioerr["payload"]["current"]["coarse_tokens"] is None
+    assert res_ioerr["local_metrics"]["exact_tokens"] is None

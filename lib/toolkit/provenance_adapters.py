@@ -1292,9 +1292,9 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
     ) -> dict[str, Any]:
         root_keys = [self.key(sid) for sid, _ in roots]
         if store.is_symlink() or (store / "brain").is_symlink():
-            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": root_keys}
+            return {"found": False, "reason": "telemetry_unavailable", "missing_roots": root_keys, "incomplete_tokens": True}
         if not (store / "brain").is_dir():
-            return {"found": False, "reason": "no_local_db", "missing_roots": root_keys}
+            return {"found": False, "reason": "no_local_db", "missing_roots": root_keys, "incomplete_tokens": True}
         lineage, truncated = self._lineage(store, [sid for sid, _ in roots], walk_to_root=walk_to_root)
         resolved: list[tuple[str, str | None]] = []
         missing_parents: list[str] = []
@@ -1325,7 +1325,7 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
         user_turns: dict[str, list[tuple[int, str]]] = {}
         out_roots: list[str] = []
         missing: list[str] = list(missing_parents)
-        incomplete_tokens = bool(missing_parents)
+        incomplete_tokens = bool(missing_parents or truncated)
         queue = [sid for sid, _ in resolved]
         seen: set[str] = set()
         while queue:
@@ -1343,7 +1343,10 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
             else:
                 label = classify_external_agent_name(lineage.get(sid, (None, None))[1])
                 agent = label or (self.client if is_root else f"{self.client}-subagent")
-            parsed = self._parse_transcript(self._transcript(store, sid), store, key, agent, parse_ref)
+            try:
+                parsed = self._parse_transcript(self._transcript(store, sid), store, key, agent, parse_ref)
+            except OSError:
+                parsed = None
             if parsed is None:
                 missing.append(key)
                 incomplete_tokens = True
@@ -1379,7 +1382,7 @@ class AntigravityTranscriptAdapter(ExternalTelemetryAdapter):
                 "found": False,
                 "reason": "telemetry_unavailable",
                 "missing_roots": missing or root_keys,
-                "incomplete_tokens": incomplete_tokens,
+                "incomplete_tokens": True,
             }
         return {
             "found": True,
@@ -1440,11 +1443,12 @@ def finalize_external_collection(
 ) -> dict[str, Any]:
     """Convert adapter output into the `_collect_sessions_readonly` shape (window-filtered)."""
     if not raw.get("found"):
+        missing_roots = list(raw.get("missing_roots") or [])
         return {
             "found": False,
             "reason": raw.get("reason") or "telemetry_unavailable",
-            "missing_roots": list(raw.get("missing_roots") or []),
-            "incomplete_tokens": bool(raw.get("incomplete_tokens")),
+            "missing_roots": missing_roots,
+            "incomplete_tokens": bool(raw.get("incomplete_tokens")) or bool(missing_roots),
         }
     sessions: dict[str, dict[str, Any]] = raw["sessions"]
     children_of: dict[str, list[str]] = defaultdict(list)
@@ -1532,6 +1536,7 @@ def collect_external_telemetry(
                 "found": False,
                 "reason": "telemetry_unavailable",
                 "missing_roots": [adapter.key(s) for s, _ in roots],
+                "incomplete_tokens": True,
             }
         results.append(finalize_external_collection(raw, since_ms=since_ms, inclusive_since=inclusive_since))
     return results
