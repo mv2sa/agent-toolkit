@@ -6,6 +6,13 @@
 - [ ] Benchmark isolation tests pass (`cd benchmarks && uv run pytest -q ../tests/test_benchmark_isolation.py`)
 - Exact commands run & outcomes:
 
+## Hosted Review
+- **Reviewer:** <!-- native GitHub Copilot (`copilot-pull-request-reviewer`) or qualified independent fallback reviewer -->
+- **Reviewed revision:** <!-- full commit SHA covered by the review; must match final PR head before merge -->
+- **Fallback reason (only when Copilot was unavailable or failed):**
+- [ ] Review covers the exact final revision; all actionable findings and open review threads are resolved
+- [ ] Required CI is passing on the reviewed revision; scoped security, specialist, maintainer, and owner gates remain satisfied
+
 ## Benchmark Evidence (Required for `agents/`, `skills/`, or `global/AGENTS.md` behavior changes)
 - [ ] Not applicable (installer, CLI, tests, or docs only; no agent/skill/policy behavior change)
 - [ ] Matched benchmark report linked (`benchmarks/reports/...`) showing control vs. treatment pass rate, `all_attempts_cost_per_pass`, and non-nudged trigger/FP restraint:
@@ -17,7 +24,8 @@
 - [ ] Provider-agnostic defaults (`configs/base.jsonc` and `agents/*.md` omit hardcoded `model:`)
 - [ ] Pure native OpenCode V2 schema only (no deprecated V1 keys or invalid `policies` actions)
 - [ ] Companion sync checked: changes to `bin/toolkit` CLI JSON output (`model` / `doctor`), `machine.local.jsonc`, or `state.json` have been checked against [`mv2sa/agent-toolkit-companion`](https://github.com/mv2sa/agent-toolkit-companion) (or N/A)
-- [ ] Bounded independent review completed (`@security-reviewer` on trust boundaries / `@reviewer` on multi-file changes)
+- [ ] Bounded local independent review completed (`@security-reviewer` on trust boundaries / `@reviewer` on multi-file changes)
+- [ ] Hosted independent review evidence recorded above (prefer Copilot; include reviewer, reviewed revision, and fallback reason if applicable)
 
 ## Provenance
 
