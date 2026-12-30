@@ -56,3 +56,14 @@ table; the drawing is supplementary to the text.
 For dense tables, keep numbers in columns and label repeated cases, models
 or stages once per group. `[table_labels.<run>]` supplies plain names for
 source IDs. Per-run source links retain the original labels and precision.
+
+## Copy edits for existing screens
+
+For a copy-only pass, leave live state, required facts, warnings, disclosures and
+controls in place. Remove explanations that repeat information already visible
+on the screen, and shorten useful explanations only when their meaning survives.
+Before merging, check both phone and desktop: the primary action and any required
+facts should be visible before confirmation, and secondary controls should still
+be reachable by keyboard. Review the diff for useful details that may have
+disappeared. The [copy-pass study](../benchmarks/reports/ui-clarity/copy-pass-study/report.md)
+found that both editing approaches missed one such detail.
