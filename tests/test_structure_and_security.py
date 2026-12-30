@@ -1233,6 +1233,42 @@ def test_benchmark_label_workflow_security_and_matching():
     assert eval_needs_label([{"filename": "lib/toolkit/installer.py", "status": "modified"}, {"filename": "AGENTS.md", "status": "modified"}]) is False
 
 
+def test_independent_hosted_review_policy_parity_and_evidence_fields():
+    required_clauses = (
+        "prefer a completed native github copilot pr review (`copilot-pull-request-reviewer`) when available",
+        "accept a qualified independent fallback reviewer (independent of the author, with the required review scope and expertise) when native review is unavailable or failed",
+        "require evidence that the review covers that exact revision, that all actionable findings and open review threads are resolved, and that required ci passes",
+        "keep every scoped security, specialist, maintainer, and owner gate in force",
+        "never treat fallback review as a bypass for required checks",
+        "a review request, author self-review, or green status alone is insufficient",
+        "record the reviewer, reviewed revision (full commit sha), and reason for using a fallback in the pr body's `## hosted review` section",
+    )
+    for path in (REPO_ROOT / "AGENTS.md", REPO_ROOT / "CONTRIBUTING.md"):
+        low = path.read_text(encoding="utf-8").lower()
+        assert "wait for github copilot" not in low, (
+            f"{path.relative_to(REPO_ROOT)} must not mandate waiting for Copilot review"
+        )
+        for clause in required_clauses:
+            assert clause in low, (
+                f"{path.relative_to(REPO_ROOT)} missing independent hosted review policy clause: {clause!r}"
+            )
+
+    tmpl = (REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+    assert "## Hosted Review" in tmpl
+    for field in ("**Reviewer:**", "**Reviewed revision:**", "**Fallback reason"):
+        assert field in tmpl, f"PULL_REQUEST_TEMPLATE.md missing hosted review field: {field!r}"
+    tmpl_low = tmpl.lower()
+    for clause in (
+        "exact final revision",
+        "actionable findings and open review threads are resolved",
+        "required ci is passing",
+        "scoped security, specialist, maintainer, and owner gates remain satisfied",
+    ):
+        assert clause in tmpl_low, (
+            f"PULL_REQUEST_TEMPLATE.md missing hosted review evidence check: {clause!r}"
+        )
+
+
 def test_post_pass2_hosted_review_policy_parity_and_safeguards():
     policy_files = (
         REPO_ROOT / "global" / "AGENTS.md",
