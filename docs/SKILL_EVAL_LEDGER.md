@@ -35,6 +35,16 @@ Three advertised core skills measured `+296` standing tokens. The fourth is avai
 | `@designer` | **REJECTED (CI-blocked)** | `gemini-4-neon#high` | `+134%` Sol cost (`$0.498` vs `$0.213`, up to `$0.694`) on `a5` WCAG/ARIA/responsive dashboard with `0` pass-rate lift; redundant with Sol. |
 | `@scientist` *(+ `lean-beam-mcp`)* | **REJECTED (CI-blocked, Issue #2 closed)** | `github-copilot/gpt-6.2-sol#high` | **64 real Lean 4 + Mathlib kernel-verified trials (`0` infra errors):** `sol-direct` (`build`) scored **16/16 (100%)** and won total cost in both Round 3 (`v4.33.1`: `$0.138` / `77s` vs `scientist-sol` `$0.152` / `101s` and delegated `$0.228`) and Round 4 (`v4.36.0` + `lean-beam-mcp v0.2.0`: `$0.120` / `68s` vs `scientist-beam-mcp` `$0.125` / `67s`, `sol-beam-codemode` `$0.125` / `74s` / `+165` standing tokens, and delegated `$0.212` / `+76%`). Unisolated legacy `lean-beam-mcp` adds `+4,093` tokens/turn; only `beam-1` multi-file saw modest savings (`-9%` cost / `-10%` time), and Beam drops Lean `v4.33`. Both `@scientist` and `lean-beam-mcp` discarded ([Issue #2](https://github.com/mv2sa/agent-toolkit/issues/2)). |
 
+## Evaluated instruction bundles
+
+- [Issue #44: proportional implementation and review scope](../benchmarks/reports/issue-44-scope-guidance/report.md):
+  **Do not adopt by default.** Matched Luna High studies tied on final
+  correctness. In the final restore study, the rules reached a passing
+  revision earlier in one of two cases, but supplemental checks found a
+  different safety gap in each arm. The rules used 37% more reported
+  reasoning tokens in that study. Actual review round savings and billed
+  cost were not measured. No shipped behavior or trigger changed.
+
 ## Permanently Rejected Skills (Do Not Re-Add Without New Control-Beating Evidence)
 
 See [roadmap leadership results and reproduction instructions](../benchmarks/reports/lead-evaluation.md) for the distinction between discovery, explicit kickoff and standalone milestone delivery.
