@@ -37,6 +37,15 @@ Three advertised core skills measured `+296` standing tokens. The fourth is avai
 
 ## Evaluated instruction bundles
 
+- [UI clarity: guarded vs ordinary copy edit](../benchmarks/reports/ui-clarity/copy-pass-study/report.md):
+  **Try a reviewed copy-only pass on existing screens; retain the opt-in exception.**
+  In 16 held-out pairs on Luna High, the guarded workflow won once and tied 15
+  times, including one shared failure to retain a useful explanation. Both
+  preserved required facts and controls on all 16 screens and were fully eligible
+  on 15. The guarded workflow did not clear the improvement threshold. This was
+  not a skill activation or qualification test. The checklist and failed
+  qualification decision remain unchanged.
+
 - [Issue #44: proportional implementation and review scope](../benchmarks/reports/issue-44-scope-guidance/report.md):
   **Do not adopt by default.** Matched Luna High studies tied on final
   correctness. In the final restore study, the rules reached a passing

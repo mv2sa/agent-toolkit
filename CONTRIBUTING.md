@@ -77,6 +77,8 @@ Use these tiers for the [sanitized feedback process](docs/CAPABILITY_VS_ORCHESTR
 
 ## Keeping Benchmark Tests Simple and Valid
 
+Use the [benchmark runbook](benchmarks/RUNBOOK.md) to prepare and freeze a study, qualify the provider route offline, and reconcile attempts before drawing conclusions.
+
 Keep benchmark harnesses small enough to debug quickly without weakening experimental rigor:
 
 1. **Start with the smallest test:** Use existing tools and the smallest test that can answer the question.

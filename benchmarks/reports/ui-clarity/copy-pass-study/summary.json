@@ -1,0 +1,71 @@
+{
+  "study": "ui-clarity-copy-pass",
+  "model": "azure/gpt-6-luna#high",
+  "transport": "non-streaming Azure Responses API",
+  "earlier_pilots_excluded": {
+    "codex_fact_inventory": {
+      "attempted": 1,
+      "valid": 0,
+      "matched_pairs": 0,
+      "unused_slots": 3,
+      "stop": "stream-validation"
+    },
+    "azure_fact_inventory": {
+      "attempted": 4,
+      "valid": 4,
+      "matched_pairs": 2,
+      "ties_on_redundant_copy": 2,
+      "guarded_explanation_words_saved_in_one_pair": 6
+    }
+  },
+  "canary": {
+    "attempted": 4,
+    "valid": 4,
+    "matched_pairs": 2,
+    "ties": 2
+  },
+  "heldout": {
+    "attempted": 32,
+    "valid": 32,
+    "invalid": 0,
+    "matched_pairs": 16,
+    "rendered_views": 64,
+    "detected_instruction_leaks": 0,
+    "validator_rejections": 0,
+    "ordinary_wins": 0,
+    "guarded_wins": 1,
+    "ties": 15,
+    "eligible_ties": 14,
+    "shared_failures": 1,
+    "sign_test_two_sided_p": 1.0,
+    "starting_explanatory_words": 382,
+    "already_concise_cases": 4,
+    "ordinary": {
+      "required_facts_and_controls_preserved": 16,
+      "eligible": 15,
+      "explanatory_words": 150,
+      "concise_unchanged": 1,
+      "uncached_input_tokens": 3232,
+      "text_output_tokens": 341,
+      "reasoning_tokens": 2910,
+      "cache_read_tokens": 0,
+      "summed_request_seconds": 53.981
+    },
+    "guarded": {
+      "required_facts_and_controls_preserved": 16,
+      "eligible": 15,
+      "explanatory_words": 143,
+      "concise_unchanged": 2,
+      "uncached_input_tokens": 3600,
+      "text_output_tokens": 258,
+      "reasoning_tokens": 1536,
+      "cache_read_tokens": 0,
+      "summed_request_seconds": 37.823
+    }
+  },
+  "required_net_guarded_wins": 4,
+  "improvement_threshold_met": false,
+  "independent_semantic_replication": false,
+  "actual_billing_measured": false,
+  "shipped_behavior_changed": false
+}
