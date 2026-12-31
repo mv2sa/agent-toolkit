@@ -183,8 +183,10 @@ def stage_immutable_release(
 ) -> tuple[str, Path]:
     """Materialize an immutable release snapshot outside the mutable repo checkout."""
     source_repo = source_repo.resolve()
-    _ensure_private_dir(paths.releases_dir)
-    releases_dir = paths.releases_dir.resolve()
+    releases_dir = paths.toolkit_data_dir.resolve() / "releases"
+    if releases_dir.is_symlink():
+        raise RuntimeError(f"Toolkit releases directory must not be a symlink: {releases_dir}")
+    _ensure_private_dir(releases_dir)
 
     git_dir = source_repo / ".git"
     if not allow_working_tree and git_dir.exists():
@@ -199,9 +201,11 @@ def stage_immutable_release(
             text=True,
         )
         label = tag_proc.stdout.strip() if tag_proc.returncode == 0 else short
-        release_id = f"{label}-{short}" if label != short else short
+        release_id = f"{label}-{short}" if label != short and "/" not in label else short
         dest = releases_dir / release_id
-        if dest.exists():
+        if os.path.lexists(dest):
+            if dest.is_symlink() or not dest.is_dir():
+                raise RuntimeError(f"Unexpected path in Toolkit releases directory: {dest}")
             return release_id, dest
 
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=str(paths.releases_dir)) as td:
@@ -246,6 +250,8 @@ def stage_immutable_release(
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
     release_id = f"worktree-{ts}"
     dest = releases_dir / release_id
+    if os.path.lexists(dest):
+        raise RuntimeError(f"Working-tree release path is already occupied: {dest}")
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=str(paths.releases_dir)) as td:
         stage = Path(td) / "tree"
         stage.mkdir()
@@ -443,19 +449,27 @@ def _remove_owned_link(root: Path, rel: str, expected: str | None) -> bool:
     return True
 
 
+def _release_path(paths: ToolkitPaths, release_id: object, target: object) -> Path | None:
+    """Recognize only the configured and physical paths of a Toolkit release."""
+    if not isinstance(release_id, str) or Path(release_id).name != release_id or release_id in ("", ".", ".."):
+        return None
+    releases = paths.toolkit_data_dir.resolve() / "releases"
+    release = releases / release_id
+    if target not in (str(release), str(paths.releases_dir.absolute() / release_id)):
+        return None
+    if releases.is_symlink() or release.is_symlink():
+        return None
+    return release
+
+
 def _check_current_release_link(paths: ToolkitPaths, state: dict[str, Any]) -> None:
     link = paths.current_link
     if not os.path.lexists(link):
         return
-    recorded = state.get("release_dir")
-    if link.is_symlink() and isinstance(recorded, str):
-        target = os.readlink(link)
-        if target == recorded:
-            return
-        # Older installations can use the configured XDG alias rather than the physical path.
-        release_name = Path(recorded).name
-        known_targets = {str(root / release_name) for root in (paths.releases_dir, paths.releases_dir.resolve())}
-        if target in known_targets and recorded in known_targets:
+    if link.is_symlink():
+        release_id = state.get("release_id")
+        release = _release_path(paths, release_id, os.readlink(link))
+        if release is not None and _release_path(paths, release_id, state.get("release_dir")) == release:
             return
     raise RuntimeError(f"Current release link has ownership drift; leaving it untouched: {link}")
 
@@ -492,8 +506,14 @@ def _render_opencode_config_unlocked(
     force: bool = False,
     write_state: bool = True,
 ) -> dict[str, Any]:
-    rel = release_dir or paths.current_link.resolve()
-    state = _load_json(paths.state_file, {})
+    if dry_run and release_dir is not None:
+        rel = release_dir
+        state = _load_json(paths.state_file, {})
+        _check_current_release_link(paths, state)
+    else:
+        state, rel = _checked_installation(paths)
+        if release_dir is not None and release_dir != rel:
+            raise RuntimeError("Render must use the active Toolkit release.")
     merged, overlay = _prepare_render(paths, rel, state, force=force)
     dest = paths.opencode_config_dir / "opencode.json"
     if dry_run:
@@ -505,8 +525,6 @@ def _render_opencode_config_unlocked(
         }
     info = _publish_render(paths, json.dumps(merged, indent=2) + "\n", overlay)
     if write_state:
-        if state.get("release_dir") == str(paths.releases_dir / rel.name):
-            state["release_dir"] = str(rel.resolve())
         state["rendered_config"] = {"path": info["dest"], "sha256": info["sha256"], "overlay": overlay}
         _save_json_private(paths.state_file, state)
     return info
@@ -993,15 +1011,14 @@ def _validate_rollback_destinations(paths: ToolkitPaths, manifest: dict[str, Any
 
 def _backup_release(paths: ToolkitPaths, manifest: dict[str, Any]) -> Path | None:
     current = next(entry for entry in manifest["entries"] if entry["rel_key"] == "__toolkit__/current")
-    if current["kind"] != "symlink":
+    if current["kind"] == "absent":
         return None
-    release_id = (manifest.get("previous_state") or {}).get("release_id")
-    if not isinstance(release_id, str) or Path(release_id).name != release_id or release_id in ("", ".", ".."):
-        return None
-    release = paths.releases_dir.resolve() / release_id
-    trusted_targets = (str(release), str(paths.releases_dir / release_id))
-    if current["link_target"] not in trusted_targets or release.is_symlink() or not release.is_dir():
-        return None
+    previous_state = manifest.get("previous_state") or {}
+    release_id = previous_state.get("release_id")
+    release = _release_path(paths, release_id, current.get("link_target"))
+    recorded = _release_path(paths, release_id, previous_state.get("release_dir"))
+    if current["kind"] != "symlink" or release is None or release != recorded or not release.is_dir():
+        raise RuntimeError("Rollback backup does not point to a Toolkit-owned release.")
     return release
 
 
@@ -1300,11 +1317,7 @@ def _attach_profile_unlocked(
     repo = repo.resolve()
     if not repo.is_dir():
         raise FileNotFoundError(f"Repository directory does not exist: {repo}")
-    _require_completed_install(_load_json(paths.state_file, {}))
-    if not paths.current_link.exists():
-        raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
-
-    release_dir = paths.current_link.resolve()
+    _, release_dir = _checked_installation(paths)
     skill_dirs = _profile_skill_dirs(release_dir, profile)
     attachments = _load_json(paths.attachments_file, {})
     repo_key = find_attachment_key(attachments, repo) or str(repo)
@@ -1422,16 +1435,6 @@ def _parse_frontmatter_summary(md_path: Path) -> dict[str, str]:
     return meta
 
 
-def _resolve_active_release(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
-    state = _load_json(paths.state_file, {})
-    if not state or not paths.current_link.exists():
-        raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
-    release_dir = paths.current_link.resolve()
-    if not release_dir.is_dir():
-        raise RuntimeError(f"Active toolkit release directory missing: {release_dir}")
-    return state, release_dir
-
-
 def _checked_installation(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
     """Resolve the active release from the install, using state only to verify it."""
     if paths.state_file.is_symlink():
@@ -1445,12 +1448,11 @@ def _checked_installation(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
     _require_completed_install(state)
     if not paths.current_link.is_symlink():
         raise RuntimeError("Missing current release symlink.")
-    release_dir = paths.current_link.resolve()
-    if release_dir.parent != paths.releases_dir.resolve() or not release_dir.is_dir():
+    target = os.readlink(paths.current_link)
+    release_dir = _release_path(paths, Path(target).name, target)
+    if release_dir is None or not release_dir.is_dir():
         raise RuntimeError("Current release must point to a directory inside Toolkit's releases directory.")
-    # Older installs may have recorded the lexical XDG path. Compare the two known paths
-    # without resolving or reading the value from state.json.
-    if state.get("release_dir") not in (str(release_dir), str(paths.releases_dir / release_dir.name)):
+    if _release_path(paths, state.get("release_id"), state.get("release_dir")) != release_dir:
         raise RuntimeError("Current release does not match the release recorded in state.json.")
     _check_config_root(paths, state)
     return state, release_dir
@@ -1524,7 +1526,7 @@ def set_installation_profile(paths: ToolkitPaths, profile: str, *, enabled: bool
 
 def list_agent_models(paths: ToolkitPaths) -> dict[str, Any]:
     """Return versioned model-routing state for default model and all active release agents."""
-    state, release_dir = _resolve_active_release(paths)
+    state, release_dir = _checked_installation(paths)
     base_cfg = load_jsonc(release_dir / "configs" / "base.jsonc")
     overlay_path = paths.machine_overlay_file
     overlay_cfg = load_jsonc(overlay_path) if overlay_path.is_file() else {}
@@ -1578,8 +1580,7 @@ def _mutate_overlay_model(
         _validate_model_ref(model)
 
     with _config_write_lock(paths):
-        state, release_dir = _resolve_active_release(paths)
-        _require_completed_install(state)
+        _, release_dir = _checked_installation(paths)
         agents_dir = release_dir / "agents"
         valid_agents = sorted(p.stem for p in agents_dir.glob("*.md")) if agents_dir.is_dir() else []
         if target != "default" and target not in valid_agents:

@@ -25,7 +25,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from lib.toolkit.config_merge import redact_value, sha256_file, strip_jsonc  # noqa: E402
 from lib.toolkit.doctor import run_doctor  # noqa: E402
-from lib.toolkit.qualifications import QUALIFICATION_STATES  # noqa: E402
+from lib.toolkit.qualifications import QUALIFICATION_STATES, resolve_manifest_path  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
     attach_profile,
@@ -719,6 +719,108 @@ def test_uninstall_preserves_a_retargeted_current_link(tmp_path: Path):
     assert (paths.opencode_config_dir / "skills/agent-maintainer").is_symlink()
 
 
+@pytest.mark.parametrize("recorded_external", [False, True])
+def test_release_consumers_refuse_a_same_named_external_release(tmp_path: Path, recorded_external: bool):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    installed = install_toolkit(src, paths)
+    set_agent_model(paths, "default", "provider/fixture")
+    set_installation_profile(paths, "ui", enabled=True)
+    attach_profile(paths, src, "ui")
+
+    external_release = tmp_path / "external" / installed["release_id"]
+    shutil.copytree(paths.current_link.resolve(), external_release)
+    user_config = external_release / "configs" / "base.jsonc"
+    user_config_before = user_config.read_bytes()
+    paths.current_link.unlink()
+    paths.current_link.symlink_to(external_release)
+    if recorded_external:
+        state = json.loads(paths.state_file.read_bytes())
+        state["release_dir"] = str(external_release)
+        paths.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    private_files = (
+        paths.state_file, paths.machine_overlay_file, paths.opencode_config_dir / "opencode.json", paths.attachments_file,
+    )
+    before = [path.read_bytes() for path in private_files]
+    registry_link = paths.profile_registry / "ui"
+    checkout_link = src / ".opencode/skills/ui-clarity"
+    registry_target, checkout_target = os.readlink(registry_link), os.readlink(checkout_link)
+    for dry_run in (False, True):
+        with pytest.raises(RuntimeError, match="inside Toolkit's releases directory"):
+            render_opencode_config(paths, dry_run=dry_run, force=True)
+        with pytest.raises(RuntimeError, match="inside Toolkit's releases directory"):
+            attach_profile(paths, src, "ui", dry_run=dry_run)
+        with pytest.raises(RuntimeError, match="ownership drift"):
+            install_toolkit(src, paths, dry_run=dry_run, force=True)
+    with pytest.raises(RuntimeError, match="inside Toolkit's releases directory"):
+        set_agent_model(paths, "default", "provider/replacement", force=True)
+    with pytest.raises(RuntimeError, match="inside Toolkit's releases directory"):
+        clear_agent_model(paths, "default", force=True)
+    with pytest.raises(ValueError, match="outside Toolkit's releases directory"):
+        resolve_manifest_path(paths)
+    with pytest.raises(RuntimeError, match="ownership drift"):
+        rollback_toolkit(paths, installed["backup_id"])
+    with pytest.raises(RuntimeError, match="ownership drift"):
+        uninstall_toolkit(paths, detach_all=True)
+
+    assert [path.read_bytes() for path in private_files] == before
+    assert os.readlink(paths.current_link) == str(external_release)
+    assert os.readlink(registry_link) == registry_target
+    assert os.readlink(checkout_link) == checkout_target
+    assert user_config.read_bytes() == user_config_before
+
+
+@pytest.mark.parametrize("symlinked_path", ["releases", "release"])
+def test_install_refuses_symlinked_release_storage(tmp_path: Path, symlinked_path: str):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    target = paths.releases_dir if symlinked_path == "releases" else paths.current_link.resolve()
+    external = tmp_path / "external"
+    target.chmod(stat.S_IMODE(target.stat().st_mode) | stat.S_IWUSR)
+    target.rename(external)
+    target.symlink_to(external)
+    state_before = paths.state_file.read_bytes()
+
+    with pytest.raises(RuntimeError, match="symlink|Unexpected path"):
+        install_toolkit(src, paths)
+    assert os.readlink(target) == str(external)
+    assert paths.state_file.read_bytes() == state_before
+
+
+def test_namespaced_release_tag_uses_a_direct_release_path(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    subprocess.run(["git", "commit", "--allow-empty", "-qm", "Upgrade"], cwd=src, check=True)
+    subprocess.run(["git", "tag", "releases/v0.2.0"], cwd=src, check=True)
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+
+    installed = install_toolkit(src, paths, ref="releases/v0.2.0")
+    assert Path(installed["release_dir"]).parent == paths.releases_dir
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+
+
+def test_completed_rollback_refuses_a_replaced_backup_release(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    first_release = paths.current_link.resolve()
+    subprocess.run(["git", "commit", "--allow-empty", "-qm", "Upgrade"], cwd=src, check=True)
+    upgrade = install_toolkit(src, paths)
+    state_before = paths.state_file.read_bytes()
+    current_before = os.readlink(paths.current_link)
+    external = tmp_path / "external"
+    first_release.chmod(stat.S_IMODE(first_release.stat().st_mode) | stat.S_IWUSR)
+    first_release.rename(external)
+    first_release.symlink_to(external)
+
+    with pytest.raises(RuntimeError, match="backup does not point to a Toolkit-owned release"):
+        rollback_toolkit(paths, upgrade["backup_id"])
+    assert os.readlink(first_release) == str(external)
+    assert os.readlink(paths.current_link) == current_before
+    assert paths.state_file.read_bytes() == state_before
+
+
 @pytest.mark.parametrize("operation", ["rollback", "install", "preview"])
 @pytest.mark.parametrize("destination", ["current", "opencode.json"])
 @pytest.mark.parametrize("replacement_kind", ["directory", "symlink"])
@@ -927,7 +1029,8 @@ def test_live_doctor_preserves_xdg_root_with_symlinked_opencode_dir(tmp_path: Pa
     assert result["info"]["loaded_config_documents"] == [str(alias / "opencode.json")]
 
 
-def test_profiles_support_symlinked_data_directory(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("lexical_link", [False, True])
+def test_profiles_support_symlinked_data_directory(tmp_path: Path, monkeypatch, lexical_link: bool):
     src = _make_source_git_repo(tmp_path / "src")
     data = tmp_path / "data"
     data.mkdir()
@@ -941,12 +1044,20 @@ def test_profiles_support_symlinked_data_directory(tmp_path: Path, monkeypatch):
     state = json.loads(paths.state_file.read_text(encoding="utf-8"))
     state["release_dir"] = str(paths.releases_dir / installed["release_id"])
     paths.state_file.write_text(json.dumps(state), encoding="utf-8")
+    if lexical_link:
+        paths.current_link.unlink()
+        paths.current_link.symlink_to(state["release_dir"])
 
+    render_opencode_config(paths)
+    assert json.loads(paths.state_file.read_bytes())["release_dir"] == state["release_dir"]
     set_installation_profile(paths, "ui", enabled=True)
     subprocess.run(["git", "commit", "--allow-empty", "-qm", "Upgrade"], cwd=src, check=True)
     upgraded = install_toolkit(src, paths)
     assert run_doctor(paths, check_opencode_cli=False)["ok"]
     assert (paths.profile_registry / "ui").resolve().is_relative_to(upgraded["release_dir"])
+    rollback_toolkit(paths, upgraded["backup_id"])
+    assert paths.current_link.resolve() == Path(installed["release_dir"])
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
 
 
 def test_doctor_reports_unreadable_nested_skill_as_json(tmp_path: Path, monkeypatch, capsys):
