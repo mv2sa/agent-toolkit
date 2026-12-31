@@ -14,7 +14,9 @@ Permanent empirical record of every skill, specialist agent and named MCP server
 | `rejected` | Evaluated and not shipped. | `qualified: false`; CI blocks re-introduction without new control-beating evidence. |
 | `retired` | Formerly shipped or evaluated capability, now removed or consolidated. | `qualified: false`; no longer active and must pass current gates to return. |
 
-Current exceptions keep their failed qualifications visible: **`lead-end-to-end`** is a maintainer exception for explicit attachment only (automatic discovery remains `rejected`; the final manual confirmation failed its predeclared rule), and **`ui-clarity`** is an opt-in per-repository maintainer exception (v4 qualification failed; the post-study privacy line is unmeasured). **`sciencejournal-audit`** and **`sciencejournal-operator`** are recorded as `retired`, consolidated into `sciencejournal-safety`. The [manual leadership record](../benchmarks/reports/lead-evaluation.md#manual-skill), [UI clarity record](../benchmarks/reports/ui-clarity/report.md) and [Field Notes](https://mv2sa.github.io/agent-toolkit/) remain the original evidence.
+Current exceptions keep their failed qualifications visible: **`lead-end-to-end`** is a maintainer exception for explicit attachment only (automatic discovery remains `rejected`; the final manual confirmation failed its predeclared rule), and **`ui-clarity`** is an opt-in maintainer exception (v4 qualification failed; the post-study privacy line is unmeasured). **`sciencejournal-audit`** and **`sciencejournal-operator`** are recorded as `retired`, consolidated into `sciencejournal-safety`. The [manual leadership record](../benchmarks/reports/lead-evaluation.md#manual-skill), [UI clarity record](../benchmarks/reports/ui-clarity/report.md) and [Field Notes](https://mv2sa.github.io/agent-toolkit/) remain the original evidence.
+
+The owner approved installation-wide eligibility for all five domain profiles in [#71](https://github.com/mv2sa/agent-toolkit/pull/71), with each off by default. OpenCode discovery, single-ID resolution and disable behavior were verified without inference. Task activation, restraint on unrelated projects and standing tokens after enabling a profile across an installation were not measured. Qualification states and the scope of the original evidence remain unchanged.
 
 Inspect the same records through the versioned CLI (`schema_version: 1`):
 
@@ -32,7 +34,7 @@ The CLI reads the active installed release when present and the checked-out mani
 1. **Generic textbook/methodology skills do NOT beat control on either cheap (`luna`, `$0.10/1M`) or frontier (`sol`, `$2.00/1M`) models.** Modern reasoning models already know repro-first debugging, statistical power/assumptions, critical thinking, and handoff redaction. Adding textbook prose increases cost `+18%` to `+116%` and can actively break structured output contracts (`peer-review`: `2/2 -> 0/2` on `luna`).
 2. **Skills that encode non-public institutional rules, strict engineering contracts, or deterministic CLI guard scripts deliver `0% -> 100%` lift AND `12x–20x` model-downshift arbitrage** (`luna + skill` beats `sol` alone at `$0.004–$0.008` vs `$0.055–$0.161`).
 
-## Kept Skills (4 core, 5 per-repository)
+## Kept Skills (4 core, 5 opt-in profiles)
 
 Three advertised core skills measured `+296` standing tokens. The fourth is available by explicit attachment only. The previous `35/35` non-nudged exact recall and `0/35` false positives cover the seven skills discoverable at that time. The [manual leadership experiment](../benchmarks/reports/lead-evaluation.md#manual-skill) and [UI clarity study](../benchmarks/reports/ui-clarity/report.md) report separate evaluations.
 

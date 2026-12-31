@@ -17,7 +17,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -26,6 +26,7 @@ from .config_merge import (
     deep_merge,
     load_jsonc,
     redact_value,
+    sha256_bytes,
     sha256_file,
     validate_v2_policies,
 )
@@ -41,6 +42,7 @@ class ToolkitPaths:
     opencode_config_dir: Path
     toolkit_config_dir: Path
     toolkit_data_dir: Path
+    xdg_config_home: Path | None = None
 
     @classmethod
     def from_env(cls, home: Path | None = None) -> "ToolkitPaths":
@@ -52,9 +54,10 @@ class ToolkitPaths:
             xdg_data = h / ".local" / "share"
         return cls(
             home=h,
-            opencode_config_dir=xdg_cfg / "opencode",
+            opencode_config_dir=(xdg_cfg / "opencode").resolve(),
             toolkit_config_dir=xdg_cfg / "agent-toolkit",
             toolkit_data_dir=xdg_data / "agent-toolkit",
+            xdg_config_home=xdg_cfg.absolute(),
         )
 
     @property
@@ -63,7 +66,7 @@ class ToolkitPaths:
 
     @property
     def current_link(self) -> Path:
-        return self.toolkit_data_dir / "current"
+        return self.toolkit_data_dir.resolve() / "current"
 
     @property
     def backups_dir(self) -> Path:
@@ -78,6 +81,10 @@ class ToolkitPaths:
         return self.toolkit_data_dir / "attachments.json"
 
     @property
+    def profile_registry(self) -> Path:
+        return self.toolkit_data_dir.resolve() / "profile-skills"
+
+    @property
     def machine_overlay_file(self) -> Path:
         return self.toolkit_config_dir / "machine.local.jsonc"
 
@@ -88,52 +95,33 @@ def _ensure_private_dir(path: Path) -> None:
 
 
 _LOCK_GUARD = threading.Lock()
-_LOCK_DEPTH: dict[Path, int] = {}
+_LOCK_GATES: dict[Path, threading.RLock] = {}
 _LOCK_FDS: dict[Path, int] = {}
 
 
 @contextlib.contextmanager
 def _config_write_lock(paths: ToolkitPaths) -> Iterator[None]:
-    """Re-entrant inter-process exclusive lock coordinating toolkit config/overlay/state writers."""
+    """Serialize installation, configuration, and attachment writers across processes and threads."""
     _ensure_private_dir(paths.toolkit_data_dir)
     lock_path = (paths.toolkit_data_dir / ".config.lock").resolve()
-    acquired_outer = False
-    fd: int | None = None
     with _LOCK_GUARD:
-        depth = _LOCK_DEPTH.get(lock_path, 0)
-        if depth > 0:
-            _LOCK_DEPTH[lock_path] = depth + 1
-        else:
-            acquired_outer = True
-    if acquired_outer:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-        os.chmod(lock_path, 0o600)
+        gate = _LOCK_GATES.setdefault(lock_path, threading.RLock())
+    with gate:
+        if lock_path in _LOCK_FDS:
+            yield
+            return
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
+            os.fchmod(fd, 0o600)
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
-        except BaseException:
-            os.close(fd)
-            raise
-        with _LOCK_GUARD:
-            _LOCK_DEPTH[lock_path] = 1
             _LOCK_FDS[lock_path] = fd
-    try:
-        yield
-    finally:
-        release_fd: int | None = None
-        with _LOCK_GUARD:
-            new_depth = _LOCK_DEPTH.get(lock_path, 1) - 1
-            if new_depth <= 0:
-                _LOCK_DEPTH.pop(lock_path, None)
-                release_fd = _LOCK_FDS.pop(lock_path, None)
-            else:
-                _LOCK_DEPTH[lock_path] = new_depth
-        if release_fd is not None:
             try:
-                if fcntl is not None:
-                    fcntl.flock(release_fd, fcntl.LOCK_UN)
+                yield
             finally:
-                os.close(release_fd)
+                del _LOCK_FDS[lock_path]
+        finally:
+            os.close(fd)
 
 
 def _make_readonly_tree(root: Path) -> None:
@@ -195,7 +183,10 @@ def stage_immutable_release(
 ) -> tuple[str, Path]:
     """Materialize an immutable release snapshot outside the mutable repo checkout."""
     source_repo = source_repo.resolve()
-    _ensure_private_dir(paths.releases_dir)
+    releases_dir = paths.toolkit_data_dir.resolve() / "releases"
+    if releases_dir.is_symlink():
+        raise RuntimeError(f"Toolkit releases directory must not be a symlink: {releases_dir}")
+    _ensure_private_dir(releases_dir)
 
     git_dir = source_repo / ".git"
     if not allow_working_tree and git_dir.exists():
@@ -210,9 +201,11 @@ def stage_immutable_release(
             text=True,
         )
         label = tag_proc.stdout.strip() if tag_proc.returncode == 0 else short
-        release_id = f"{label}-{short}" if label != short else short
-        dest = paths.releases_dir / release_id
-        if dest.exists():
+        release_id = f"{label}-{short}" if label != short and "/" not in label else short
+        dest = releases_dir / release_id
+        if os.path.lexists(dest):
+            if dest.is_symlink() or not dest.is_dir():
+                raise RuntimeError(f"Unexpected path in Toolkit releases directory: {dest}")
             return release_id, dest
 
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=str(paths.releases_dir)) as td:
@@ -256,7 +249,9 @@ def stage_immutable_release(
     # Fallback for non-git or explicit working-tree staging (used in tests)
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
     release_id = f"worktree-{ts}"
-    dest = paths.releases_dir / release_id
+    dest = releases_dir / release_id
+    if os.path.lexists(dest):
+        raise RuntimeError(f"Working-tree release path is already occupied: {dest}")
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=str(paths.releases_dir)) as td:
         stage = Path(td) / "tree"
         stage.mkdir()
@@ -279,6 +274,20 @@ def stage_immutable_release(
     return release_id, dest
 
 
+def _tree_checksums(root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    tree_files: dict[str, str] = {}
+    tree_symlinks: dict[str, str] = {}
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        for name in sorted(dirs) + sorted(files):
+            path = Path(parent) / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                tree_symlinks[rel] = os.readlink(path)
+            elif path.is_file():
+                tree_files[rel] = sha256_file(path)
+    return tree_files, tree_symlinks
+
+
 def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str, Any]:
     """Snapshot a single path safely: record symlink targets without traversing them."""
     if target.is_symlink():
@@ -296,25 +305,15 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
             "path": str(target),
             "rel_key": rel_key,
             "kind": "file",
-            "mode": stat.S_IMODE(target.stat().st_mode),
-            "sha256": sha256_file(target),
+            "mode": stat.S_IMODE(dst.stat().st_mode),
+            "sha256": sha256_file(dst),
         }
     if target.is_dir():
         dst = backup_root / "files" / rel_key
         dst.parent.mkdir(parents=True, exist_ok=True)
         # Preserve nested symlinks rather than traversing arbitrary link targets
         shutil.copytree(target, dst, symlinks=True)
-        tree_files: dict[str, str] = {}
-        tree_symlinks: dict[str, str] = {}
-        for root_s, dirs, files in os.walk(dst, followlinks=False):
-            root_p = Path(root_s)
-            for name in sorted(dirs) + sorted(files):
-                p = root_p / name
-                rel = p.relative_to(dst).as_posix()
-                if p.is_symlink():
-                    tree_symlinks[rel] = os.readlink(p)
-                elif p.is_file():
-                    tree_files[rel] = sha256_file(p)
+        tree_files, tree_symlinks = _tree_checksums(dst)
         return {
             "path": str(target),
             "rel_key": rel_key,
@@ -323,6 +322,89 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
             "tree_symlinks": tree_symlinks,
         }
     return {"path": str(target), "rel_key": rel_key, "kind": "absent"}
+
+
+def _profile_directories(release_dir: Path) -> dict[str, Path]:
+    root = release_dir / "skills" / "profiles"
+    if root.resolve() != root:
+        raise RuntimeError(f"Unsafe profile directory in release: {root}")
+    if not root.is_dir():
+        return {}
+    return {p.name: p for p in sorted(root.iterdir()) if not p.is_symlink() and p.is_dir()}
+
+
+def _profile_skill_dirs(release_dir: Path, profile: str) -> list[Path]:
+    profiles = _profile_directories(release_dir)
+    directory = profiles.get(profile)
+    if directory is None:
+        raise ValueError(f"Unknown skill profile {profile!r} (available: {', '.join(profiles) or 'none'})")
+    skills = []
+    for skill in sorted(directory.iterdir()):
+        spec = skill / "SKILL.md"
+        if spec.is_file():
+            if skill.is_symlink() or spec.is_symlink():
+                raise RuntimeError(f"Unsafe skill path in release: {spec}")
+            skills.append(skill)
+    return skills
+
+
+def _reject_experimental_profile_links(state: dict[str, Any]) -> None:
+    if "enabled_profiles" in state or "pending_enabled_profiles" in state:
+        raise RuntimeError(
+            "This installation uses experimental public profile links. Disable those profiles "
+            "with the Toolkit revision that enabled them before installing this revision."
+        )
+
+
+def _check_config_root(paths: ToolkitPaths, state: dict[str, Any]) -> None:
+    recorded = state.get("opencode_config_dir")
+    if recorded is not None and recorded != str(paths.opencode_config_dir.resolve()):
+        raise RuntimeError("Toolkit state belongs to a different OpenCode config directory.")
+
+
+def _require_completed_install(state: dict[str, Any]) -> None:
+    if state.get("pending_install_backup"):
+        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
+
+
+def _profile_registry_target(paths: ToolkitPaths, profile: str) -> Path:
+    return paths.current_link / "skills" / "profiles" / profile
+
+
+def _enabled_profiles(paths: ToolkitPaths) -> list[str]:
+    root = paths.profile_registry
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise RuntimeError("Toolkit's private profile registry must be a directory, not a symlink.")
+    if not root.exists():
+        return []
+    enabled = []
+    for link in sorted(root.iterdir()):
+        if (
+            not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", link.name)
+            or not link.is_symlink()
+            or os.readlink(link) != str(_profile_registry_target(paths, link.name))
+        ):
+            raise RuntimeError(f"Unowned or drifted entry in the private profile registry: {link.name}")
+        enabled.append(link.name)
+    return enabled
+
+
+def _installation_profile_skills(release_dir: Path, profiles: list[str]) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for profile in profiles:
+        skills = _profile_skill_dirs(release_dir, profile)
+        if not skills:
+            raise ValueError(f"Skill profile {profile!r} has no skills in this release.")
+        for child in skills[0].parent.iterdir():
+            if child.name.startswith(".") or child.name == "node_modules":
+                continue
+            if child not in skills and (child.is_symlink() or child.is_dir()):
+                raise RuntimeError(f"Unexpected skill path in installation profile {profile!r}: {child.name}")
+        for skill in skills:
+            if skill.name in found or (release_dir / "skills" / "core" / skill.name / "SKILL.md").is_file():
+                raise RuntimeError(f"Installation profile conflicts with another managed skill: {skill.name}")
+            found[skill.name] = skill
+    return found
 
 
 def _planned_managed_links(release_dir: Path, paths: ToolkitPaths) -> dict[str, Path]:
@@ -344,6 +426,57 @@ def _planned_managed_links(release_dir: Path, paths: ToolkitPaths) -> dict[str, 
         for sdir in sorted(p for p in core_skills.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
             links[f"skills/{sdir.name}"] = cur / "skills" / "core" / sdir.name
     return links
+
+
+def _check_owned_link(root: Path, rel: str, expected: str | None) -> Path:
+    _assert_safe_parent(root, rel)
+    link = root / rel
+    if os.path.lexists(link) and (not link.is_symlink() or os.readlink(link) != expected):
+        raise RuntimeError(f"Managed link has ownership drift; leaving it untouched: {link}")
+    return link
+
+
+def _check_owned_links(root: Path, expected: dict[str, str]) -> None:
+    for rel, target in sorted(expected.items()):
+        _check_owned_link(root, rel, target)
+
+
+def _remove_owned_link(root: Path, rel: str, expected: str | None) -> bool:
+    link = _check_owned_link(root, rel, expected)
+    if not link.is_symlink():
+        return False
+    link.unlink()
+    return True
+
+
+def _release_path(paths: ToolkitPaths, release_id: object, target: object) -> Path | None:
+    """Recognize only the configured and physical paths of a Toolkit release."""
+    if not isinstance(release_id, str) or Path(release_id).name != release_id or release_id in ("", ".", ".."):
+        return None
+    releases = paths.toolkit_data_dir.resolve() / "releases"
+    release = releases / release_id
+    if target not in (str(release), str(paths.releases_dir.absolute() / release_id)):
+        return None
+    if releases.is_symlink() or release.is_symlink():
+        return None
+    return release
+
+
+def _check_current_release_link(paths: ToolkitPaths, state: dict[str, Any]) -> None:
+    link = paths.current_link
+    if not os.path.lexists(link):
+        return
+    if link.is_symlink():
+        release_id = state.get("release_id")
+        release = _release_path(paths, release_id, os.readlink(link))
+        if release is not None and _release_path(paths, release_id, state.get("release_dir")) == release:
+            return
+    raise RuntimeError(f"Current release link has ownership drift; leaving it untouched: {link}")
+
+
+def _check_rendered_config_destination(dest: Path) -> None:
+    if os.path.lexists(dest) and (dest.is_symlink() or not dest.is_file()):
+        raise RuntimeError(f"Unexpected replacement at the rendered config path; leaving it untouched: {dest}")
 
 
 def render_opencode_config(
@@ -373,18 +506,54 @@ def _render_opencode_config_unlocked(
     force: bool = False,
     write_state: bool = True,
 ) -> dict[str, Any]:
-    rel = release_dir or paths.current_link.resolve()
+    if dry_run and release_dir is not None:
+        rel = release_dir
+        state = _load_json(paths.state_file, {})
+        _check_current_release_link(paths, state)
+    else:
+        state, rel = _checked_installation(paths)
+        if release_dir is not None and release_dir != rel:
+            raise RuntimeError("Render must use the active Toolkit release.")
+    merged, overlay = _prepare_render(paths, rel, state, force=force)
+    dest = paths.opencode_config_dir / "opencode.json"
+    if dry_run:
+        return {
+            "dest": str(dest),
+            "overlay_used": overlay,
+            "redacted_preview": redact_value(merged),
+            "dry_run": True,
+        }
+    info = _publish_render(paths, json.dumps(merged, indent=2) + "\n", overlay)
+    if write_state:
+        state["rendered_config"] = {"path": info["dest"], "sha256": info["sha256"], "overlay": overlay}
+        _save_json_private(paths.state_file, state)
+    return info
+
+
+def _prepare_render(
+    paths: ToolkitPaths, rel: Path, state: dict[str, Any], *, force: bool,
+) -> tuple[dict[str, Any], str | None]:
+    _reject_experimental_profile_links(state)
+    _check_config_root(paths, state)
+    _require_completed_install(state)
+
     base_cfg = load_jsonc(rel / "configs" / "base.jsonc")
     overlay_path = paths.machine_overlay_file
-    overlay_cfg: dict[str, Any] = {}
-    if overlay_path.is_file():
-        overlay_cfg = load_jsonc(overlay_path)
+    overlay = str(overlay_path) if overlay_path.is_file() else None
+    overlay_cfg = load_jsonc(overlay_path) if overlay else {}
     merged = deep_merge(base_cfg, overlay_cfg)
-    rendered_text = json.dumps(merged, indent=2) + "\n"
+    skills = merged.get("skills", [])
+    if not isinstance(skills, list) or not all(isinstance(item, str) for item in skills):
+        raise ValueError("OpenCode skills must be an array of source paths or URLs.")
+    registry = str(paths.profile_registry)
+    if registry not in skills:
+        merged["skills"] = [registry, *skills]
     dest = paths.opencode_config_dir / "opencode.json"
 
-    state = _load_json(paths.state_file, {})
-    prev_hash = (state.get("rendered_config") or {}).get("sha256")
+    rendered_config = state.get("rendered_config") or {}
+    if rendered_config:
+        _check_rendered_config_destination(dest)
+    prev_hash = rendered_config.get("sha256")
     if (
         not force
         and prev_hash
@@ -395,28 +564,19 @@ def _render_opencode_config_unlocked(
         raise RuntimeError(
             f"{dest} has local drift since last toolkit render; run `toolkit doctor` or pass --force."
         )
+    return merged, overlay
 
-    if dry_run:
-        return {
-            "dest": str(dest),
-            "overlay_used": str(overlay_path) if overlay_path.is_file() else None,
-            "redacted_preview": redact_value(merged),
-            "dry_run": True,
-        }
 
+def _publish_render(paths: ToolkitPaths, rendered_text: str, overlay: str | None) -> dict[str, Any]:
+    dest = paths.opencode_config_dir / "opencode.json"
+    _enabled_profiles(paths)
+    _ensure_private_dir(paths.profile_registry)
     new_hash = atomic_write_private(dest, rendered_text, mode=0o600)
-    if write_state:
-        state["rendered_config"] = {
-            "path": str(dest),
-            "sha256": new_hash,
-            "overlay": str(overlay_path) if overlay_path.is_file() else None,
-        }
-        _save_json_private(paths.state_file, state)
     return {
         "dest": str(dest),
         "sha256": new_hash,
         "mode": "0600",
-        "overlay_used": str(overlay_path) if overlay_path.is_file() else None,
+        "overlay_used": overlay,
     }
 
 
@@ -473,10 +633,27 @@ def install_toolkit(
     warnings = _shadowing_config_warnings(paths)
     if dry_run:
         # Preflight overlay parsing and config drift without mutating host state
-        base_links = _planned_managed_links(source_repo, paths)
-        render_preview = render_opencode_config(
-            paths, release_dir=source_repo, dry_run=True, force=force
-        )
+        state = _load_json(paths.state_file, {})
+        _reject_experimental_profile_links(state)
+        _check_config_root(paths, state)
+        _require_completed_install(state)
+        _check_current_release_link(paths, state)
+        profiles = _enabled_profiles(paths)
+        with tempfile.TemporaryDirectory(prefix="toolkit-preview-") as scratch:
+            try:
+                _, preview_dir = stage_immutable_release(
+                    source_repo, replace(paths, toolkit_data_dir=Path(scratch)),
+                    ref=ref, allow_working_tree=allow_working_tree,
+                )
+                _installation_profile_skills(preview_dir, profiles)
+                base_links = _planned_managed_links(preview_dir, paths)
+                for rel in base_links:
+                    _assert_safe_parent(paths.opencode_config_dir, rel)
+                _check_owned_links(paths.opencode_config_dir, state.get("managed_links") or {})
+                _validate_checkout_release(paths, preview_dir)
+                render_preview = render_opencode_config(paths, release_dir=preview_dir, dry_run=True, force=force)
+            finally:
+                _make_writable_tree(Path(scratch))
         for perr in validate_v2_policies((render_preview.get("redacted_preview") or {}).get("policies")):
             warnings.append(f"Invalid OpenCode V2 policy: {perr}")
         return {
@@ -494,14 +671,28 @@ def install_toolkit(
     )
 
     with _config_write_lock(paths):
+        prev_state = _load_json(paths.state_file, {})
+        _reject_experimental_profile_links(prev_state)
+        _check_config_root(paths, prev_state)
+        if prev_state.get("pending_install_backup"):
+            _rollback_toolkit_unlocked(paths)
+            prev_state = _load_json(paths.state_file, {})
+        _check_current_release_link(paths, prev_state)
+
         # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
-        preflight = render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
-        for perr in validate_v2_policies((preflight.get("redacted_preview") or {}).get("policies")):
+        merged, overlay = _prepare_render(paths, release_dir, prev_state, force=force)
+        rendered_text = json.dumps(merged, indent=2) + "\n"
+        for perr in validate_v2_policies((redact_value(merged) or {}).get("policies")):
             warnings.append(f"Invalid OpenCode V2 policy: {perr}")
 
+        profiles = _enabled_profiles(paths)
+        _installation_profile_skills(release_dir, profiles)
         planned = _planned_managed_links(release_dir, paths)
-        prev_state = _load_json(paths.state_file, {})
+        for rel in planned:
+            _assert_safe_parent(paths.opencode_config_dir, rel)
         prev_links: dict[str, str] = prev_state.get("managed_links") or {}
+        _check_owned_links(paths.opencode_config_dir, prev_links)
+        _validate_checkout_release(paths, release_dir)
 
         # Create private external backup BEFORE mutating anything
         _ensure_private_dir(paths.backups_dir)
@@ -526,11 +717,23 @@ def install_toolkit(
         for idx, extra in enumerate(extra_backup_paths or []):
             entries.append(_snapshot_target(extra, backup_root, f"__extra__/{idx}/{extra.name}"))
 
+        applied = {rel: {"kind": "symlink", "link_target": str(target)} for rel, target in planned.items()}
+        applied["__toolkit__/current"] = {"kind": "symlink", "link_target": str(release_dir)}
+        applied["opencode.json"] = {"kind": "file", "mode": 0o600, "sha256": sha256_bytes(rendered_text.encode("utf-8"))}
+        for entry in entries:
+            rel = entry["rel_key"]
+            if rel in prev_links and rel not in planned and entry["kind"] == "symlink":
+                applied[rel] = {"kind": "absent"}
+        before = {entry["rel_key"]: entry for entry in entries}
+        directory_replacements = [before[rel] for rel in planned if before[rel]["kind"] == "dir"]
+
         backup_manifest = {
             "backup_id": backup_id,
             "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "previous_release_id": prev_state.get("release_id"),
             "previous_state": prev_state,
+            "opencode_config_dir": str(paths.opencode_config_dir.resolve()),
+            "applied": applied,
             "entries": entries,
         }
         atomic_write_private(
@@ -539,35 +742,50 @@ def install_toolkit(
             mode=0o600,
         )
 
+        # Publish the recovery point before any live mutation, including a first installation.
+        pending_state = dict(
+            prev_state, pending_install_backup=backup_id, opencode_config_dir=str(paths.opencode_config_dir.resolve())
+        )
+        _save_json_private(paths.state_file, pending_state)
         try:
             # Switch current pointer atomically
+            _check_current_release_link(paths, prev_state)
+            _require_snapshot_match(before["__toolkit__/current"])
             _atomic_symlink(release_dir, paths.current_link)
 
             # Remove previously managed links no longer in the new release
             for old_rel in sorted(set(prev_links.keys()) - set(planned.keys())):
-                old_target = paths.opencode_config_dir / old_rel
-                if old_target.is_symlink():
-                    old_target.unlink()
+                if old_rel in applied:
+                    _require_snapshot_match(before[old_rel])
+                    _remove_owned_link(paths.opencode_config_dir, old_rel, prev_links[old_rel])
 
             # Apply new managed symlinks
             paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
             for rel_key, link_target in planned.items():
                 dest = paths.opencode_config_dir / rel_key
-                if dest.is_dir() and not dest.is_symlink():
-                    shutil.rmtree(dest)
-                elif dest.exists() or dest.is_symlink():
-                    dest.unlink()
-                _atomic_symlink(link_target, dest)
+                _assert_safe_parent(paths.opencode_config_dir, rel_key)
+                _require_snapshot_match(before[rel_key])
+                if rel_key in prev_links:
+                    _check_owned_link(paths.opencode_config_dir, rel_key, prev_links[rel_key])
+                if before[rel_key]["kind"] == "dir":
+                    staged = _staged_install_directory(before[rel_key], backup_root)
+                    staged.parent.mkdir(mode=0o700)
+                    dest.rename(staged)
+                if before[rel_key]["kind"] in ("absent", "dir"):
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.symlink_to(link_target)
+                else:
+                    _atomic_symlink(link_target, dest)
 
             # Render opencode.json atomically with 0600 (defer state write to final transaction step)
-            render_info = render_opencode_config(
-                paths, release_dir=release_dir, force=force, write_state=False
-            )
+            _require_snapshot_match(before["opencode.json"])
+            render_info = _publish_render(paths, rendered_text, overlay)
 
             new_state = {
                 "schema_version": 1,
                 "release_id": release_id,
                 "release_dir": str(release_dir),
+                "opencode_config_dir": str(paths.opencode_config_dir.resolve()),
                 "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "last_backup_id": backup_id,
                 "managed_links": {k: str(v) for k, v in planned.items()},
@@ -581,10 +799,24 @@ def install_toolkit(
         except BaseException:
             # Restore backup cleanly if any mid-install mutation or final state publication fails
             try:
-                rollback_toolkit(paths, backup_id)
+                # A link may already target the new release while state still describes the old one.
+                _validate_backup_entries(backup_manifest, backup_root)
+                _validate_rollback_destinations(paths, backup_manifest)
+                _restore_install_backup(paths, backup_manifest, backup_root, recovering=True)
             except Exception:
                 pass
             raise
+
+        for entry in directory_replacements:
+            staged = _staged_install_directory(entry, backup_root)
+            try:
+                if not staged.parent.is_symlink() and _matches_snapshot(staged, entry):
+                    shutil.rmtree(staged)
+                    staged.parent.rmdir()
+                else:
+                    warnings.append(f"Retained an installation staging directory: {staged.parent}")
+            except OSError:
+                warnings.append(f"Could not clean up installation staging directory: {staged.parent}")
 
         return {
             "release_id": release_id,
@@ -596,25 +828,29 @@ def install_toolkit(
         }
 
 
-def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
+def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool = False) -> None:
     target = Path(entry["path"])
     kind = entry["kind"]
+    replace_directory = not recovering and entry["rel_key"].startswith("__extra__/")
+    is_directory = not target.is_symlink() and target.is_dir()
+    if is_directory and not replace_directory:
+        raise RuntimeError(f"Rollback will not overwrite an unexpected directory: {target}")
 
     if kind == "absent":
         if target.is_symlink() or target.is_file():
             target.unlink()
-        elif target.is_dir():
+        elif is_directory:
             shutil.rmtree(target)
         return
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if kind == "symlink":
-        if target.is_dir() and not target.is_symlink():
+        if is_directory:
             shutil.rmtree(target)
         _atomic_symlink(Path(entry["link_target"]), target)
     elif kind == "file":
         src = backup_root / "files" / entry["rel_key"]
-        if target.is_dir() and not target.is_symlink():
+        if is_directory:
             shutil.rmtree(target)
         fd, tmp_name = tempfile.mkstemp(prefix=".restore-", dir=str(target.parent))
         os.close(fd)
@@ -634,7 +870,7 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
             shutil.copytree(src, stage, symlinks=True)
             if target.is_symlink() or target.is_file():
                 target.unlink()
-            elif target.is_dir():
+            elif is_directory:
                 shutil.rmtree(target)
             os.replace(stage, target)
         finally:
@@ -660,17 +896,7 @@ def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> Non
             expected_links = entry.get("tree_symlinks")
             if expected_files is None or expected_links is None:
                 raise RuntimeError(f"Corrupted backup: missing recursive tree checksums for {src}")
-            actual_files: dict[str, str] = {}
-            actual_links: dict[str, str] = {}
-            for root_s, dirs, files in os.walk(src, followlinks=False):
-                root_p = Path(root_s)
-                for name in sorted(dirs) + sorted(files):
-                    p = root_p / name
-                    rel = p.relative_to(src).as_posix()
-                    if p.is_symlink():
-                        actual_links[rel] = os.readlink(p)
-                    elif p.is_file():
-                        actual_files[rel] = sha256_file(p)
+            actual_files, actual_links = _tree_checksums(src)
             if actual_files != expected_files:
                 raise RuntimeError(f"Corrupted backup: directory file tree mismatch for {src}")
             if actual_links != expected_links:
@@ -678,6 +904,30 @@ def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> Non
         elif kind == "symlink":
             if not entry.get("link_target"):
                 raise RuntimeError(f"Corrupted backup: missing link_target for {entry.get('path')}")
+
+
+def _matches_snapshot(path: Path, snapshot: dict[str, Any]) -> bool:
+    kind = snapshot["kind"]
+    if kind == "absent":
+        return not os.path.lexists(path)
+    if path.is_symlink():
+        return kind == "symlink" and os.readlink(path) == snapshot["link_target"]
+    if kind == "file" and path.is_file():
+        return stat.S_IMODE(path.stat().st_mode) == snapshot["mode"] and sha256_file(path) == snapshot["sha256"]
+    if kind == "dir" and path.is_dir():
+        return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"])
+    return False
+
+
+def _require_snapshot_match(entry: dict[str, Any], expected: dict[str, Any] | None = None) -> None:
+    if not _matches_snapshot(Path(entry["path"]), entry if expected is None else expected):
+        raise RuntimeError(f"Toolkit will not overwrite a path changed outside the install: {entry['path']}")
+
+
+def _staged_install_directory(entry: dict[str, Any], backup_root: Path) -> Path:
+    target = Path(entry["path"])
+    token = sha256_bytes(entry["rel_key"].encode("utf-8"))[:16]
+    return target.parent / f".toolkit-{backup_root.name}-{token}" / "original"
 
 
 def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
@@ -688,7 +938,14 @@ def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[
 
 def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
     state = _load_json(paths.state_file, {})
-    bid = backup_id or state.get("last_backup_id")
+    _reject_experimental_profile_links(state)
+    _check_config_root(paths, state)
+    pending = state.get("pending_install_backup")
+    if pending is not None and (not isinstance(pending, str) or not re.fullmatch(r"\d{8}T\d{6}Zx*", pending)):
+        raise RuntimeError("Invalid interrupted-upgrade backup ID in Toolkit state.")
+    if pending and backup_id and backup_id != pending:
+        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` without a backup ID first.")
+    bid = backup_id or pending or state.get("last_backup_id")
     if not bid:
         backups = sorted(p.name for p in paths.backups_dir.iterdir() if p.is_dir()) if paths.backups_dir.is_dir() else []
         if not backups:
@@ -701,26 +958,193 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
         raise FileNotFoundError(f"Backup manifest missing: {manifest_path}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("profile_paths"):
+        raise RuntimeError("This backup contains experimental public profile links. Use its Toolkit revision to restore it.")
+    _reject_experimental_profile_links(manifest.get("previous_state") or {})
     # Validate ENTIRE backup integrity before deleting/modifying any live target
     _validate_backup_entries(manifest, backup_root)
+    _validate_rollback_destinations(paths, manifest)
 
-    # Remove any currently managed links that were not in the snapshot
-    snap_paths = {e["path"] for e in manifest["entries"]}
-    for rel_key in (state.get("managed_links") or {}):
-        p = paths.opencode_config_dir / rel_key
-        if str(p) not in snap_paths and p.is_symlink():
-            p.unlink()
+    if not pending:
+        _check_current_release_link(paths, state)
+        release = _backup_release(paths, manifest)
+        _validate_profile_rollback(paths, manifest, backup_root, release)
+        _validate_checkout_release(paths, release)
+        managed = state.get("managed_links") or {}
+        _check_owned_links(paths.opencode_config_dir, managed)
+        # A deliberate rollback may remove links managed by a later completed install.
+        snap_paths = {e["path"] for e in manifest["entries"]}
+        manifest["entries"] = _completed_rollback_entries(manifest, managed)
+        for rel, target in managed.items():
+            if str(paths.opencode_config_dir / rel) not in snap_paths:
+                _remove_owned_link(paths.opencode_config_dir, rel, target)
+    restored = _restore_install_backup(paths, manifest, backup_root, recovering=bool(pending))
+    return {"rolled_back_to": bid, "restored_entries": restored}
 
+
+def _validate_rollback_destinations(paths: ToolkitPaths, manifest: dict[str, Any]) -> None:
+    config_dir = paths.opencode_config_dir.resolve()
+    if manifest.get("opencode_config_dir", str(config_dir)) != str(config_dir):
+        raise RuntimeError("Rollback backup belongs to a different OpenCode config directory.")
+    seen = set()
     for entry in manifest["entries"]:
-        _restore_entry(entry, backup_root)
+        rel = entry["rel_key"]
+        if rel.startswith("__extra__/"):
+            continue
+        if rel in seen:
+            raise RuntimeError(f"Duplicate managed path in rollback backup: {rel}")
+        seen.add(rel)
+        if rel == "__toolkit__/current":
+            target = paths.current_link
+        else:
+            if not Path(rel).parts or Path(rel).is_absolute() or ".." in Path(rel).parts:
+                raise RuntimeError(f"Invalid managed path in rollback backup: {rel}")
+            _assert_safe_parent(config_dir, rel)
+            target = config_dir / rel
+        archived = Path(entry["path"])
+        if archived.parent.resolve() / archived.name != target:
+            raise RuntimeError("Rollback backup belongs to a different OpenCode config directory or installation.")
+        entry["path"] = str(target)
+    if not {"opencode.json", "__toolkit__/current"} <= seen:
+        raise RuntimeError("Rollback backup is missing the OpenCode config or current release snapshot.")
 
+
+def _backup_release(paths: ToolkitPaths, manifest: dict[str, Any]) -> Path | None:
+    current = next(entry for entry in manifest["entries"] if entry["rel_key"] == "__toolkit__/current")
+    if current["kind"] == "absent":
+        return None
+    previous_state = manifest.get("previous_state") or {}
+    release_id = previous_state.get("release_id")
+    release = _release_path(paths, release_id, current.get("link_target"))
+    recorded = _release_path(paths, release_id, previous_state.get("release_dir"))
+    if current["kind"] != "symlink" or release is None or release != recorded or not release.is_dir():
+        raise RuntimeError("Rollback backup does not point to a Toolkit-owned release.")
+    return release
+
+
+def _validate_profile_rollback(
+    paths: ToolkitPaths, manifest: dict[str, Any], backup_root: Path, release: Path | None,
+) -> None:
+    profiles = _enabled_profiles(paths)
+    if not profiles:
+        return
+    message = "This backup cannot expose the selected profiles. Disable those profiles before rolling back."
+    config = next(entry for entry in manifest["entries"] if entry["rel_key"] == "opencode.json")
+    if release is None or config["kind"] != "file":
+        raise RuntimeError(message)
+    sources = load_jsonc(backup_root / "files" / "opencode.json").get("skills")
+    if not isinstance(sources, list) or str(paths.profile_registry) not in sources:
+        raise RuntimeError(message)
+    try:
+        _installation_profile_skills(release, profiles)
+    except (RuntimeError, ValueError) as exc:
+        raise RuntimeError(message) from exc
+
+
+def _validate_checkout_release(paths: ToolkitPaths, release: Path | None) -> None:
+    """Refuse a release change that would leave still-owned checkout skills dangling."""
+    attachments = _load_json(paths.attachments_file, {})
+    profiles = _profile_directories(release) if release is not None else {}
+    for repo_key, record in sorted(attachments.items()):
+        repo = Path(repo_key)
+        if not repo.is_absolute() or not repo.is_dir():
+            continue
+        for rel, meta in sorted((record.get("managed_paths") or {}).items()):
+            _assert_safe_parent(repo, rel)
+            link = repo / rel
+            if not link.is_symlink() or os.readlink(link) != meta.get("target"):
+                continue
+            profile = meta.get("profile")
+            if isinstance(profile, str) and profile in profiles:
+                skill = profiles[profile] / link.name
+                spec = skill / "SKILL.md"
+                if not skill.is_symlink() and not spec.is_symlink() and spec.is_file():
+                    continue
+            raise RuntimeError(
+                f"The target release cannot preserve checkout skill {link}. "
+                "Use `toolkit detach --profile <id> <checkout>` before changing releases."
+            )
+
+
+def _completed_rollback_entries(manifest: dict[str, Any], managed: dict[str, str]) -> list[dict[str, Any]]:
+    entries = []
+    for entry in manifest["entries"]:
+        rel = entry["rel_key"]
+        target = Path(entry["path"])
+        if rel == "opencode.json":
+            _check_rendered_config_destination(target)
+        elif rel != "__toolkit__/current" and not rel.startswith("__extra__/"):
+            if _matches_snapshot(target, entry):
+                continue
+            if os.path.lexists(target) and rel not in managed:
+                raise RuntimeError(f"Rollback will not overwrite an unowned path: {target}")
+        entries.append(entry)
+    return entries
+
+
+def _restore_install_backup(
+    paths: ToolkitPaths, manifest: dict[str, Any], backup_root: Path, *, recovering: bool,
+) -> int:
+    entries = manifest["entries"]
+    staged_directories: dict[str, Path] = {}
+    if recovering:
+        # Matching the journaled link text does not establish ownership of its release directory.
+        _backup_release(paths, manifest)
+        applied = manifest.get("applied")
+        if not isinstance(applied, dict):
+            raise RuntimeError("The interrupted install has no verified record of its intended changes.")
+        changed = []
+        for entry in entries:
+            rel = entry["rel_key"]
+            expected = applied.get(rel)
+            if expected is None:
+                continue
+            target = Path(entry["path"])
+            if entry["kind"] == "dir" and expected["kind"] == "symlink":
+                staged = _staged_install_directory(entry, backup_root)
+                if os.path.lexists(staged):
+                    if staged.parent.is_symlink() or not _matches_snapshot(staged, entry):
+                        raise RuntimeError(f"Original directory in recovery staging has changed: {staged}")
+                    if os.path.lexists(target):
+                        _require_snapshot_match(entry, expected)
+                    staged_directories[rel] = staged
+                    changed.append(entry)
+                    continue
+            if not _matches_snapshot(target, entry):
+                _require_snapshot_match(entry, expected)
+                changed.append(entry)
+        entries = changed
+    for entry in entries:
+        if recovering:
+            rel = entry["rel_key"]
+            expected = applied[rel]
+            if rel in staged_directories:
+                staged = staged_directories[rel]
+                target = Path(entry["path"])
+                if staged.parent.is_symlink() or not _matches_snapshot(staged, entry):
+                    raise RuntimeError(f"Original directory in recovery staging has changed: {staged}")
+                if os.path.lexists(target):
+                    _require_snapshot_match(entry, expected)
+                    target.unlink()
+                staged.rename(target)
+                with contextlib.suppress(OSError):
+                    staged.parent.rmdir()
+                continue
+            _require_snapshot_match(entry, expected)
+            if expected["kind"] == "absent":
+                # The install only removes stale managed symlinks. Never clobber a newly
+                # created destination when restoring one.
+                Path(entry["path"]).symlink_to(entry["link_target"])
+                continue
+        elif entry["rel_key"] == "opencode.json":
+            _check_rendered_config_destination(Path(entry["path"]))
+        _restore_entry(entry, backup_root, recovering=recovering)
     prev_state = manifest.get("previous_state") or {}
     if prev_state:
         _save_json_private(paths.state_file, prev_state)
-    elif paths.state_file.is_file():
-        paths.state_file.unlink()
-
-    return {"rolled_back_to": bid, "restored_entries": len(manifest["entries"])}
+    else:
+        paths.state_file.unlink(missing_ok=True)
+    return len(entries)
 
 
 def uninstall_toolkit(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[str, Any]:
@@ -730,6 +1154,16 @@ def uninstall_toolkit(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[
 
 
 def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[str, Any]:
+    state = _load_json(paths.state_file, {})
+    _reject_experimental_profile_links(state)
+    _check_config_root(paths, state)
+    if state.get("pending_install_backup"):
+        _rollback_toolkit_unlocked(paths)
+        state = _load_json(paths.state_file, {})
+    profiles = _enabled_profiles(paths)
+    managed = state.get("managed_links") or {}
+    _check_owned_links(paths.opencode_config_dir, managed)
+    _check_current_release_link(paths, state)
     detached: dict[str, list[str]] = {}
     if detach_all:
         attachments = _load_json(paths.attachments_file, {})
@@ -745,15 +1179,16 @@ def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False
                     _save_json_private(paths.attachments_file, cur_att)
                 detached[repo_key] = []
 
-    state = _load_json(paths.state_file, {})
     removed: list[str] = []
-    for rel_key in sorted((state.get("managed_links") or {}).keys()):
-        target = paths.opencode_config_dir / rel_key
-        if target.is_symlink():
-            target.unlink()
-            removed.append(rel_key)
-    if paths.current_link.is_symlink():
-        paths.current_link.unlink()
+    for profile in profiles:
+        _remove_owned_link(
+            paths.profile_registry.parent, f"profile-skills/{profile}", str(_profile_registry_target(paths, profile))
+        )
+    for rel, target in sorted(managed.items()):
+        if _remove_owned_link(paths.opencode_config_dir, rel, target):
+            removed.append(rel)
+    _check_current_release_link(paths, state)
+    paths.current_link.unlink(missing_ok=True)
     if paths.state_file.is_file():
         paths.state_file.unlink()
 
@@ -853,59 +1288,55 @@ def _update_git_exclude(
     exclude_file.write_text("\n".join(kept).rstrip("\n") + ("\n" if kept else ""), encoding="utf-8")
 
 
-def _assert_safe_repo_parent(repo: Path, rel_posix: str) -> None:
-    """Reject any symlinked parent component or path escaping the target repository."""
-    cur = repo
-    parts = Path(rel_posix).parts[:-1]
-    for part in parts:
+def _assert_safe_parent(root: Path, rel_posix: str) -> None:
+    """Reject any symlinked parent component or path escaping the target directory."""
+    cur = root
+    relative = Path(rel_posix)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+        raise RuntimeError(f"Invalid managed path: {rel_posix}")
+    for part in relative.parts[:-1]:
         cur = cur / part
         if cur.is_symlink():
-            raise RuntimeError(f"Refusing to traverse symlinked parent directory inside repo: {cur}")
-    resolved_parent = (repo / rel_posix).parent.resolve()
-    if not resolved_parent.is_relative_to(repo.resolve()):
-        raise RuntimeError(f"Target parent escapes repository boundary: {resolved_parent}")
+            raise RuntimeError(f"Refusing to traverse symlinked parent directory: {cur}")
+    resolved_parent = (root / rel_posix).parent.resolve()
+    if not resolved_parent.is_relative_to(root.resolve()):
+        raise RuntimeError(f"Target parent escapes directory boundary: {resolved_parent}")
 
 
 def attach_profile(
     paths: ToolkitPaths, repo: Path, profile: str, *, dry_run: bool = False
 ) -> dict[str, Any]:
     """Journaled, collision-safe per-repo skill profile attachment."""
+    if dry_run:
+        return _attach_profile_unlocked(paths, repo, profile, dry_run=True)
+    with _config_write_lock(paths):
+        return _attach_profile_unlocked(paths, repo, profile, dry_run=False)
+
+
+def _attach_profile_unlocked(
+    paths: ToolkitPaths, repo: Path, profile: str, *, dry_run: bool
+) -> dict[str, Any]:
     repo = repo.resolve()
     if not repo.is_dir():
         raise FileNotFoundError(f"Repository directory does not exist: {repo}")
-    if not paths.current_link.exists():
-        raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
-
-    release_dir = paths.current_link.resolve()
-    profiles_root = (release_dir / "skills" / "profiles").resolve()
-    available = (
-        sorted(p.name for p in profiles_root.iterdir() if p.is_dir())
-        if profiles_root.is_dir()
-        else []
-    )
-    if not profile or "/" in profile or "\\" in profile or profile in (".", ".."):
-        raise ValueError(f"Unknown skill profile {profile!r} (available: {', '.join(available) or 'none'})")
-    profile_dir = (profiles_root / profile).resolve()
-    if profile_dir.parent != profiles_root or not profile_dir.is_dir():
-        raise ValueError(f"Unknown skill profile {profile!r} (available: {', '.join(available) or 'none'})")
-
-    skill_dirs = sorted(
-        p for p in profile_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()
-    )
+    _, release_dir = _checked_installation(paths)
+    skill_dirs = _profile_skill_dirs(release_dir, profile)
     attachments = _load_json(paths.attachments_file, {})
     repo_key = find_attachment_key(attachments, repo) or str(repo)
     repo_rec = attachments.get(repo_key) or {"profiles": [], "managed_paths": {}}
-    owned_paths = set((repo_rec.get("managed_paths") or {}).keys())
+    owned_paths = repo_rec.get("managed_paths") or {}
 
     # Reject any symlinked parent escape or collision with git-tracked / unowned destinations
     planned: dict[str, Path] = {}
     for sdir in skill_dirs:
         rel_posix = f".opencode/skills/{sdir.name}"
-        _assert_safe_repo_parent(repo, rel_posix)
+        _assert_safe_parent(repo, rel_posix)
         dest = repo / rel_posix
         if _git_is_tracked(repo, rel_posix):
             raise RuntimeError(f"Refusing to overwrite git-tracked path: {dest}")
-        if (dest.exists() or dest.is_symlink()) and rel_posix not in owned_paths:
+        if rel_posix in owned_paths:
+            _check_owned_link(repo, rel_posix, owned_paths[rel_posix]["target"])
+        elif os.path.lexists(dest):
             raise RuntimeError(f"Refusing to overwrite unowned existing path: {dest}")
         planned[rel_posix] = paths.current_link / "skills" / "profiles" / profile / sdir.name
 
@@ -913,7 +1344,13 @@ def attach_profile(
         return {"dry_run": True, "repo": repo_key, "profile": profile, "planned": sorted(planned.keys())}
 
     for rel_posix, target in planned.items():
-        _atomic_symlink(target, repo / rel_posix)
+        _assert_safe_parent(repo, rel_posix)
+        dest = repo / rel_posix
+        if rel_posix in owned_paths and _check_owned_link(repo, rel_posix, owned_paths[rel_posix]["target"]).is_symlink():
+            _atomic_symlink(target, dest)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.symlink_to(target)
 
     profiles = sorted(set(repo_rec.get("profiles") or []) | {profile})
     managed = dict(repo_rec.get("managed_paths") or {})
@@ -930,6 +1367,13 @@ def detach_profile(
     paths: ToolkitPaths, repo: Path, *, profile: str | None = None
 ) -> dict[str, Any]:
     """Reversibly detach journaled profile skills from a repository."""
+    with _config_write_lock(paths):
+        return _detach_profile_unlocked(paths, repo, profile=profile)
+
+
+def _detach_profile_unlocked(
+    paths: ToolkitPaths, repo: Path, *, profile: str | None
+) -> dict[str, Any]:
     repo = repo.resolve()
     attachments = _load_json(paths.attachments_file, {})
     repo_key = find_attachment_key(attachments, repo)
@@ -938,17 +1382,11 @@ def detach_profile(
     repo_rec = attachments[repo_key]
 
     managed: dict[str, dict[str, str]] = dict(repo_rec.get("managed_paths") or {})
-    removed: list[str] = []
-    remaining: dict[str, dict[str, str]] = {}
-    for rel_posix, meta in managed.items():
-        if profile is None or meta.get("profile") == profile:
-            _assert_safe_repo_parent(repo, rel_posix)
-            dest = repo / rel_posix
-            if dest.is_symlink():
-                dest.unlink()
-            removed.append(rel_posix)
-        else:
-            remaining[rel_posix] = meta
+    removed = {rel: meta["target"] for rel, meta in managed.items() if profile is None or meta.get("profile") == profile}
+    _check_owned_links(repo, removed)
+    for rel, target in sorted(removed.items()):
+        _remove_owned_link(repo, rel, target)
+    remaining = {rel: meta for rel, meta in managed.items() if rel not in removed}
 
     if remaining:
         rem_profiles = sorted({m["profile"] for m in remaining.values()})
@@ -981,7 +1419,7 @@ def _validate_model_ref(model: str) -> str:
     return model
 
 
-def _parse_agent_frontmatter_summary(md_path: Path) -> dict[str, str]:
+def _parse_frontmatter_summary(md_path: Path) -> dict[str, str]:
     text = md_path.read_text(encoding="utf-8")
     meta = {"description": "", "mode": "subagent"}
     if not text.startswith("---"):
@@ -999,19 +1437,98 @@ def _parse_agent_frontmatter_summary(md_path: Path) -> dict[str, str]:
     return meta
 
 
-def _resolve_active_release(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
+def _checked_installation(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
+    """Resolve the active release from the install, using state only to verify it."""
+    if paths.state_file.is_symlink():
+        raise RuntimeError("Toolkit state.json must not be a symlink.")
     state = _load_json(paths.state_file, {})
-    if not state or not paths.current_link.exists():
-        raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
-    release_dir = paths.current_link.resolve()
-    if not release_dir.is_dir():
-        raise RuntimeError(f"Active toolkit release directory missing: {release_dir}")
+    if not state:
+        raise RuntimeError("Toolkit is not installed (missing state.json). Run `toolkit install` first.")
+    if not isinstance(state, dict):
+        raise ValueError("Toolkit state.json must contain a JSON object.")
+    _reject_experimental_profile_links(state)
+    _require_completed_install(state)
+    if not paths.current_link.is_symlink():
+        raise RuntimeError("Missing current release symlink.")
+    target = os.readlink(paths.current_link)
+    release_dir = _release_path(paths, Path(target).name, target)
+    if release_dir is None or not release_dir.is_dir():
+        raise RuntimeError("Current release must point to a directory inside Toolkit's releases directory.")
+    if _release_path(paths, state.get("release_id"), state.get("release_dir")) != release_dir:
+        raise RuntimeError("Current release does not match the release recorded in state.json.")
+    _check_config_root(paths, state)
     return state, release_dir
+
+
+def list_profiles(paths: ToolkitPaths) -> dict[str, Any]:
+    """List profile descriptions and local scopes without changing the installation."""
+    _, release_dir = _checked_installation(paths)
+    enabled = set(_enabled_profiles(paths))
+    available = _profile_directories(release_dir)
+    attachments = _load_json(paths.attachments_file, {})
+    if not isinstance(attachments, dict) or any(
+        not isinstance(rec, dict) or not isinstance(rec.get("profiles"), list)
+        for rec in attachments.values()
+    ):
+        raise ValueError("Invalid checkout profile records in attachments.json.")
+    return {
+        "profiles": [
+            {
+                "id": profile,
+                "available": profile in available,
+                "installation_enabled": profile in enabled,
+                "attached_checkouts": [
+                    repo for repo, info in sorted(attachments.items())
+                    if profile in (info.get("profiles") or [])
+                ],
+                "skills": [
+                    {
+                        "id": skill.name,
+                        "description": _parse_frontmatter_summary(skill / "SKILL.md")["description"],
+                    }
+                    for skill in (_profile_skill_dirs(release_dir, profile) if profile in available else [])
+                ],
+            }
+            for profile in sorted(available.keys() | enabled)
+        ],
+        "enable": "toolkit profile enable PROFILE",
+        "disable": "toolkit profile disable PROFILE",
+        "checkout_only": "toolkit attach --profile PROFILE CHECKOUT",
+    }
+
+
+def set_installation_profile(paths: ToolkitPaths, profile: str, *, enabled: bool) -> dict[str, Any]:
+    """Enable or disable an installation profile without touching config or checkout links."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", profile):
+        raise ValueError(f"Invalid profile ID: {profile!r}")
+    with _config_write_lock(paths):
+        _, release_dir = _checked_installation(paths)
+        profiles = set(_enabled_profiles(paths))
+        link = paths.profile_registry / profile
+        if enabled:
+            config = paths.opencode_config_dir / "opencode.json"
+            sources = load_jsonc(config).get("skills") if config.is_file() else None
+            if not isinstance(sources, list) or str(paths.profile_registry) not in sources:
+                raise RuntimeError("OpenCode's profile source is missing. Run `toolkit render` first.")
+            _installation_profile_skills(release_dir, sorted(profiles | {profile}))
+            if profile not in profiles:
+                _ensure_private_dir(paths.profile_registry)
+                link.symlink_to(_profile_registry_target(paths, profile))
+        elif profile in profiles:
+            link.unlink()
+        else:
+            _profile_skill_dirs(release_dir, profile)
+    return {
+        "profile": profile,
+        "scope": "installation",
+        "enabled": enabled,
+        "undo": f"toolkit profile {'disable' if enabled else 'enable'} {profile}",
+    }
 
 
 def list_agent_models(paths: ToolkitPaths) -> dict[str, Any]:
     """Return versioned model-routing state for default model and all active release agents."""
-    state, release_dir = _resolve_active_release(paths)
+    state, release_dir = _checked_installation(paths)
     base_cfg = load_jsonc(release_dir / "configs" / "base.jsonc")
     overlay_path = paths.machine_overlay_file
     overlay_cfg = load_jsonc(overlay_path) if overlay_path.is_file() else {}
@@ -1025,7 +1542,7 @@ def list_agent_models(paths: ToolkitPaths) -> dict[str, Any]:
     if agents_dir.is_dir():
         for md_path in sorted(agents_dir.glob("*.md")):
             agent_id = md_path.stem
-            summary = _parse_agent_frontmatter_summary(md_path)
+            summary = _parse_frontmatter_summary(md_path)
             entry = merged_agents.get(agent_id)
             agent_model = entry.get("model") if isinstance(entry, dict) and isinstance(entry.get("model"), str) else None
             agents_out.append(
@@ -1065,7 +1582,7 @@ def _mutate_overlay_model(
         _validate_model_ref(model)
 
     with _config_write_lock(paths):
-        _, release_dir = _resolve_active_release(paths)
+        _, release_dir = _checked_installation(paths)
         agents_dir = release_dir / "agents"
         valid_agents = sorted(p.stem for p in agents_dir.glob("*.md")) if agents_dir.is_dir() else []
         if target != "default" and target not in valid_agents:
