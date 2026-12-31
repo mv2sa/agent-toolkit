@@ -4,6 +4,7 @@ All notable changes to `mv2sa/agent-toolkit` are documented here.
 
 ## [Unreleased]
 ### Added
+- [UI clarity copy-pass study](benchmarks/reports/ui-clarity/copy-pass-study/report.md) and [benchmark runbook](benchmarks/RUNBOOK.md). Both workflows cut explanatory copy by more than 60% over 16 held-out screens; the guarded pass won once and tied 15 times. The UI profile remains opt-in by exception.
 - Field Notes now follows the device's color scheme. A Theme selector lets readers keep a light or dark appearance across studies.
 - Expanded Field Notes with a [Lean delegation study](https://mv2sa.github.io/agent-toolkit/studies/lean-delegation/), a [stained-glass repair study](https://mv2sa.github.io/agent-toolkit/studies/stained-glass-svg/), and grouped comparisons from the historical benchmark archive.
 - [Agent Toolkit Field Notes](https://mv2sa.github.io/agent-toolkit/), a research publication featuring the checklist review study, a topic index, and figures generated from pinned benchmark evidence.
