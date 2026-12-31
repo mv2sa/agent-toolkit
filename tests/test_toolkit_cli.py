@@ -1930,6 +1930,73 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
     assert family["inference"]["known_estimated_usd"] == 3.0
     assert family["inference"]["partial_recorded_usd"] is None
 
+    nested = _tiny_upkeep_root(
+        tmp_path / "nested",
+        {"parent": {"model": "provider/m#high"}, "parent/child": None},
+    )
+    nested_report = build_benchmark_upkeep_report(nested)
+    by_id = {entry["id"]: entry for entry in nested_report["reports"]}
+    assert by_id["parent/child"]["family"] == "parent"
+    assert by_id["parent/child"]["decision"]["field_notes"] is None
+    assert nested_report["families"][0]["runs"] == ["parent", "parent/child"]
+    assert nested_report["families"][0]["disposition"]["action"] == "needs_decision_link"
+
+    unpriced = _tiny_upkeep_root(
+        tmp_path / "unpriced",
+        {
+            "grand": {"grand_total_billed_usd": 0.0, "unpriced_trigger_attempts": [{"task": "T1"}]},
+            "trials": {"trials": [{"billed_usd": 1.0}], "unpriced_trigger_attempts": [{"task": "T1"}]},
+            "track": {
+                "track1_by_arm": {"a": {"total_billed_usd": 1.0, "valid_n": 1}},
+                "track2_by_arm": {"a": {"total_combined_usd": 0.0, "valid_n": 1}},
+                "unpriced_trigger_attempts": [{"task": "T1"}],
+            },
+            "arms": {"arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}, "unpriced_trigger_attempts": [{"task": "T1"}]},
+        },
+    )
+    unpriced_report = build_benchmark_upkeep_report(unpriced)
+    for entry in unpriced_report["reports"]:
+        assert entry["inference"]["status"] == "partial"
+        assert any("unpriced" in note for note in entry["inference"]["notes"])
+    assert unpriced_report["totals"]["inference"]["explicit_zero_cost_reports"] == []
+    assert set(unpriced_report["totals"]["inference"]["partial_cost_reports"]) == {
+        "grand", "trials", "track", "arms"
+    }
+    assert unpriced_report["totals"]["inference"]["reports_with_known_total"] == 0
+
+    incomplete = _tiny_upkeep_root(
+        tmp_path / "incomplete-arms",
+        {"arms-gap": {"arms": {"control": {"total_billed_usd": 0, "scored": 1}, "treatment": {}}}},
+    )
+    incomplete_report = build_benchmark_upkeep_report(incomplete)
+    gap = incomplete_report["reports"][0]
+    assert gap["inference"]["status"] == "partial"
+    assert gap["inference"]["estimated_usd"] == 0.0
+    assert any("arms have no total cost" in note for note in gap["inference"]["notes"])
+    assert incomplete_report["totals"]["inference"]["explicit_zero_cost_reports"] == []
+
+    mixed_family = _tiny_upkeep_root(
+        tmp_path / "mixed-family",
+        {
+            "known-cost": {"arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}},
+            "unknown-cost": {"model": "provider/m#high"},
+        },
+    )
+    (mixed_family / "site").mkdir()
+    (mixed_family / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "mixed"\ntitle = "Mixed"\ntopic = "Test"\n'
+        'decision = "Keep partial visible"\ndecision_detail = "Unknown member"\n'
+        'runs = [["known-cost", "Known"], ["unknown-cost", "Unknown"]]\n',
+        encoding="utf-8",
+    )
+    mixed_report = build_benchmark_upkeep_report(mixed_family)
+    mixed_family_entry = mixed_report["families"][0]
+    assert mixed_family_entry["inference"]["status"] == "partial"
+    assert mixed_family_entry["inference"]["known_estimated_usd"] == 1.0
+    assert mixed_family_entry["inference"]["partial_recorded_usd"] is None
+    assert "$1.0000 (partial; 1 unknown report)" in render_benchmark_upkeep_markdown(mixed_report)
+
 
 def test_benchmark_upkeep_real_repository_evidence_and_cli():
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report

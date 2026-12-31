@@ -228,7 +228,7 @@ def _load_decisions(root: Path, report_ids: list[str]) -> tuple[dict[str, dict[s
         owner = next((fid for fid in families if report_id.startswith(fid + "/")), None)
         if owner:
             families[owner]["runs"].append(report_id)
-            base = families[owner]["decision"]
+            base = families[owner]["decision"] or {}
             reports[report_id] = {
                 "text": base.get("text"),
                 "detail": base.get("detail"),
@@ -263,14 +263,16 @@ def _arm_leaves(arms: Any) -> list[dict[str, Any]]:
     leaves: list[dict[str, Any]] = []
     if isinstance(arms, dict):
         for value in arms.values():
-            if not isinstance(value, dict):
+            if not isinstance(value, dict) or not value:
+                leaves.append({})
                 continue
             if any(key in value for key in _COST_KEYS + _TRIAL_COUNTS):
                 leaves.append(value)
             else:
-                leaves.extend(_arm_leaves(value))
+                nested = _arm_leaves(value)
+                leaves.extend(nested if nested else [{}])
     elif isinstance(arms, list):
-        leaves.extend(value for value in arms if isinstance(value, dict))
+        leaves.extend(value if isinstance(value, dict) else {} for value in arms)
     return leaves
 
 
@@ -428,11 +430,13 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         unpriced = summary.get("unpriced_trigger_attempts")
         if isinstance(unpriced, list) and unpriced:
             unpriced_note = f"{len(unpriced)} trigger attempt(s) are explicitly unpriced"
-            arm_choices = [choice for choice in choices if choice["basis"].startswith(("sum(arms", "partial sum(arms", "derived:"))]
-            for choice in arm_choices:
-                choice["notes"].append(unpriced_note)
-                if choice["status"] == "known":
-                    choice["status"] = "partial"
+            if choices:
+                for choice in choices:
+                    choice["notes"].append(unpriced_note)
+                    if choice["status"] == "known":
+                        choice["status"] = "partial"
+            else:
+                notes.append(unpriced_note)
         if isinstance(summary.get("cost_basis"), str):
             notes.append(str(summary["cost_basis"]))
         if not choices and _num(summary.get("all_attempts_cost_per_pass_usd")) is not None:
@@ -910,10 +914,23 @@ def _usd(family: dict[str, Any]) -> str:
     if known is None and partial is None:
         return "unknown"
     if known is None:
-        return f"{_fmt_usd(partial)} partial"
-    if partial is None:
-        return _fmt_usd(known)
-    return f"{_fmt_usd(known)} + {_fmt_usd(partial)} partial"
+        base = f"{_fmt_usd(partial)} partial"
+    elif partial is None:
+        base = _fmt_usd(known)
+    else:
+        base = f"{_fmt_usd(known)} + {_fmt_usd(partial)} partial"
+    if inference.get("status") == "partial":
+        unknown_count = len(inference.get("unknown_reports", []))
+        suffix: list[str] = []
+        if partial is None and known is not None:
+            suffix.append("partial")
+        if unknown_count:
+            suffix.append(f"{unknown_count} unknown report" + ("s" if unknown_count != 1 else ""))
+        if not suffix and "partial" not in base:
+            suffix.append("partial")
+        if suffix:
+            base += f" ({'; '.join(suffix)})"
+    return base
 
 
 def render_benchmark_upkeep_markdown(report: dict[str, Any]) -> str:
