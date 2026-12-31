@@ -32,6 +32,7 @@ from lib.toolkit.installer import (  # noqa: E402
     render_opencode_config,
     rollback_toolkit,
     set_agent_model,
+    set_installation_profile,
     uninstall_toolkit,
 )
 from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
@@ -185,6 +186,165 @@ def test_per_repo_attach_detach_collision_and_isolation(tmp_path: Path):
     un = uninstall_toolkit(paths)
     assert "AGENTS.md" in un["removed_links"]
     assert (paths.opencode_config_dir / "custom-user-note.txt").is_file()
+
+
+def test_installation_profile_cli_lifecycle_and_worktree_overlap(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    cli = [sys.executable, str(REPO_ROOT / "bin/toolkit"), "--home", str(paths.home)]
+
+    def run(*args):
+        return subprocess.run([*cli, *args], capture_output=True, text=True, check=True)
+
+    installed = run("install", "--source", str(src))
+    assert "toolkit profile list" in installed.stderr
+    assert "profile" in run("--help").stdout
+    assert "{list,enable,disable}" in run("profile", "--help").stdout
+
+    def ui_profile():
+        return next(
+            p for p in json.loads(run("profile", "list").stdout)["profiles"] if p["id"] == "ui"
+        )
+
+    location = paths.opencode_config_dir / "skills/ui-clarity"
+    assert not location.is_symlink()
+    assert not ui_profile()["installation_enabled"]
+    assert ui_profile()["skills"][0]["id"] == "ui-clarity"
+    assert "user-facing UI" in ui_profile()["skills"][0]["description"]
+    assert ui_profile()["attached_checkouts"] == []
+    assert "ui-clarity" not in run_doctor(paths, repo=src, check_opencode_cli=False)["info"]["effective_skills"]
+
+    attach_profile(paths, src, "ui")
+    local_link = src / ".opencode/skills/ui-clarity"
+    local_target = os.readlink(local_link)
+    attachments_before = paths.attachments_file.read_bytes()
+    result = json.loads(run("profile", "enable", "ui").stdout)
+    assert result["scope"] == "installation" and result["enabled"] is True
+    assert result["undo"] == "toolkit profile disable ui"
+    assert ui_profile()["installation_enabled"]
+    assert ui_profile()["attached_checkouts"] == [str(src)]
+    assert location.resolve() == local_link.resolve()
+    state_before = paths.state_file.read_bytes()
+    run("profile", "enable", "ui")
+    assert paths.state_file.read_bytes() == state_before
+
+    worktree = tmp_path / "fresh-worktree"
+    subprocess.run(["git", "-C", str(src), "worktree", "add", "-q", "--detach", str(worktree)], check=True)
+    assert not (worktree / ".opencode/skills/ui-clarity").exists()
+    for repo in (src, worktree):
+        doctor = run_doctor(paths, repo=repo, check_opencode_cli=False)
+        assert doctor["ok"], doctor["issues"]
+        assert doctor["info"]["effective_skills"].count("ui-clarity") == 1
+        assert doctor["info"]["installation_profile_skills"] == ["ui-clarity"]
+
+    first_release = paths.current_link.resolve()
+    subprocess.run(["git", "-C", str(src), "commit", "--allow-empty", "-qm", "Upgrade"], check=True)
+    upgrade = install_toolkit(src, paths)
+    assert paths.current_link.resolve() != first_release
+    assert location.resolve() == paths.current_link.resolve() / "skills/profiles/ui/ui-clarity"
+    assert ui_profile()["installation_enabled"]
+    rollback_toolkit(paths, upgrade["backup_id"])
+    assert paths.current_link.resolve() == first_release
+    assert ui_profile()["installation_enabled"]
+
+    run("profile", "disable", "ui")
+    run("profile", "disable", "ui")
+    assert not location.is_symlink()
+    assert not ui_profile()["installation_enabled"]
+    assert os.readlink(local_link) == local_target
+    assert paths.attachments_file.read_bytes() == attachments_before
+    assert "ui-clarity" not in run_doctor(paths, repo=worktree, check_opencode_cli=False)["info"]["effective_skills"]
+    assert "ui-clarity" in run_doctor(paths, repo=src, check_opencode_cli=False)["info"]["effective_skills"]
+
+    run("profile", "enable", "ui")
+    uninstall_toolkit(paths)
+    assert not location.is_symlink()
+    assert local_link.is_symlink()
+
+
+def test_installation_profile_preserves_unowned_and_drifted_skills(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    link = paths.opencode_config_dir / "skills/ui-clarity"
+    target = paths.current_link / "skills/profiles/ui/ui-clarity"
+
+    link.symlink_to(target)
+    with pytest.raises(RuntimeError, match="unowned or drifted"):
+        set_installation_profile(paths, "ui", enabled=True)
+    assert os.readlink(link) == str(target)
+    assert any("leaked into global skills" in issue for issue in run_doctor(paths, check_opencode_cli=False)["issues"])
+
+    link.unlink()
+    set_installation_profile(paths, "ui", enabled=True)
+    link.unlink()
+    issues = run_doctor(paths, check_opencode_cli=False)["issues"]
+    assert any("Missing or drifted installation profile skill" in issue for issue in issues)
+    set_installation_profile(paths, "ui", enabled=True)
+    assert link.resolve() == target.resolve()
+
+    custom_skill = tmp_path / "custom-skill"
+    custom_skill.mkdir()
+    (custom_skill / "SKILL.md").write_text("User skill.\n", encoding="utf-8")
+    accidental = src / ".opencode/skills/ui-clarity"
+    accidental.parent.mkdir(parents=True)
+    accidental.symlink_to(custom_skill)
+    issues = run_doctor(paths, repo=src, check_opencode_cli=False)["issues"]
+    assert any("Duplicate skill IDs" in issue for issue in issues)
+    assert any("leaked into an unmanaged skill path" in issue for issue in issues)
+    accidental.unlink()
+
+    flat_skill = link.with_name("ui-clarity.md")
+    flat_skill.write_text("Unmanaged flat skill.\n", encoding="utf-8")
+    issues = run_doctor(paths, check_opencode_cli=False)["issues"]
+    assert any("Duplicate skill IDs" in issue for issue in issues)
+    assert any(str(flat_skill) in issue for issue in issues)
+
+    link.unlink()
+    link.symlink_to(custom_skill)
+    before = paths.state_file.read_bytes()
+    with pytest.raises(RuntimeError, match="unowned or drifted"):
+        set_installation_profile(paths, "ui", enabled=False)
+    assert os.readlink(link) == str(custom_skill)
+    assert paths.state_file.read_bytes() == before
+    with pytest.raises(RuntimeError, match="unowned or drifted"):
+        install_toolkit(src, paths)
+    with pytest.raises(RuntimeError, match="unowned or drifted"):
+        uninstall_toolkit(paths)
+    assert os.readlink(link) == str(custom_skill)
+
+    link.unlink()
+    skills = paths.opencode_config_dir / "skills"
+    skills.rename(skills.with_name("skills-backup"))
+    skills.symlink_to(custom_skill)
+    with pytest.raises(RuntimeError, match="symlinked parent directory"):
+        set_installation_profile(paths, "ui", enabled=True)
+    assert not (custom_skill / "ui-clarity").exists()
+
+
+@pytest.mark.parametrize("enable", [True, False])
+def test_installation_profile_rollback_on_state_write_failure(tmp_path: Path, monkeypatch, enable: bool):
+    from lib.toolkit import installer
+
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    if not enable:
+        set_installation_profile(paths, "ui", enabled=True)
+    link = paths.opencode_config_dir / "skills/ui-clarity"
+    before = paths.state_file.read_bytes()
+    write = installer._save_json_private
+
+    def fail_after_writing_state(path, state):
+        write(path, state)
+        raise OSError("simulated state write failure")
+
+    monkeypatch.setattr(installer, "_save_json_private", fail_after_writing_state)
+    with pytest.raises(OSError, match="simulated state write failure"):
+        set_installation_profile(paths, "ui", enabled=enable)
+    assert paths.state_file.read_bytes() == before
+    assert link.exists() is not enable
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
 
 
 def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
@@ -494,6 +654,7 @@ def test_install_rolls_back_on_state_write_failure_and_rollback_validates_dir_tr
     with pytest.raises(RuntimeError, match="directory file tree mismatch"):
         rollback_toolkit(paths, res1["backup_id"])
     assert paths.current_link.resolve() == first_release
+    set_installation_profile(paths, "ui", enabled=True)
 
     # Commit v0.2.0 and inject failure on final state_file write -> must roll back current & opencode.json!
     (src_repo / "global" / "AGENTS.md").write_text("# v0.2.0\n", encoding="utf-8")
@@ -514,6 +675,9 @@ def test_install_rolls_back_on_state_write_failure_and_rollback_validates_dir_tr
         install_toolkit(src_repo, paths, ref="v0.2.0")
     assert paths.current_link.resolve() == first_release
     assert json.loads(paths.state_file.read_text(encoding="utf-8"))["release_id"] == res1["release_id"]
+    assert (paths.opencode_config_dir / "skills/ui-clarity").resolve() == (
+        first_release / "skills/profiles/ui/ui-clarity"
+    )
 
 
 def test_cli_attach_supports_all_profiles_and_rejects_traversal(tmp_path: Path):

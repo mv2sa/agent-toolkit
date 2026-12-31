@@ -2,7 +2,7 @@
 
 Most AI coding setups accumulate unmeasured prompts, overlapping skills, and extra agent layers that raise cost without improving outcomes. This toolkit treats agent configuration like production software: every specialist, skill, and model choice must beat the baseline in isolated benchmarks before shipping, and rejected ideas stay blocked in CI.
 
-Curated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 5 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`, `ui`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
+Curated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 5 opt-in domain profiles (`extensions`, `science`, `blender`, `vector`, `ui`), immutable symlink installer with drift checking and rollback, and a hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations).
 
 **[Read Agent Toolkit Field Notes](https://mv2sa.github.io/agent-toolkit/)** for short studies with the numbers, limitations and original evidence. Start with [what a review checklist buys you](https://mv2sa.github.io/agent-toolkit/studies/review-checklist/), or see [how to publish a study](site/README.md).
 
@@ -25,20 +25,21 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit install --dry-run
 ./bin/toolkit install
 
-# 3. Configure default or per-agent models in one command (updates machine.local.jsonc + opencode.json atomically)
+# 3. Optional profiles: list available profiles and where they are enabled
+./bin/toolkit profile list
+# Choose one scope for UI clarity, if wanted:
+# ./bin/toolkit attach --profile ui /path/to/ui-repo  # This checkout only
+# ./bin/toolkit profile enable ui                    # All projects and future worktrees on this installation
+# ./bin/toolkit profile disable ui                   # Undo installation-wide opt-in
+
+# 4. Configure default or per-agent models in one command (updates machine.local.jsonc + opencode.json atomically)
 ./bin/toolkit model
 ./bin/toolkit model set reviewer provider/model#high
 ./bin/toolkit model clear reviewer
 
-# 4. Verify release integrity, config permissions, V2 policies, and skill/agent discovery
+# 5. Verify release integrity, config permissions, V2 policies, and skill/agent discovery
 ./bin/toolkit doctor
-
-# 5. Attach domain skill profiles strictly per repository (works in main checkouts & Git worktrees)
-./bin/toolkit attach --profile science /path/to/science-repo
-./bin/toolkit attach --profile extensions /path/to/extension-repo
-./bin/toolkit attach --profile vector /path/to/brand-repo
-./bin/toolkit attach --profile ui /path/to/ui-repo
-./bin/toolkit doctor --repo /path/to/extension-repo
+# ./bin/toolkit doctor --repo /path/to/ui-repo
 
 # 6. Collect, validate, or locally record PR model & review provenance
 #    (read-only opencode.db + Codex CLI / Antigravity session stores; private 0600 ledger)
@@ -59,6 +60,13 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit rollback
 ./bin/toolkit uninstall --detach-all
 ```
+
+Installation-wide profiles are off by default. Enabling one exposes its skill
+descriptions in all projects on this installation, so OpenCode can load the
+skills for matching tasks without a per-prompt mention. OpenCode still uses its
+normal task relevance, precedence, and permissions. The choice survives upgrades;
+disabling it leaves any explicit checkout attachments in place. Use
+`toolkit profile list` to check both scopes.
 
 ## Lead a roadmap
 

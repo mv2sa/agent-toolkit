@@ -7,11 +7,38 @@ import os
 import stat
 import subprocess
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from .config_merge import redact_text, sha256_file, validate_v2_policies
-from .installer import ToolkitPaths, _load_json, find_attachment_key
+from .installer import (
+    ToolkitPaths,
+    _assert_safe_parent,
+    _enabled_profiles,
+    _installation_profile_links,
+    _load_json,
+    find_attachment_key,
+)
+
+
+def _scan_skill_source(root: Path) -> Iterator[tuple[str, Path]]:
+    for child in sorted(root.iterdir()):
+        if child.name.startswith(".") or child.name == "node_modules":
+            continue
+        if child.suffix == ".md" and child.is_file() and child.name != "SKILL.md":
+            yield child.stem, child
+        elif child.is_dir():
+            yield from _scan_skill_directories(child, depth=1)
+
+
+def _scan_skill_directories(directory: Path, *, depth: int) -> Iterator[tuple[str, Path]]:
+    if (directory / "SKILL.md").is_file():
+        yield directory.name, directory
+    elif depth < 6:
+        for child in sorted(directory.iterdir()):
+            if not child.name.startswith(".") and child.name != "node_modules" and child.is_dir():
+                yield from _scan_skill_directories(child, depth=depth + 1)
 
 
 def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> dict[str, list[str]]:
@@ -28,6 +55,7 @@ def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> 
         for anc in reversed(ancestors):
             search_dirs.append(anc / ".opencode" / "skills")
             search_dirs.append(anc / ".claude" / "skills")
+            search_dirs.append(anc / ".agents" / "skills")
 
     seen_dirs: set[Path] = set()
     for sroot in search_dirs:
@@ -37,9 +65,8 @@ def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> 
         if r in seen_dirs:
             continue
         seen_dirs.add(r)
-        for child in sorted(sroot.iterdir()):
-            if child.is_dir() and (child / "SKILL.md").is_file():
-                found[child.name].append(str(child))
+        for skill_id, source in _scan_skill_source(sroot):
+            found[skill_id].append(str(source))
     return dict(found)
 
 
@@ -206,6 +233,61 @@ def _check_repo_attachments(
                 )
 
 
+def _check_installation_profiles(
+    paths: ToolkitPaths, release_dir: Path, state: dict[str, Any], issues: list[str]
+) -> dict[str, tuple[Path, str]]:
+    healthy = {}
+    try:
+        links = _installation_profile_links(release_dir, paths, _enabled_profiles(state))
+    except (ValueError, RuntimeError) as exc:
+        issues.append(f"Invalid installation profiles: {redact_text(str(exc))}")
+        return healthy
+    managed = state.get("managed_links") or {}
+    for rel, target in links.items():
+        link = paths.opencode_config_dir / rel
+        try:
+            _assert_safe_parent(paths.opencode_config_dir, rel)
+        except RuntimeError as exc:
+            issues.append(str(exc))
+            continue
+        if (
+            managed.get(rel) != str(target)
+            or not link.is_symlink()
+            or os.readlink(link) != str(target)
+            or not (link / "SKILL.md").is_file()
+        ):
+            issues.append(f"Missing or drifted installation profile skill: {rel}")
+            continue
+        healthy[link.name] = (link, str(target))
+    return healthy
+
+
+def _attached_profile_target(link: Path, attachments: dict[str, Any]) -> str | None:
+    rel = f".opencode/skills/{link.name}"
+    check_root = link.parents[2]
+    if link != check_root / rel:
+        return None
+    key = find_attachment_key(attachments, check_root)
+    rec = attachments.get(key)
+    recorded = rec.get("managed_paths") if isinstance(rec, dict) else None
+    meta = recorded.get(rel) if isinstance(recorded, dict) else None
+    if not isinstance(meta, dict) or _validate_attached_rel_path(check_root, rel) is not None:
+        return None
+    target = meta.get("target")
+    if isinstance(target, str) and link.is_symlink() and os.readlink(link) == target:
+        return target
+    return None
+
+
+def _is_managed_profile_overlap(
+    sources: list[str], installed: tuple[Path, str], attached_sources: dict[str, str]
+) -> bool:
+    global_link, target = installed
+    if str(global_link) not in sources:
+        return False
+    return all(source == str(global_link) or attached_sources.get(source) == target for source in sources)
+
+
 def run_doctor(
     paths: ToolkitPaths,
     *,
@@ -293,11 +375,10 @@ def run_doctor(
     # 5. Verify skill isolation & duplicate skill IDs
     effective_skills = discover_effective_skills(paths, repo=repo)
     info["effective_skills"] = sorted(effective_skills.keys())
-    dupes = {k: v for k, v in effective_skills.items() if len(v) > 1}
-    if dupes:
-        issues.append(f"Duplicate skill IDs discovered: {sorted(dupes.keys())}")
+    installation_skills = _check_installation_profiles(paths, release_dir, state, issues)
+    info["installation_profile_skills"] = sorted(installation_skills)
 
-    # Domain skills must NEVER appear globally or in unrelated repos
+    # Domain skills must be intentionally enabled or attached to the checkout.
     domain_skill_names: set[str] = set()
     profiles_dir = release_dir / "skills" / "profiles"
     if profiles_dir.is_dir():
@@ -310,7 +391,7 @@ def run_doctor(
     global_skills_dir = paths.opencode_config_dir / "skills"
     if global_skills_dir.is_dir():
         for child in global_skills_dir.iterdir():
-            if child.name in domain_skill_names:
+            if child.name in domain_skill_names and child.name not in installation_skills:
                 issues.append(f"Domain-profile skill leaked into global skills dir: {child.name}")
 
     try:
@@ -318,28 +399,31 @@ def run_doctor(
     except Exception as exc:
         issues.append(f"attachments.json is not valid JSON: {redact_text(str(exc))}")
         attachments = {}
-    att_key: str | None = None
-    if isinstance(attachments, dict) and repo is not None:
-        safe_attachments = {
-            k: v for k, v in attachments.items() if _is_valid_attachment_key(k)
-        }
-        att_key = find_attachment_key(safe_attachments, repo)
-        att_rec = safe_attachments.get(att_key) if att_key else None
-        raw_profiles = att_rec.get("profiles") if isinstance(att_rec, dict) else None
-        attached_profiles = (
-            {p for p in raw_profiles if _is_valid_profile_id(p)}
-            if isinstance(raw_profiles, list)
-            else set()
+    safe_attachments = {
+        k: v for k, v in attachments.items() if _is_valid_attachment_key(k)
+    } if isinstance(attachments, dict) else {}
+    attached_sources = {}
+    for key in domain_skill_names & effective_skills.keys():
+        for source in effective_skills[key]:
+            target = _attached_profile_target(Path(source), safe_attachments)
+            if target is not None:
+                attached_sources[source] = target
+    dupes = sorted(
+        key for key, sources in effective_skills.items() if len(sources) > 1 and not (
+            key in installation_skills
+            and _is_managed_profile_overlap(sources, installation_skills[key], attached_sources)
         )
-        allowed_domain: set[str] = set()
-        for prof in attached_profiles:
-            pdir = profiles_dir / prof
-            if pdir.is_dir():
-                allowed_domain.update(p.name for p in pdir.iterdir() if p.is_dir())
-        leaked = (set(effective_skills.keys()) & domain_skill_names) - allowed_domain
-        if leaked:
-            issues.append(f"Domain skill(s) leaked into repo {repo}: {sorted(leaked)}")
+    )
+    if dupes:
+        issues.append(f"Duplicate skill IDs discovered: {dupes}")
 
+    for skill in sorted(domain_skill_names & effective_skills.keys()):
+        for source in effective_skills[skill]:
+            global_direct = global_skills_dir / skill
+            if Path(source) != global_direct and source not in attached_sources:
+                issues.append(f"Domain-profile skill leaked into an unmanaged skill path: {source}")
+
+    att_key = find_attachment_key(safe_attachments, repo) if repo is not None else None
     _check_repo_attachments(attachments, issues, repo=repo, att_key=att_key)
 
     # 6. Optional live OpenCode CLI agent & config verification (redacted)
