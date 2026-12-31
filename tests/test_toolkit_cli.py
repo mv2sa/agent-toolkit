@@ -2469,28 +2469,6 @@ def _cli_failure(root: Path, expected: str) -> None:
     assert not proc.stdout.strip()
 
 
-def _commit_all(root: Path, message: str, date: str = "2026-12-01T00:00:00Z", *, init: bool = False) -> None:
-    env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
-    if init:
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env)
-        subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
-        subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env)
-    subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True, env=env)
-
-
-def _cli_failure(root: Path, expected: str) -> None:
-    cli = REPO_ROOT / "bin" / "toolkit"
-    proc = subprocess.run(
-        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root)],
-        capture_output=True, text=True,
-    )
-    assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
-    assert expected in proc.stderr, proc.stderr
-    assert "Traceback" not in proc.stderr
-    assert not proc.stdout.strip()
-
-
 def _fixture_upkeep_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     manifest = _fixture_qualification_manifest()
@@ -2621,7 +2599,7 @@ runs = [["report-rejected", "Rejected"]]
     return root
 
 
-def _tiny_upkeep_root(root: Path, reports: dict[str, dict | None]) -> Path:
+def _tiny_upkeep_root(root: Path, reports: dict[str, Any]) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "manifests").mkdir()
     manifest = _fixture_qualification_manifest()
@@ -2641,7 +2619,7 @@ def _tiny_upkeep_root(root: Path, reports: dict[str, dict | None]) -> Path:
     return root
 
 
-def test_benchmark_upkeep_inventory_and_decision_metadata(tmp_path: Path):
+def test_benchmark_upkeep_inventory_accounting_decisions_and_dispositions(tmp_path: Path):
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report, render_benchmark_upkeep_markdown
 
     root = _fixture_upkeep_repo(tmp_path / "inventory")
@@ -2650,8 +2628,8 @@ def test_benchmark_upkeep_inventory_and_decision_metadata(tmp_path: Path):
     assert report["read_only"] is True
     assert report["scope"]["live_calls"] == "none"
     assert report["scope"]["manual_entry_required"] is False
+    assert report["scope"]["recommendations_advisory"] is True
     assert report["scope"]["unknowns_are_null_not_zero"] is True
-    assert "follow-up" in report["scope"]["follow_up_scope"]
     assert report["scope"]["revision"] == subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=root, text=True
     ).strip()
@@ -2671,46 +2649,113 @@ def test_benchmark_upkeep_inventory_and_decision_metadata(tmp_path: Path):
     assert zero["recorded_at"] == {
         "status": "known", "date": "2026-12-01", "source": "summary.timestamp"
     }
+    assert zero["inference"]["status"] == "known"
+    assert zero["inference"]["estimated_usd"] == 0.0
+    assert zero["inference"]["trials"] == 2
+    assert zero["estimated_savings"]["status"] == "known" and zero["estimated_savings"]["usd"] == 0.0
+    assert zero["regressions_caught"]["status"] == "known"
+    assert zero["regressions_caught"]["count"] == 0
+    assert zero["disposition"]["action"] == "keep_evidence" and zero["disposition"]["advisory"] is True
     assert zero["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
     assert zero["development_upkeep"]["recorded_changes"]["status"] == "known"
     assert zero["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
     assert zero["development_upkeep"]["recorded_changes"]["post_publication_commits"] == 1
     assert zero["decision"]["qualification_decisions"][0]["id"] == "fixture-qualified"
     assert zero["last_decision_informed"]["status"] == "known"
+
+    unknown = by_id["report-unknown"]
+    assert unknown["inference"]["status"] == "unknown"
+    assert unknown["inference"]["estimated_usd"] is None
+    assert unknown["inference"]["trials"] == 1
+    assert unknown["estimated_savings"]["status"] == "unknown" and unknown["estimated_savings"]["usd"] is None
+    assert unknown["regressions_caught"]["status"] == "unknown"
+    assert unknown["regressions_caught"]["count"] is None
+    assert unknown["disposition"]["action"] == "reassess_bounded"
+
+    maintainer = by_id["report-maintainer"]
+    assert maintainer["inference"]["status"] == "known"
+    assert maintainer["inference"]["estimated_usd"] == 0.00001
+    assert maintainer["inference"]["trials"] == 2
+    assert maintainer["estimated_savings"]["usd"] == 0.00002
+    assert maintainer["regressions_caught"]["status"] == "partial"
+    assert maintainer["regressions_caught"]["count"] == 1
+    assert maintainer["disposition"]["action"] == "reassess_bounded"
+
+    mixed = by_id["report-mixed"]
+    assert mixed["inference"]["status"] == "known"
+    assert mixed["inference"]["estimated_usd"] == 5.0
+    assert mixed["inference"]["basis"] == "sum(arms[].total_billed_usd)"
+    assert mixed["inference"]["trials"] == 2
+    assert mixed["inference"]["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": None,
+    }
+    assert mixed["regressions_caught"]["status"] == "partial"
+    assert mixed["disposition"]["action"] == "needs_decision_link"
+
     rejected = by_id["report-rejected"]
+    assert rejected["inference"]["status"] == "unknown"
+    assert rejected["inference"]["estimated_usd"] is None
     assert rejected["recorded_at"] == {
         "status": "known", "date": "2026-11-30", "source": "git.first_report_change_date"
     }
     assert rejected["runner"]["path"] == "configs/shared-runner.txt"
     assert rejected["development_upkeep"]["recorded_changes"]["first_change_date"] == "2026-11-30"
-    assert rejected["decision"]["qualification_decisions"][0]["state"] == "rejected"
+    assert rejected["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 1
+    assert rejected["regressions_caught"]["status"] == "known"
+    assert rejected["regressions_caught"]["count"] == 2
+    assert rejected["disposition"]["action"] == "assess_suite"
+    assert rejected["disposition"]["advisory"] is True
+    assert "does not establish suite retirement" in rejected["disposition"]["basis"][0]
+
     unlinked = by_id["report-unlinked"]
+    assert unlinked["inference"]["estimated_usd"] is None
     assert unlinked["decision"]["field_notes"] is None
+    assert unlinked["regressions_caught"]["status"] == "unknown"
+    assert unlinked["regressions_caught"]["count"] is None
     assert unlinked["last_decision_informed"]["status"] == "unknown"
-    for entry in report["reports"]:
-        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
-            assert removed not in entry
-        for relative in entry["paths"].values():
-            if relative:
-                assert (root / relative).is_file()
-    for family in report["families"]:
-        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
-            assert removed not in family
-        assert family["frequency"]["recorded_runs"] >= 1
-        assert family["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
-    family_runs = [run for family in report["families"] for run in family["runs"]]
-    assert len(family_runs) == len(report["reports"])
-    assert set(family_runs) == set(by_id)
+    assert unlinked["disposition"]["action"] == "needs_decision_link"
+
+    totals = report["totals"]
+    inference = totals["inference"]
+    assert inference["reports_with_known_total"] == 3
+    assert inference["reports_with_partial_total"] == 0
+    assert inference["reports_with_unknown_total"] == 3
+    assert inference["known_estimated_usd"] == 5.00001
+    assert inference["partial_recorded_usd"] is None
+    assert inference["explicit_zero_cost_reports"] == ["report-zero"]
+    assert set(inference["unknown_cost_reports"]) == {"report-unknown", "report-rejected", "report-unlinked"}
+    assert inference["trials_where_recorded"] == 7
+    assert set(inference["reports_with_trials"]) == {
+        "report-maintainer", "report-mixed", "report-zero", "report-unknown"
+    }
+    assert totals["estimated_savings"]["known_reports"] == 2
+    assert totals["estimated_savings"]["unknown_reports"] == 4
+    assert totals["estimated_savings"]["recorded_usd"] == 0.00002
+    assert totals["estimated_savings"]["explicit_zero_savings_reports"] == ["report-zero"]
+    expected_dispositions = {
+        "keep_evidence": 1, "reassess_bounded": 2, "assess_suite": 1,
+        "freeze_evidence": 0, "needs_decision_link": 2,
+    }
+    assert totals["report_dispositions"] == expected_dispositions
+    assert totals["family_dispositions"] == expected_dispositions
+    assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
+
     families = {entry["id"]: entry for entry in report["families"]}
     assert families["zero"]["last_decision_informed"]["ids"] == ["fixture-qualified"]
     assert families["rejected"]["suite_disposition"] is None
+    assert families["rejected"]["disposition"]["action"] == "assess_suite"
+    family_runs = [run for family in report["families"] for run in family["runs"]]
+    assert len(family_runs) == len(report["reports"])
+    assert set(family_runs) == set(by_id)
 
     markdown = render_benchmark_upkeep_markdown(report)
-    assert "Benchmark upkeep inventory" in markdown
+    assert "Benchmark upkeep summary" in markdown
     assert "Advisory read-only" in markdown and "No live calls" in markdown
-    assert "| zero | 1 |" in markdown
-    assert "dependent follow-up PR" in markdown
-    assert "Estimated savings" not in markdown and "freeze_evidence" not in markdown
+    assert "| zero | keep_evidence |" in markdown and "$0.0000" in markdown
+    assert "| maintainer | reassess_bounded |" in markdown and "$0.000010" in markdown
+    assert "| rejected | assess_suite |" in markdown
+    assert "3 complete reports; 0 partial reports" in markdown
+    assert "Recommendation meanings (advisory)" in markdown
 
     cli = REPO_ROOT / "bin" / "toolkit"
     js = subprocess.run(
@@ -2892,6 +2937,20 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
             "track2_trials[0].outcome must be a string",
         ),
         (
+            "summary-track1-array-arm",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track1_trials": [{"arm": ["a"]}]}', encoding="utf-8"
+            ),
+            "track1_trials[0].arm must be a string",
+        ),
+        (
+            "summary-track1-float-attempts",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track1_trials": [{"attempts": 1.5}]}', encoding="utf-8"
+            ),
+            "track1_trials[0].attempts must be a non-negative integer",
+        ),
+        (
             "summary-outcome-array",
             lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
                 '{"trials": [{"outcome": ["pass"]}]}', encoding="utf-8"
@@ -2990,6 +3049,83 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
             "report-zero/summary.json.trials[0].trial_name must be a string",
         ),
         (
+            "summary-integrity-ok-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"integrity_ok": "yes"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.integrity_ok must be a boolean",
+        ),
+        (
+            "summary-dataset-polluted-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"dataset_polluted": "false"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.dataset_polluted must be a boolean",
+        ),
+        (
+            "summary-nested-coverage-failed-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"v4": {"coverage_failed": "false"}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.v4.coverage_failed must be a boolean",
+        ),
+        (
+            "summary-nested-integrity-errors-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"summary": {"integrity_errors": "bad"}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.summary.integrity_errors must be an array of strings",
+        ),
+        (
+            "summary-integrity-errors-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"integrity_errors": "bad"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.integrity_errors must be an array of strings",
+        ),
+        (
+            "summary-infra-float",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"infra": 1.5}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.infra must be a non-negative integer",
+        ),
+        (
+            "summary-nested-infra-float",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"v4": {"infra_errors": 1.5}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.v4.infra_errors must be a non-negative integer",
+        ),
+        (
+            "summary-savings-string",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"estimated_savings_usd": "lots"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.estimated_savings_usd must be a non-negative number",
+        ),
+        (
+            "summary-stage-slots",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"v4": {"slots": 1.5}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.v4.slots must be a non-negative integer",
+        ),
+        (
+            "summary-canary-attempted",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"canary": {"attempted": -1}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.canary.attempted must be a non-negative integer",
+        ),
+        (
+            "summary-arm-pricing-flag",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"arms": {"a": {"total_billed_usd": 1, "unpriced_models": "bad"}}}', encoding="utf-8"
+            ),
+            "arms.a.unpriced_models must be an array of strings",
+        ),
+        (
             "study-field",
             lambda r: (
                 (r / "site" / "studies").mkdir(),
@@ -3015,6 +3151,12 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
         mutate(broken)
         _commit_all(broken, f"malformed {name}", "2026-12-03T00:00:00Z")
         _cli_failure(broken, expected)
+
+    derived_overflow = _tiny_upkeep_root(
+        tmp_path / "derived-overflow",
+        {"derived-overflow": {"arms": {"a": {"avg_cost_usd": 1.0, "scored": 10**400}}}},
+    )
+    _cli_failure(derived_overflow, "derived arms cost product is not finite")
 
     # Huge integer counts are accepted without float conversion or overflow crashes.
     huge_counts = _tiny_upkeep_root(
@@ -3068,9 +3210,15 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
     paired_family = next(f for f in two_run_json["families"] if f["id"] == "paired")
     expected_meta = {"value": "freeze", "source": "site/studies/freeze.toml"}
     assert paired_family["suite_disposition"] == expected_meta
+    assert paired_family["disposition"]["action"] == "freeze_evidence"
+    assert paired_family["disposition"]["advisory"] is True
+    assert "site/studies/freeze.toml" in paired_family["disposition"]["basis"][0]
     by_id = {entry["id"]: entry for entry in two_run_json["reports"]}
     for sibling in ("run-one", "run-two"):
         assert by_id[sibling]["decision"]["suite_disposition"] == expected_meta
+        assert by_id[sibling]["disposition"]["action"] == "freeze_evidence"
+        assert by_id[sibling]["disposition"]["advisory"] is True
+        assert "site/studies/freeze.toml" in by_id[sibling]["disposition"]["basis"][0]
 
     # Field Notes links resolve at family scope; nested studies ignored; stale fragments fail.
     fields_root = _fixture_upkeep_repo(tmp_path / "fields")
@@ -3202,13 +3350,1110 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
     assert unicode_entry["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
 
 
-def test_benchmark_upkeep_real_repository_inventory():
+def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisions(tmp_path: Path):
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report, render_benchmark_upkeep_markdown
+
+    partial = _tiny_upkeep_root(
+        tmp_path / "partial",
+        {"partial-zero": {"trials": [{"billed_usd": 0.0}, {"outcome": "pass"}]}},
+    )
+    report = build_benchmark_upkeep_report(partial)
+    entry = report["reports"][0]
+    assert entry["inference"]["status"] == "partial"
+    assert entry["inference"]["estimated_usd"] == 0.0
+    inference = report["totals"]["inference"]
+    assert inference["reports_with_known_total"] == 0
+    assert inference["reports_with_partial_total"] == 1
+    assert inference["partial_recorded_usd"] == 0.0
+    assert inference["explicit_zero_cost_reports"] == []
+    assert inference["partial_cost_reports"] == ["partial-zero"]
+    assert inference["unknown_cost_reports"] == []
+    assert "0 complete reports; 1 partial reports record $0.0000 subtotal" in render_benchmark_upkeep_markdown(report)
+
+    all_unknown = _tiny_upkeep_root(tmp_path / "unknown-trials", {"only": {"model": "provider/m#high"}})
+    report_unknown = build_benchmark_upkeep_report(all_unknown)
+    assert report_unknown["reports"][0]["inference"]["trials"] is None
+    assert report_unknown["families"][0]["inference"]["trials"] is None
+    assert report_unknown["totals"]["inference"]["trials_where_recorded"] is None
+
+    zero_trials = _tiny_upkeep_root(tmp_path / "zero-trials", {"only": {"total_trials": 0}})
+    report_zero = build_benchmark_upkeep_report(zero_trials)
+    assert report_zero["reports"][0]["inference"]["trials"] == 0
+    assert report_zero["families"][0]["inference"]["trials"] == 0
+    assert report_zero["totals"]["inference"]["trials_where_recorded"] == 0
+
+    cost_cases = _tiny_upkeep_root(
+        tmp_path / "cost-cases",
+        {
+            "derived": {"arms": {"a": {"avg_cost_usd": 1.0, "scored": 2}}},
+            "declared": {"total_trials": 3, "trials": [{"billed_usd": 1.0}]},
+            "flagged": {"trials": [
+                {"billed_usd": 1.0, "unpriced_models": ["provider/model"]}, {"billed_usd": 2.0}
+            ]},
+            "flagged-summary": {
+                "grand_total_billed_usd": 1.0,
+                "integrity_errors": ["Unpriced model(s) ['provider/model'] in arm/task"],
+            },
+            "flagged-grand-zero": {
+                "grand_total_billed_usd": 0.0,
+                "trials": [{"billed_usd": 0.0, "telemetry_ok": False}],
+            },
+            "flagged-arms": {
+                "arms": {"a": {"total_billed_usd": 5.0, "scored": 1}},
+                "trials": [
+                    {"billed_usd": 1.0, "unpriced_models": ["provider/model"]},
+                    {"billed_usd": 2.0},
+                ],
+            },
+        },
+    )
+    cost_build = build_benchmark_upkeep_report(cost_cases)
+    cost_reports = {e["id"]: e for e in cost_build["reports"]}
+    derived = cost_reports["derived"]["inference"]
+    assert derived["status"] == "partial" and derived["estimated_usd"] == 2.0
+    assert any("derived from scored-only" in note for note in derived["notes"])
+    declared = cost_reports["declared"]["inference"]
+    assert declared["status"] == "partial" and declared["trials"] == 3
+    assert any("1 of 3 declared attempts" in note for note in declared["notes"])
+    flagged = cost_reports["flagged"]["inference"]
+    assert flagged["status"] == "partial" and flagged["estimated_usd"] == 2.0
+    assert any("no usable cost" in note for note in flagged["notes"])
+    flagged_summary = cost_reports["flagged-summary"]["inference"]
+    assert flagged_summary["status"] == "partial" and flagged_summary["estimated_usd"] == 1.0
+    assert any("integrity_errors" in note for note in flagged_summary["notes"])
+    flagged_grand = cost_reports["flagged-grand-zero"]["inference"]
+    assert flagged_grand["status"] == "partial" and flagged_grand["estimated_usd"] == 0.0
+    assert any("unpriced models or missing telemetry" in note for note in flagged_grand["notes"])
+    flagged_arms = cost_reports["flagged-arms"]["inference"]
+    assert flagged_arms["status"] == "partial" and flagged_arms["estimated_usd"] is not None
+    assert any("unpriced models or missing telemetry" in note for note in flagged_arms["notes"])
+    assert cost_build["totals"]["inference"]["explicit_zero_cost_reports"] == []
+    assert {
+        "derived", "declared", "flagged", "flagged-summary", "flagged-grand-zero", "flagged-arms"
+    } <= set(cost_build["totals"]["inference"]["partial_cost_reports"])
+
+    unrecognized = _tiny_upkeep_root(
+        tmp_path / "unrecognized-regressions", {"unrecognized": {"mystery_key": True}}
+    )
+    unrecognized_report = build_benchmark_upkeep_report(unrecognized)
+    assert unrecognized_report["reports"][0]["regressions_caught"]["status"] == "unknown"
+    assert unrecognized_report["reports"][0]["regressions_caught"]["count"] is None
+
+    overflow = _tiny_upkeep_root(
+        tmp_path / "overflow-aggregate",
+        {
+            "a": {"grand_total_billed_usd": 1e308},
+            "b": {"grand_total_billed_usd": 1e308},
+        },
+    )
+    with pytest.raises(ValueError, match="aggregate is not finite"):
+        build_benchmark_upkeep_report(overflow)
+
+    same_day = tmp_path / "same-day"
+    (same_day / "manifests").mkdir(parents=True)
+    manifest = _fixture_qualification_manifest()
+    manifest["agents"], manifest["mcp_servers"] = [], []
+    manifest["skills"] = manifest["skills"][:2]
+    summaries = {
+        "alpha": {"timestamp": "2026-12-01T00:00:00Z", "arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}},
+        "beta": {"arms": {"a": {"total_billed_usd": 2.0, "scored": 1}}},
+    }
+    for name, qualification in zip(("alpha", "beta"), manifest["skills"]):
+        qualification["id"] = name
+        qualification["qualification"]["evidence"] = [f"benchmarks/reports/{name}/report.md"]
+        directory = same_day / "benchmarks" / "reports" / name
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text("# report\n", encoding="utf-8")
+        (directory / "summary.json").write_text(json.dumps(summaries[name]), encoding="utf-8")
+    (same_day / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (same_day / "site").mkdir()
+    (same_day / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "same"\ntitle = "Same"\ntopic = "Test"\n'
+        'decision = "Grouped"\ndecision_detail = "Same day"\n'
+        'runs = [["alpha", "Alpha"], ["beta", "Beta"]]\n',
+        encoding="utf-8",
+    )
+    _commit_all(same_day, "same day", init=True)
+    same_report = build_benchmark_upkeep_report(same_day)
+    family = same_report["families"][0]
+    last = family["last_decision_informed"]
+    assert last["status"] == "known" and last["date"] == "2026-12-30"
+    assert last["ids"] == ["alpha", "beta"]
+    assert last["states"] == ["maintainer_exception", "qualified"]
+    assert family["inference"]["known_estimated_usd"] == 3.0
+    assert family["inference"]["partial_recorded_usd"] is None
+    # In incomplete (shallow) history, beta has no timestamp and cannot outrank dated alpha for latest cost.
+    same_shallow = tmp_path / "same-shallow"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{same_day}", str(same_shallow)],
+        check=True,
+    )
+    shallow_family = build_benchmark_upkeep_report(same_shallow)["families"][0]
+    assert shallow_family["estimated_savings"]["latest_recorded_run_cost"] == {
+        "report": "alpha", "usd": 1.0, "status": "known"
+    }
+
+    # Explicit suite-level evidence can report a freeze even without explanatory text; capability rejection alone cannot.
+    frozen = _tiny_upkeep_root(tmp_path / "frozen", {"suite-frozen": {"model": "provider/m#high"}})
+    (frozen / "site").mkdir()
+    (frozen / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "frozen"\ntitle = "Frozen"\ntopic = "Test"\n'
+        'suite_disposition = "freeze"\nruns = [["suite-frozen", "Frozen"]]\n',
+        encoding="utf-8",
+    )
+    _commit_all(frozen, "explicit freeze", "2026-12-02T00:00:00Z")
+    frozen_report = build_benchmark_upkeep_report(frozen)
+    frozen_family = frozen_report["families"][0]
+    frozen_entry = frozen_report["reports"][0]
+    assert frozen_family["disposition"]["action"] == "freeze_evidence"
+    assert frozen_family["disposition"]["advisory"] is True
+    assert "explicit suite-level evidence" in frozen_family["disposition"]["basis"][0]
+    assert frozen_family["suite_disposition"] == {
+        "value": "freeze", "source": "site/archive.toml#frozen"
+    }
+    assert frozen_entry["disposition"]["action"] == "freeze_evidence"
+    assert frozen_entry["decision"]["field_notes"] is None
+    assert frozen_entry["decision"]["suite_disposition"] == {
+        "value": "freeze", "source": "site/archive.toml#frozen"
+    }
+
+    counts_root = _tiny_upkeep_root(
+        tmp_path / "counts",
+        {
+            "harbor-arms": {
+                "integrity_ok": True, "integrity_errors": [], "total_trials": 3,
+                "arms": {"treatment": {
+                    "total_attempts": 3, "scored": 2, "infra_errors": 1,
+                    "total_billed_usd": 5.0,
+                }},
+            },
+            "two-track": {
+                "total_trials": 5,
+                "track1_by_arm": {"a": {"total_billed_usd": 1.0, "valid_n": 1, "infra_errors": 0}},
+                "track2_by_arm": {"a": {"total_combined_usd": 2.0, "valid_n": 1, "infra_errors": 0}},
+                "track2_trials": [{"author_billed_usd": 0.5}],
+            },
+            "harbor-rows": {
+                "integrity_ok": True, "integrity_errors": [], "total_trials": 3,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
+                    {"outcome": "infra", "cost_usd": 2.0},
+                ],
+            },
+            "n-plus-infra": {
+                "arms": {"treatment": {"n": 2, "infra": 1, "total_billed_usd": 3.0}},
+            },
+            "rows-over-incomplete-arm": {
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "cost_usd": 1.0},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-over-incomplete-arm-counts": {
+                "grand_total_billed_usd": 9.0,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "cost_usd": 2.0},
+                    {"outcome": "pass", "cost_usd": 3.0},
+                ],
+                "arms": {"treatment": {"scored": 2}},
+            },
+            "passed-only-rows-over-incomplete-arm-counts": {
+                "trials": [
+                    {"passed": True, "cost_usd": 1.0},
+                    {"passed": True, "cost_usd": 2.0},
+                    {"passed": True, "cost_usd": 3.0},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-mixed-priced-rows": {
+                "grand_total_billed_usd": 4.0,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "telemetry_ok": False},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-zero-priced-rows": {
+                "grand_total_billed_usd": 0.0,
+                "trials": [
+                    {"outcome": "pass", "telemetry_ok": False},
+                    {"outcome": "fail", "unpriced_models": ["provider/model"]},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-full-priced-rows-costless-arm": {
+                "grand_total_billed_usd": 9.0,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 0.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-costless-arm-no-rows": {
+                "grand_total_billed_usd": 9.0,
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-genuine-zero-arm-pricing": {
+                "grand_total_billed_usd": 9.0,
+                "arms": {
+                    "treatment": {
+                        "total_attempts": 2, "scored": 2, "total_billed_usd": 0.0,
+                    },
+                },
+            },
+            "grand-total-missing-row-pricing": {
+                "grand_total_billed_usd": 9.0,
+                "trials": [
+                    {"outcome": "pass"},
+                    {"outcome": "fail"},
+                ],
+            },
+            "grand-total-track1-costless-arm": {
+                "grand_total_billed_usd": 9.0,
+                "track1_by_arm": {"a": {"total_attempts": 2, "valid_n": 2}},
+                "track2_by_arm": {},
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
+                ],
+            },
+            "grand-total-track2-costless-arm": {
+                "grand_total_billed_usd": 9.0,
+                "track1_by_arm": {},
+                "track2_by_arm": {"a": {"total_attempts": 2, "valid_n": 2}},
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
+                ],
+            },
+            "grand-total-row-scope-mismatch": {
+                "grand_total_billed_usd": 8.0,
+                "total_trials": 3,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 3.0},
+                    {"outcome": "fail", "cost_usd": 5.0},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-missing-row-scope": {
+                "grand_total_billed_usd": 8.0,
+            },
+        },
+    )
+    counts_build = build_benchmark_upkeep_report(counts_root)
+    counts_reports = {entry["id"]: entry for entry in counts_build["reports"]}
+    harbor_inf = counts_reports["harbor-arms"]["inference"]
+    assert harbor_inf["status"] == "known" and harbor_inf["estimated_usd"] == 5.0
+    assert harbor_inf["counts"] == {"declared": 3, "attempted": 3, "valid": 2, "priced": 3}
+    harbor_reg = counts_reports["harbor-arms"]["regressions_caught"]
+    assert any(
+        item.get("signal") == "infrastructure_errors"
+        and item.get("field") == "arms.treatment.infra_errors"
+        and item.get("count") == 1
+        for item in harbor_reg["items"]
+    )
+    track_inf = counts_reports["two-track"]["inference"]
+    assert track_inf["status"] == "partial"
+    assert track_inf["trials"] == 5
+    assert track_inf["estimated_usd"] == 1.5
+    assert track_inf["counts"] == {"declared": 5, "attempted": 2, "valid": 2, "priced": 2}
+    assert any("2 of 5 declared attempts" in note for note in track_inf["notes"])
+    assert "author_billed_usd" in track_inf["basis"]
+    rows_inf = counts_reports["harbor-rows"]["inference"]
+    assert rows_inf["status"] == "known" and rows_inf["estimated_usd"] == 5.0
+    assert rows_inf["counts"] == {"declared": 3, "attempted": 3, "valid": 2, "priced": 3}
+    n_infra_inf = counts_reports["n-plus-infra"]["inference"]
+    assert n_infra_inf["counts"] == {"declared": None, "attempted": 3, "valid": 2, "priced": 3}
+    rows_over_arm = counts_reports["rows-over-incomplete-arm"]["inference"]
+    assert rows_over_arm["status"] == "known" and rows_over_arm["estimated_usd"] == 3.0
+    assert rows_over_arm["counts"] == {
+        "declared": None, "attempted": 3, "valid": 3, "priced": 3,
+    }
+    grand_over_incomplete_arm = counts_reports[
+        "grand-total-over-incomplete-arm-counts"
+    ]["inference"]
+    assert grand_over_incomplete_arm["status"] == "known"
+    assert grand_over_incomplete_arm["estimated_usd"] == 9.0
+    assert grand_over_incomplete_arm["counts"] == {
+        "declared": None, "attempted": 3, "valid": 3, "priced": 3,
+    }
+    passed_only = counts_reports[
+        "passed-only-rows-over-incomplete-arm-counts"
+    ]["inference"]
+    assert passed_only["counts"] == {
+        "declared": None, "attempted": 3, "valid": None, "priced": 3,
+    }
+    grand_mixed_pricing = counts_reports["grand-total-mixed-priced-rows"]["inference"]
+    assert grand_mixed_pricing["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 1,
+    }
+    assert grand_mixed_pricing["estimated_usd"] == 4.0
+    assert grand_mixed_pricing["basis"] == "summary.grand_total_billed_usd"
+    grand_zero_pricing = counts_reports["grand-total-zero-priced-rows"]["inference"]
+    assert grand_zero_pricing["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 0,
+    }
+    assert grand_zero_pricing["estimated_usd"] == 0.0
+    assert grand_zero_pricing["basis"] == "summary.grand_total_billed_usd"
+    grand_full_costless_arm = counts_reports[
+        "grand-total-full-priced-rows-costless-arm"
+    ]["inference"]
+    assert grand_full_costless_arm["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 2,
+    }
+    assert grand_full_costless_arm["estimated_usd"] == 9.0
+    assert grand_full_costless_arm["basis"] == "summary.grand_total_billed_usd"
+    costless_arm_without_rows = counts_reports[
+        "grand-total-costless-arm-no-rows"
+    ]["inference"]
+    assert costless_arm_without_rows["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": None,
+    }
+    assert costless_arm_without_rows["estimated_usd"] == 9.0
+    assert costless_arm_without_rows["basis"] == "summary.grand_total_billed_usd"
+    genuine_zero_arm = counts_reports[
+        "grand-total-genuine-zero-arm-pricing"
+    ]["inference"]
+    assert genuine_zero_arm["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 2,
+    }
+    assert genuine_zero_arm["estimated_usd"] == 9.0
+    assert genuine_zero_arm["basis"] == "summary.grand_total_billed_usd"
+    missing_row_pricing = counts_reports[
+        "grand-total-missing-row-pricing"
+    ]["inference"]
+    assert missing_row_pricing["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": None,
+    }
+    assert missing_row_pricing["estimated_usd"] == 9.0
+    assert missing_row_pricing["basis"] == "summary.grand_total_billed_usd"
+    for track_id in (
+        "grand-total-track1-costless-arm",
+        "grand-total-track2-costless-arm",
+    ):
+        track_count_conflict = counts_reports[track_id]["inference"]
+        assert track_count_conflict["counts"] == {
+            "declared": None, "attempted": 2, "valid": 2, "priced": 2,
+        }
+        assert track_count_conflict["estimated_usd"] == 9.0
+        assert track_count_conflict["basis"] == "summary.grand_total_billed_usd"
+    mismatched_grand_scope = counts_reports["grand-total-row-scope-mismatch"]["inference"]
+    assert mismatched_grand_scope["counts"] == {
+        "declared": 3, "attempted": 2, "valid": 2, "priced": None,
+    }
+    assert mismatched_grand_scope["estimated_usd"] == 8.0
+    assert mismatched_grand_scope["basis"] == "summary.grand_total_billed_usd"
+    missing_grand_scope = counts_reports["grand-total-missing-row-scope"]["inference"]
+    assert missing_grand_scope["counts"] == {
+        "declared": None, "attempted": None, "valid": None, "priced": None,
+    }
+    assert missing_grand_scope["estimated_usd"] == 8.0
+    assert missing_grand_scope["basis"] == "summary.grand_total_billed_usd"
+
+    nested = _tiny_upkeep_root(tmp_path / "nested", {"parent": {"model": "provider/m#high"}, "parent/child": None})
+    nested_report = build_benchmark_upkeep_report(nested)
+    nested_by_id = {entry["id"]: entry for entry in nested_report["reports"]}
+    assert nested_by_id["parent/child"]["family"] == "parent"
+    assert nested_by_id["parent/child"]["decision"]["field_notes"] is None
+    assert nested_report["families"][0]["runs"] == ["parent", "parent/child"]
+    assert nested_report["families"][0]["disposition"]["action"] == "needs_decision_link"
+
+    unpriced = _tiny_upkeep_root(
+        tmp_path / "unpriced",
+        {
+            "grand": {"grand_total_billed_usd": 0.0, "unpriced_trigger_attempts": [{"task": "T1"}]},
+            "trials": {"trials": [{"billed_usd": 1.0}], "unpriced_trigger_attempts": [{"task": "T1"}]},
+            "track": {
+                "track1_by_arm": {"a": {"total_billed_usd": 1.0, "valid_n": 1}},
+                "track2_by_arm": {"a": {"total_combined_usd": 0.0, "valid_n": 1}},
+                "unpriced_trigger_attempts": [{"task": "T1"}],
+            },
+            "arms": {
+                "arms": {"a": {"total_billed_usd": 1.0, "scored": 1}},
+                "unpriced_trigger_attempts": [{"task": "T1"}],
+            },
+        },
+    )
+    unpriced_report = build_benchmark_upkeep_report(unpriced)
+    for item in unpriced_report["reports"]:
+        assert item["inference"]["status"] == "partial"
+        assert any("unpriced" in note for note in item["inference"]["notes"])
+    assert unpriced_report["totals"]["inference"]["explicit_zero_cost_reports"] == []
+    assert set(unpriced_report["totals"]["inference"]["partial_cost_reports"]) == {
+        "grand", "trials", "track", "arms"
+    }
+    assert unpriced_report["totals"]["inference"]["reports_with_known_total"] == 0
+
+    incomplete = _tiny_upkeep_root(
+        tmp_path / "incomplete-arms",
+        {"arms-gap": {"arms": {"control": {"total_billed_usd": 0, "scored": 1}, "treatment": {}}}},
+    )
+    gap = build_benchmark_upkeep_report(incomplete)["reports"][0]
+    assert gap["inference"]["status"] == "partial"
+    assert gap["inference"]["estimated_usd"] == 0.0
+    assert any("arms have no total cost" in note for note in gap["inference"]["notes"])
+
+    partial_signal = _tiny_upkeep_root(
+        tmp_path / "partial-signal", {"partial-signal": {"unknown_shape": True}}
+    )
+    manifest_path = partial_signal / "manifests" / "skill-decisions.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["agents"][1]["qualification"]["evidence"] = ["benchmarks/reports/partial-signal/report.md"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _commit_all(partial_signal, "linked partial signal", "2026-12-02T00:00:00Z")
+    partial_signal_report = build_benchmark_upkeep_report(partial_signal)
+    assert partial_signal_report["reports"][0]["regressions_caught"]["status"] == "partial"
+    assert partial_signal_report["families"][0]["regressions_caught"]["status"] == "partial"
+    assert "1 partial" in render_benchmark_upkeep_markdown(partial_signal_report)
+
+    mixed_family = _tiny_upkeep_root(
+        tmp_path / "mixed-family",
+        {
+            "known-cost": {"arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}},
+            "unknown-cost": {"model": "provider/m#high"},
+        },
+    )
+    (mixed_family / "site").mkdir()
+    (mixed_family / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "mixed"\ntitle = "Mixed"\ntopic = "Test"\n'
+        'decision = "Keep partial visible"\ndecision_detail = "Unknown member"\n'
+        'runs = [["known-cost", "Known"], ["unknown-cost", "Unknown"]]\n',
+        encoding="utf-8",
+    )
+    _commit_all(mixed_family, "add archive", "2026-12-02T00:00:00Z")
+    mixed_report = build_benchmark_upkeep_report(mixed_family)
+    mixed_entry = mixed_report["families"][0]
+    assert mixed_entry["inference"]["status"] == "partial"
+    assert mixed_entry["inference"]["known_estimated_usd"] == 1.0
+    assert mixed_entry["inference"]["partial_recorded_usd"] is None
+    assert "$1.0000 (partial; 1 unknown report)" in render_benchmark_upkeep_markdown(mixed_report)
+
+
+def test_benchmark_upkeep_priced_count_precedence_matrix(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    paths = ("arms", "track1", "track2", "mixed_gaia")
+    aggregate_states = ("missing", "partial", "full")
+    trial_states = (
+        "complete",
+        "partial",
+        "explicit_unpriced_zero",
+        "explicit_zero_cost",
+        "absent",
+        "mismatched",
+    )
+
+    def make_summary(
+        path: str,
+        aggregate: str,
+        trial_evidence: str,
+        *,
+        aggregate_attempts: int = 3,
+        include_grand_total: bool = True,
+        aggregate_cost: float = 3.0,
+    ) -> dict[str, Any]:
+        summary: dict[str, Any] = {"total_trials": 3}
+        if include_grand_total:
+            summary["grand_total_billed_usd"] = 9.0
+
+        if path == "track1":
+            t1_count, t2_count = aggregate_attempts, 0
+        elif path == "track2":
+            t1_count, t2_count = 0, aggregate_attempts
+        elif path == "mixed_gaia":
+            t1_count = (aggregate_attempts + 1) // 2
+            t2_count = aggregate_attempts // 2
+        else:
+            t1_count, t2_count = 0, 0
+        arm_names = [f"arm-{index}" for index in range(aggregate_attempts)]
+
+        def arm_leaf(index: int) -> dict[str, Any]:
+            leaf: dict[str, Any] = {"total_attempts": 1, "scored": 1}
+            if aggregate == "full" or (aggregate == "partial" and index == 0):
+                leaf["total_billed_usd"] = aggregate_cost
+            return leaf
+
+        if path == "arms":
+            summary["arms"] = {
+                name: arm_leaf(index) for index, name in enumerate(arm_names)
+            }
+        elif path in ("track1", "mixed_gaia"):
+            summary["track1_by_arm"] = {
+                name: arm_leaf(index)
+                for index, name in enumerate(arm_names[:t1_count])
+            }
+            summary["track2_by_arm"] = {
+                name: {"total_attempts": 1, "valid_n": 1}
+                for name in arm_names[t1_count:t1_count + t2_count]
+            }
+            if aggregate == "full" and t2_count:
+                summary["track2_trials"] = [
+                    {
+                        "arm": name,
+                        "author_billed_usd": aggregate_cost,
+                    }
+                    for name in arm_names[t1_count:t1_count + t2_count]
+                ]
+        elif path == "track2":
+            summary["track1_by_arm"] = {}
+            summary["track2_by_arm"] = {
+                name: {"total_attempts": 1, "valid_n": 1}
+                for name in arm_names
+            }
+            if aggregate == "partial":
+                summary["track2_trials"] = [
+                    {"arm": arm_names[0], "author_billed_usd": aggregate_cost}
+                ]
+            elif aggregate == "full":
+                summary["track2_trials"] = [
+                    {"arm": name, "author_billed_usd": aggregate_cost}
+                    for name in arm_names
+                ]
+
+        row_count = aggregate_attempts
+        if trial_evidence == "mismatched":
+            row_count = max(aggregate_attempts - 1, 0)
+        if trial_evidence != "absent":
+            if trial_evidence == "complete":
+                rows = [{"outcome": "pass", "cost_usd": 3.0} for _ in range(row_count)]
+            elif trial_evidence == "partial":
+                rows = [
+                    *(
+                        {"outcome": "pass", "cost_usd": 3.0}
+                        for _ in range(max(row_count - 1, 0))
+                    ),
+                    {"outcome": "pass", "telemetry_ok": False},
+                ]
+            elif trial_evidence == "explicit_unpriced_zero":
+                rows = [
+                    {"outcome": "pass", "unpriced_models": ["provider/model"]}
+                    for _ in range(row_count)
+                ]
+            elif trial_evidence == "explicit_zero_cost":
+                rows = [{"outcome": "pass", "cost_usd": 0.0} for _ in range(row_count)]
+            else:
+                rows = [{"outcome": "pass", "cost_usd": 3.0} for _ in range(row_count)]
+            summary["trials"] = rows
+        return summary
+
+    expected_by_aggregate = {
+        "missing": {
+            "complete": 3,
+            "partial": 2,
+            "explicit_unpriced_zero": 0,
+            "explicit_zero_cost": 3,
+            "absent": None,
+            "mismatched": None,
+        },
+        "partial": {
+            "complete": 3,
+            "partial": 1,
+            "explicit_unpriced_zero": 1,
+            "explicit_zero_cost": 3,
+            "absent": 1,
+            "mismatched": 1,
+        },
+        "full": {
+            "complete": 3,
+            "partial": 3,
+            "explicit_unpriced_zero": 3,
+            "explicit_zero_cost": 3,
+            "absent": 3,
+            "mismatched": 3,
+        },
+    }
+
+    reports: dict[str, Any] = {}
+    for path in paths:
+        for aggregate in aggregate_states:
+            for trial_evidence in trial_states:
+                report_id = f"matrix-{path}-{aggregate}-{trial_evidence}"
+                reports[report_id] = make_summary(path, aggregate, trial_evidence)
+
+    # Exercise actual numeric $0 aggregate costs independently from missing pricing.
+    for path in paths:
+        reports[f"zero-cost-aggregate-{path}"] = make_summary(
+            path, "full", "absent", include_grand_total=False, aggregate_cost=0.0
+        )
+
+    # Selected direct-row costs already carry an authoritative priced count.
+    for path in paths:
+        reports[f"selected-count-{path}"] = make_summary(
+            path, "partial", "complete", include_grand_total=False
+        )
+
+    # Even complete aggregate pricing cannot fill a priced count when the selected
+    # attempted scope and the grand-total scope disagree.
+    for path in paths:
+        for aggregate in aggregate_states:
+            report_id = f"scope-mismatch-{path}-{aggregate}"
+            reports[report_id] = make_summary(
+                path, aggregate, "complete", aggregate_attempts=2
+            )
+
+    root = _tiny_upkeep_root(tmp_path / "pricing-matrix", reports)
+    built = build_benchmark_upkeep_report(root)
+    by_id = {report["id"]: report for report in built["reports"]}
+
+    precedence_mismatches = []
+    for path in paths:
+        for aggregate in aggregate_states:
+            for trial_evidence in trial_states:
+                inference = by_id[
+                    f"matrix-{path}-{aggregate}-{trial_evidence}"
+                ]["inference"]
+                expected_priced = expected_by_aggregate[aggregate][trial_evidence]
+                if (
+                    path == "arms"
+                    and trial_evidence == "mismatched"
+                    and aggregate != "full"
+                ):
+                    # With only partial/missing arm costs, the two trial rows are
+                    # the selected attempted scope (2), not the grand scope (3).
+                    expected_priced = None
+                assert inference["counts"]["declared"] == 3, (
+                    path, aggregate, trial_evidence, inference["counts"]
+                )
+                expected_attempted = (
+                    2
+                    if (
+                        path == "arms"
+                        and trial_evidence == "mismatched"
+                        and aggregate != "full"
+                    )
+                    else 3
+                )
+                assert inference["counts"]["attempted"] == expected_attempted, (
+                    path, aggregate, trial_evidence, inference["counts"]
+                )
+                if inference["counts"]["priced"] != expected_priced:
+                    precedence_mismatches.append(
+                        (
+                            path,
+                            aggregate,
+                            trial_evidence,
+                            expected_priced,
+                            inference["counts"]["priced"],
+                        )
+                    )
+                assert inference["estimated_usd"] == 9.0, (
+                    path, aggregate, trial_evidence, inference
+                )
+                assert inference["basis"] == "summary.grand_total_billed_usd", (
+                    path, aggregate, trial_evidence, inference
+                )
+    assert not precedence_mismatches, (
+        "priced-count precedence differs across arm/Track 1/Track 2 evidence: "
+        f"{precedence_mismatches}"
+    )
+
+    for path in paths:
+        zero_aggregate = by_id[f"zero-cost-aggregate-{path}"]["inference"]
+        assert zero_aggregate["estimated_usd"] == 0.0, (path, zero_aggregate)
+        assert zero_aggregate["counts"]["priced"] == 3, (path, zero_aggregate)
+
+        selected_rows = by_id[f"selected-count-{path}"]["inference"]
+        assert selected_rows["estimated_usd"] == 9.0, (path, selected_rows)
+        assert selected_rows["counts"]["priced"] == 3, (path, selected_rows)
+        assert selected_rows["basis"] == "sum(trials[].billed_usd/cost_usd)", (
+            path, selected_rows
+        )
+
+        for aggregate in aggregate_states:
+            mismatch = by_id[f"scope-mismatch-{path}-{aggregate}"]["inference"]
+            assert mismatch["counts"]["attempted"] == 2, (path, aggregate, mismatch)
+            assert mismatch["counts"]["priced"] is None, (path, aggregate, mismatch)
+            assert mismatch["estimated_usd"] == 9.0, (path, aggregate, mismatch)
+            assert mismatch["basis"] == "summary.grand_total_billed_usd", (
+                path, aggregate, mismatch
+            )
+
+
+def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    # Harbor arm total is authoritative over an incomplete priced trial-row subset.
+    combined = _tiny_upkeep_root(
+        tmp_path / "combined-harbor",
+        {
+            "harbor-combined": {
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "cost_usd": 1.0},
+                ],
+                "arms": {
+                    "treatment": {
+                        "total_attempts": 3, "scored": 2, "infra_errors": 1,
+                        "total_billed_usd": 5.0,
+                    }
+                },
+            },
+        },
+    )
+    combined_inf = {e["id"]: e for e in build_benchmark_upkeep_report(combined)["reports"]}["harbor-combined"]["inference"]
+    assert combined_inf["status"] == "known"
+    assert combined_inf["estimated_usd"] == 5.0
+    assert combined_inf["basis"] == "sum(arms[].total_billed_usd)"
+    assert combined_inf["trials"] == 3
+    assert combined_inf["counts"] == {"declared": None, "attempted": 3, "valid": 2, "priced": 3}
+    assert combined_inf["notes"] == []
+
+    # Declared totals also reconcile against complete arm and trial evidence.
+    declared_combined = _tiny_upkeep_root(
+        tmp_path / "declared-combined",
+        {
+            "declared-harbor": {
+                "total_trials": 4,
+                "trials": [{"outcome": "pass", "cost_usd": 1.0}],
+                "arms": {"a": {"total_attempts": 3, "scored": 3, "total_billed_usd": 5.0}},
+            },
+        },
+    )
+    declared_inf = {e["id"]: e for e in build_benchmark_upkeep_report(declared_combined)["reports"]}["declared-harbor"]["inference"]
+    assert declared_inf["status"] == "partial"
+    assert declared_inf["estimated_usd"] == 5.0
+    assert declared_inf["counts"] == {"declared": 4, "attempted": 3, "valid": 3, "priced": 3}
+    assert any("cost covers 3 of 4 declared attempts" in note for note in declared_inf["notes"])
+
+    # Gaia missing author rows: retain Track 1 only; never add overlapping Track 2 combined spend.
+    gaia_no_author_rows = _tiny_upkeep_root(
+        tmp_path / "gaia-no-author-rows",
+        {
+            "gaia-fallback-no-rows": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 3.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track2_by_arm": {
+                    "a": {"total_combined_usd": 4.0, "valid_n": 2, "infra_errors": 0},
+                },
+            },
+        },
+    )
+    no_rows_inf = {
+        e["id"]: e for e in build_benchmark_upkeep_report(gaia_no_author_rows)["reports"]
+    }["gaia-fallback-no-rows"]["inference"]
+    assert no_rows_inf["status"] == "partial"
+    assert no_rows_inf["estimated_usd"] == 3.0
+    assert "author_billed_usd" not in no_rows_inf["basis"]
+    assert no_rows_inf["counts"] == {"declared": None, "attempted": 4, "valid": 4, "priced": 2}
+    assert any("track 2 combined cost excluded" in note for note in no_rows_inf["notes"])
+    assert any("cost covers 2 of 4 attempts" in note for note in no_rows_inf["notes"])
+
+    gaia_missing_author_cost = _tiny_upkeep_root(
+        tmp_path / "gaia-missing-author-cost",
+        {
+            "gaia-fallback-missing-author": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 3.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track2_by_arm": {
+                    "a": {"total_combined_usd": 4.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track2_trials": [{"outcome": "pass"}, {"outcome": "pass"}],
+            },
+        },
+    )
+    missing_author_inf = {
+        e["id"]: e for e in build_benchmark_upkeep_report(gaia_missing_author_cost)["reports"]
+    }["gaia-fallback-missing-author"]["inference"]
+    assert missing_author_inf["status"] == "partial"
+    assert missing_author_inf["estimated_usd"] == 3.0
+    assert any("lack usable author_billed_usd" in note for note in missing_author_inf["notes"])
+    assert any("track 2 combined cost excluded" in note for note in missing_author_inf["notes"])
+
+    gaia_missing_track1_arm_total = _tiny_upkeep_root(
+        tmp_path / "gaia-missing-arm-total",
+        {
+            "gaia-fallback-arm-gap": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 3.0, "valid_n": 2, "infra_errors": 0},
+                    "b": {"valid_n": 2, "infra_errors": 0},
+                },
+                "track2_by_arm": {
+                    "a": {"total_combined_usd": 4.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track2_trials": [
+                    {"author_billed_usd": 0.5}, {"author_billed_usd": 0.5},
+                ],
+            },
+        },
+    )
+    gap_inf = {
+        e["id"]: e for e in build_benchmark_upkeep_report(gaia_missing_track1_arm_total)["reports"]
+    }["gaia-fallback-arm-gap"]["inference"]
+    assert gap_inf["status"] == "partial"
+    assert gap_inf["estimated_usd"] == 4.0
+    assert "track1.total_billed_usd + track2_trials.author_billed_usd" in gap_inf["basis"]
+    assert any("covers 1 of 2 arms" in note for note in gap_inf["notes"])
+    assert gap_inf["counts"] == {"declared": None, "attempted": 6, "valid": 6, "priced": 4}
+
+    gaia_track1_flags = _tiny_upkeep_root(
+        tmp_path / "gaia-track1-flags",
+        {
+            "gaia-track1-flags": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 3.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track2_by_arm": {
+                    "a": {"total_combined_usd": 4.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track1_trials": [
+                    {"arm": "a", "telemetry_ok": False},
+                    {"arm": "a", "unpriced_models": ["provider/model"]},
+                ],
+                "track2_trials": [
+                    {"arm": "a", "author_billed_usd": 0.5},
+                    {"arm": "a", "author_billed_usd": 0.5},
+                ],
+            },
+            "track1-flags-without-track2-map": {
+                "grand_total_billed_usd": 2.0,
+                "track1_trials": [{"telemetry_ok": False}],
+            },
+            "track1-overlap-arm-row-flags": {
+                "track1_by_arm": {
+                    "a": {
+                        "total_billed_usd": 3.0, "total_attempts": 1,
+                        "telemetry_ok": False,
+                    },
+                    "b": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [{"arm": "a", "telemetry_ok": False}],
+            },
+            "track1-flagged-row-without-arm-total": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                    "b": {"total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [{"arm": "b", "telemetry_ok": False}],
+            },
+            "track1-flagged-row-without-arm-id": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [{"telemetry_ok": False}],
+            },
+            "track1-row-flags-priced-arm": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 2},
+                    "b": {"total_billed_usd": 2.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [
+                    {"arm": "a", "attempts": 2, "telemetry_ok": False},
+                ],
+            },
+            "track2-flagged-arm-author-row": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {
+                    "b": {
+                        "total_combined_usd": 4.0, "total_attempts": 1,
+                        "telemetry_ok": False,
+                    },
+                },
+                "track2_trials": [{"arm": "b", "author_billed_usd": 0.5}],
+            },
+            "track2-flagged-arm-unmatched-author-row": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {
+                    "b": {"total_combined_usd": 4.0, "total_attempts": 1, "telemetry_ok": False},
+                },
+                "track2_trials": [{"author_billed_usd": 0.5}],
+            },
+        },
+    )
+    track1_flags_inf = {
+        e["id"]: e for e in build_benchmark_upkeep_report(gaia_track1_flags)["reports"]
+    }["gaia-track1-flags"]["inference"]
+    assert track1_flags_inf["status"] == "partial"
+    assert track1_flags_inf["estimated_usd"] == 4.0
+    assert track1_flags_inf["counts"] == {
+        "declared": None, "attempted": 4, "valid": 4, "priced": 2,
+    }
+    assert any("track 1 trial row(s)" in note for note in track1_flags_inf["notes"])
+    single_track_inf = {
+        e["id"]: e for e in build_benchmark_upkeep_report(gaia_track1_flags)["reports"]
+    }["track1-flags-without-track2-map"]["inference"]
+    assert single_track_inf["status"] == "partial"
+    assert single_track_inf["estimated_usd"] == 2.0
+    assert any("track 1 trial row(s)" in note for note in single_track_inf["notes"])
+    gaia_by_arm = {
+        e["id"]: e["inference"] for e in build_benchmark_upkeep_report(gaia_track1_flags)["reports"]
+    }
+    overlap_flags = gaia_by_arm["track1-overlap-arm-row-flags"]
+    assert overlap_flags["status"] == "partial"
+    assert overlap_flags["estimated_usd"] == 1.0
+    assert overlap_flags["counts"]["attempted"] == 2
+    assert overlap_flags["counts"]["priced"] == 1
+    no_total_flag = gaia_by_arm["track1-flagged-row-without-arm-total"]
+    assert no_total_flag["estimated_usd"] == 1.0
+    assert no_total_flag["counts"]["attempted"] == 2
+    assert no_total_flag["counts"]["priced"] == 1
+    unmatched_track1_flag = gaia_by_arm["track1-flagged-row-without-arm-id"]
+    assert unmatched_track1_flag["status"] == "partial"
+    assert unmatched_track1_flag["counts"]["priced"] is None
+    priced_arm_flag = gaia_by_arm["track1-row-flags-priced-arm"]
+    assert priced_arm_flag["estimated_usd"] == 3.0
+    assert priced_arm_flag["counts"]["attempted"] == 3
+    assert priced_arm_flag["counts"]["priced"] == 1
+    flagged_track2_arm = gaia_by_arm["track2-flagged-arm-author-row"]
+    assert flagged_track2_arm["status"] == "partial"
+    assert flagged_track2_arm["estimated_usd"] == 1.0
+    assert flagged_track2_arm["counts"]["attempted"] == 2
+    assert flagged_track2_arm["counts"]["priced"] == 1
+    unmatched_track2_flag = gaia_by_arm["track2-flagged-arm-unmatched-author-row"]
+    assert unmatched_track2_flag["status"] == "partial"
+    assert unmatched_track2_flag["counts"]["priced"] is None
+
+    # Regression coverage requires an inspected supported field; cost-only/mixed records are not known zero.
+    coverage_root = _tiny_upkeep_root(
+        tmp_path / "regression-coverage",
+        {
+            "cost-only-arms": {"arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}},
+            "mixed-arms": {
+                "arms": {
+                    "a": {"infra_errors": 0},
+                    "b": {"total_billed_usd": 1.0, "scored": 1},
+                },
+            },
+            "mixed-list": [{"outcome": "pass"}, {}],
+            "failed-list": [{"outcome": "pass"}, {"passed": False}],
+            "nested-qualified": {"summary": {"qualified": False}},
+            "nested-integrity": {"v4": {"arms": {"a": {"integrity_ok": False}}}},
+            "mixed-nested": {
+                "summary": {"known": {"qualified": True}, "unknown": {"mystery": "value"}},
+            },
+            "timeout-list": [{"outcome": "timeout"}],
+        },
+    )
+    coverage_reports = {e["id"]: e for e in build_benchmark_upkeep_report(coverage_root)["reports"]}
+    cost_only = coverage_reports["cost-only-arms"]["regressions_caught"]
+    assert cost_only["status"] == "unknown" and cost_only["count"] is None
+    mixed_arms = coverage_reports["mixed-arms"]["regressions_caught"]
+    assert mixed_arms["status"] == "partial" and mixed_arms["count"] == 0
+    mixed_list = coverage_reports["mixed-list"]["regressions_caught"]
+    assert mixed_list["status"] == "partial" and mixed_list["count"] == 0
+    failed_list = coverage_reports["failed-list"]["regressions_caught"]
+    assert failed_list["status"] == "known" and failed_list["count"] == 1
+    assert any(item.get("signal") == "failed_rows" for item in failed_list["items"])
+    nested_qualified = coverage_reports["nested-qualified"]["regressions_caught"]
+    assert nested_qualified["status"] == "known" and nested_qualified["count"] == 1
+    assert any(
+        item.get("signal") == "qualification_gate_failed"
+        and item.get("field") == "summary.qualified"
+        for item in nested_qualified["items"]
+    )
+    nested_integrity = coverage_reports["nested-integrity"]["regressions_caught"]
+    assert nested_integrity["status"] == "known" and nested_integrity["count"] == 1
+    assert any(item.get("signal") == "integrity_failure" for item in nested_integrity["items"])
+    mixed_nested = coverage_reports["mixed-nested"]["regressions_caught"]
+    assert mixed_nested["status"] == "partial" and mixed_nested["count"] == 0
+    timeout_list = coverage_reports["timeout-list"]["regressions_caught"]
+    assert timeout_list["status"] == "known" and timeout_list["count"] == 1
+    assert any(item.get("signal") == "failed_rows" for item in timeout_list["items"])
+
+    # A family freeze from a study applies to every archived sibling and carries its source.
+    sibling_freeze = _tiny_upkeep_root(
+        tmp_path / "sibling-freeze", {"run-one": None, "run-two": None}
+    )
+    (sibling_freeze / "site").mkdir()
+    (sibling_freeze / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "pair"\ntitle = "Pair"\ntopic = "Test"\n'
+        'decision = "Compare both runs"\ndecision_detail = "Two archived siblings"\n'
+        'runs = [["run-one", "One"], ["run-two", "Two"]]\n',
+        encoding="utf-8",
+    )
+    (sibling_freeze / "site" / "studies").mkdir()
+    (sibling_freeze / "site" / "studies" / "freeze.toml").write_text(
+        'report = "run-two"\nsuite_disposition = "freeze"\n', encoding="utf-8"
+    )
+    _commit_all(sibling_freeze, "sibling freeze", "2026-12-02T00:00:00Z")
+    sibling_report = build_benchmark_upkeep_report(sibling_freeze)
+    sibling_family = {e["id"]: e for e in sibling_report["families"]}["pair"]
+    sibling_by_id = {e["id"]: e for e in sibling_report["reports"]}
+    expected = {"value": "freeze", "source": "site/studies/freeze.toml"}
+    assert sibling_family["suite_disposition"] == expected
+    assert sibling_family["disposition"]["action"] == "freeze_evidence"
+    for sibling in ("run-one", "run-two"):
+        assert sibling_by_id[sibling]["decision"]["suite_disposition"] == expected
+        assert sibling_by_id[sibling]["disposition"]["action"] == "freeze_evidence"
+        assert "site/studies/freeze.toml" in sibling_by_id[sibling]["disposition"]["basis"][0]
+    assert sibling_report["totals"]["family_dispositions"]["freeze_evidence"] == 1
+    assert sibling_report["totals"]["report_dispositions"]["freeze_evidence"] == 2
+
+
+def test_benchmark_upkeep_array_summaries_share_cost_and_validity_decoding(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    root = _tiny_upkeep_root(
+        tmp_path / "array-summary-accounting",
+        {
+            "outcome-rows": [
+                {"outcome": "fail", "billed_usd": 1.25},
+                {"outcome": "pass", "cost_usd": 0.75},
+                {"outcome": "infra_error", "estimated_usd": 0.5},
+            ],
+            "passed-only-rows": [
+                {"passed": True, "billed_usd": 1.0},
+                {"passed": False, "cost_usd": 2.0},
+            ],
+            "unknown-outcome": [
+                {"outcome": "pass", "billed_usd": 1.0},
+                {"outcome": "unknown", "cost_usd": 2.0},
+            ],
+        },
+    )
+    reports = {
+        entry["id"]: entry
+        for entry in build_benchmark_upkeep_report(root)["reports"]
+    }
+
+    outcome = reports["outcome-rows"]["inference"]
+    assert outcome["status"] == "known" and outcome["estimated_usd"] == 2.5
+    assert outcome["counts"] == {"declared": None, "attempted": 3, "valid": 2, "priced": 3}
+    assert reports["outcome-rows"]["regressions_caught"]["status"] == "known"
+    outcome_regressions = reports["outcome-rows"]["regressions_caught"]
+    assert outcome_regressions["count"] == 1
+    assert next(
+        item["count"] for item in outcome_regressions["items"]
+        if item.get("signal") == "failed_rows"
+    ) == 2
+
+    passed_only = reports["passed-only-rows"]["inference"]
+    assert passed_only["status"] == "known" and passed_only["estimated_usd"] == 3.0
+    assert passed_only["counts"] == {
+        "declared": None, "attempted": 2, "valid": None, "priced": 2,
+    }
+    assert reports["passed-only-rows"]["regressions_caught"]["status"] == "known"
+    assert reports["passed-only-rows"]["regressions_caught"]["count"] == 1
+
+    unknown = reports["unknown-outcome"]["regressions_caught"]
+    assert unknown["status"] == "partial" and unknown["count"] == 0
+
+
+def test_benchmark_upkeep_real_repository_evidence_and_cli():
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
 
     report = build_benchmark_upkeep_report(REPO_ROOT)
     assert report["schema_version"] == 1
     assert report["scope"]["live_calls"] == "none"
     assert report["scope"]["manual_entry_required"] is False
+    assert report["scope"]["recommendations_advisory"] is True
     assert report["scope"]["revision"] == subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
     ).strip()
@@ -3216,35 +4461,140 @@ def test_benchmark_upkeep_real_repository_inventory():
     assert report["totals"]["families"] >= 18
     reports = {entry["id"]: entry for entry in report["reports"]}
     families = {entry["id"]: entry for entry in report["families"]}
-    assert {
-        item["id"] for item in reports["reviewer-unbounded-eval"]["decision"]["qualification_decisions"]
-    } == {"reviewer", "security-reviewer"}
-    assert reports["ui-clarity"]["decision"]["qualification_decisions"][0]["state"] == "maintainer_exception"
-    assert reports["issue-44-scope-guidance"]["last_decision_informed"]["status"] == "unknown"
-    assert families["lean-delegation"]["last_decision_informed"]["states"] == ["rejected"]
-    assert families["study/review-checklist"]["last_decision_informed"]["status"] == "text_only"
+
+    reviewer = reports["reviewer-unbounded-eval"]
+    assert reviewer["inference"]["status"] == "known"
+    assert reviewer["inference"]["estimated_usd"] > 0
+    assert reviewer["inference"]["trials"] == 60
+    assert {item["id"] for item in reviewer["decision"]["qualification_decisions"]} == {
+        "reviewer", "security-reviewer",
+    }
+    assert reviewer["disposition"]["action"] == "keep_evidence"
+    assert reviewer["regressions_caught"]["status"] == "known"
+    assert reviewer["regressions_caught"]["count"] == 0
+
+    ui = reports["ui-clarity"]
+    assert ui["inference"]["status"] == "unknown" and ui["inference"]["estimated_usd"] is None
+    assert ui["inference"]["models"] == ["openai/gpt-6-luna#high", "openai/gpt-6.2-sol#high"]
+    assert ui["disposition"]["action"] == "reassess_bounded"
+    assert ui["decision"]["qualification_decisions"][0]["state"] == "maintainer_exception"
+    ui_signals = {(item.get("signal"), item.get("field")) for item in ui["regressions_caught"]["items"]}
+    assert ("dataset_polluted", "v4.dataset_polluted") in ui_signals
+    assert ("coverage_failed", "v4.sol.coverage_failed") in ui_signals
+    assert any(item.get("signal") == "qualification_gate_failed" for item in ui["regressions_caught"]["items"])
+    gaia_inf = reports["gaia-persona-review-eval"]["inference"]
+    assert gaia_inf["status"] == "known"
+    assert abs(gaia_inf["estimated_usd"] - 47.2028) < 1e-9
+    assert "author_billed_usd" in gaia_inf["basis"]
+    assert gaia_inf["trials"] == 312
+    ui_copy = reports["ui-clarity/copy-pass-study"]
+    assert ui_copy["family"] == "ui-clarity"
+    assert ui_copy["inference"]["estimated_usd"] is None
+    assert any(
+        item.get("signal") == "improvement_threshold_not_met"
+        for item in ui_copy["regressions_caught"]["items"]
+    )
+    assert ui_copy["disposition"]["action"] == "reassess_bounded"
+
+    issue44 = reports["issue-44-scope-guidance"]
+    assert issue44["disposition"]["action"] == "needs_decision_link"
+    assert issue44["inference"]["estimated_usd"] is None
+    assert issue44["regressions_caught"]["status"] == "unknown"
+    assert issue44["regressions_caught"]["count"] is None
+
+    # Leadership cost coverage and explicit failure flags are decoded.
+    lead_six = reports["lead-six-arm"]
+    assert lead_six["inference"]["status"] == "partial"
+    assert lead_six["inference"]["trials"] == 388
+    assert any("216 of 388 declared attempts" in note for note in lead_six["inference"]["notes"])
+    assert any(
+        item.get("signal") == "qualification_gate_failed" and item.get("field") == "compact_qualifies"
+        for item in lead_six["regressions_caught"]["items"]
+    )
+    lead_confirm = reports["lead-confirmation"]
+    assert lead_confirm["inference"]["status"] == "partial"
+    assert lead_confirm["inference"]["trials"] == 328
+    assert any("156 of 328 declared attempts" in note for note in lead_confirm["inference"]["notes"])
+    assert any(note.endswith("unpriced") for note in lead_confirm["inference"]["notes"])
+    assert any(
+        item.get("signal") == "infrastructure_errors" and item.get("field") == "infra" and item.get("count") == 1
+        for item in lead_confirm["regressions_caught"]["items"]
+    )
+    assert any(
+        item.get("signal") == "qualification_gate_failed"
+        for item in lead_confirm["regressions_caught"]["items"]
+    )
+
+    # Recorded model routes survive map-shaped summary fields.
+    assert reports["track-a-full-25"]["inference"]["models"] == [
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.1-terra#medium",
+        "github-copilot/gpt-6.2-sol#high",
+    ]
+    assert reports["track-b-complete"]["inference"]["models"] == [
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.1-terra#medium",
+        "github-copilot/gpt-6.2-sol#high", "github-copilot/gpt-6.2-sol#xhigh",
+    ]
+    assert reports["path-a-verify-bounded"]["inference"]["models"] == [
+        "github-copilot/claude-opus-5.5#medium", "github-copilot/gpt-6.2-sol#high",
+    ]
+    assert reports["lead-six-arm"]["inference"]["models"] == [
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.2-sol#high",
+        "openai/gpt-6-luna#high", "openai/gpt-6.2-sol#high",
+    ]
+    assert reports["hosted-review-policy-eval"]["inference"]["models"] == [
+        "github-copilot/claude-opus-5.5#medium", "github-copilot/claude-sonnet-5.5#high",
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.2-sol#high",
+    ]
+
+    # Advisory recommendations require explicit suite-level freeze evidence.
+    assert families["lean-delegation"]["disposition"]["action"] == "assess_suite"
+    assert families["research-skills"]["disposition"]["action"] == "assess_suite"
+    assert families["explicit-leadership"]["disposition"]["action"] == "reassess_bounded"
+    assert families["ui-clarity"]["disposition"]["action"] == "reassess_bounded"
+    assert families["documentation-tool-overhead"]["disposition"]["action"] == "reassess_bounded"
+    assert families["study/docs-access"]["disposition"]["action"] == "reassess_bounded"
+    assert families["study/review-checklist"]["disposition"]["action"] == "keep_evidence"
+    assert families["milestone-handoff"]["disposition"]["action"] == "keep_evidence"
+    assert all(family["disposition"]["advisory"] is True for family in report["families"])
+    for family in report["families"]:
+        if family["disposition"]["action"] == "freeze_evidence":
+            assert family["suite_disposition"]["value"] == "freeze"
+            assert family["suite_disposition"]["source"]
+            assert family["decision"].get("suite_disposition") == "freeze"
     family_runs = [run for family in report["families"] for run in family["runs"]]
     assert len(family_runs) == len(report["reports"])
     assert set(family_runs) == set(reports)
+
+    totals = report["totals"]
+    assert totals["inference"]["known_estimated_usd"] is not None
+    assert totals["inference"]["reports_with_unknown_total"] > 0
+    assert totals["estimated_savings"]["known_reports"] + totals["estimated_savings"]["unknown_reports"] == totals["reports"]
+    assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
     for family in report["families"]:
         assert family["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
-        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
-            assert removed not in family
+        assert family["development_upkeep"]["active_agent_effort"]["minutes"] is None
+        savings = family["estimated_savings"]
+        assert (savings["usd"] is None) == (savings["status"] == "unknown")
     for entry in report["reports"]:
-        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
-            assert removed not in entry
-        for relative in entry["paths"].values():
+        for key in ("report", "summary"):
+            relative = entry["paths"][key]
             if relative:
                 assert (REPO_ROOT / relative).is_file()
-    markdown = render_benchmark_upkeep_markdown(report)
-    assert "Benchmark upkeep inventory" in markdown
-    assert "dependent follow-up PR" in markdown
+
     cli = REPO_ROOT / "bin" / "toolkit"
     proc = subprocess.run(
         [sys.executable, str(cli), "benchmark-upkeep"],
         capture_output=True, text=True, check=True,
     )
     assert json.loads(proc.stdout)["schema_version"] == 1
+    md = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--format", "markdown"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "Benchmark upkeep summary" in md.stdout
+    assert "Estimated savings:" in md.stdout and "unknown (not zero)" in md.stdout
+    assert "Recommendation meanings (advisory)" in md.stdout
+    assert "freeze_evidence" in md.stdout and "assess_suite" in md.stdout
 
 
 def test_benchmark_upkeep_cli_is_lazy_imported_on_older_python(tmp_path: Path):
