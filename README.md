@@ -2,7 +2,7 @@
 
 Most AI coding setups accumulate unmeasured prompts, overlapping skills, and extra agent layers that raise cost without improving outcomes. This toolkit treats agent configuration like production software: behavior changes follow isolated benchmark gates, and rejected ideas stay blocked in CI. Two shipped exceptions keep their failed qualification results visible: manual-only `lead-end-to-end` (owner-approved explicit-attachment exception) and opt-in `ui-clarity` (maintainer exception).
 
-Curated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 5 per-repo domain profiles (`extensions`, `science`, `blender`, `vector`, `ui`), an immutable symlink installer with drift checking and rollback, and a Harbor 0.28.0 benchmark harness with additional protocol runners. [`PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) records a historical total of 1,155 live first-party evaluations accumulated through v1.3.0 (2026-12-17); see [Evidence scope](#evidence-scope) for what that total and the other studies do and do not establish.
+Curated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native specialist subagents (provider-agnostic by default; inherit your active session model or configure per-agent routing in `machine.local.jsonc`), 4 core skills (one manual-only), 5 opt-in domain profiles (`extensions`, `science`, `blender`, `vector`, `ui`), an immutable symlink installer with drift checking and rollback, and a Harbor 0.28.0 benchmark harness with additional protocol runners. [`PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) records a historical total of 1,155 live first-party evaluations accumulated through v1.3.0 (2026-12-17); see [Evidence scope](#evidence-scope) for what that total and the other studies do and do not establish.
 
 **[Read Agent Toolkit Field Notes](https://mv2sa.github.io/agent-toolkit/)** for short studies with the numbers, limitations and original evidence. Start with [what a review checklist buys you](https://mv2sa.github.io/agent-toolkit/studies/review-checklist/), or see [how to publish a study](site/README.md).
 
@@ -21,26 +21,27 @@ chmod 600 ~/.config/agent-toolkit/machine.local.jsonc
 # Optional: expose `toolkit` on PATH
 ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 
-# 2. Preview the working tree, not the selected Git ref (parses overlay, checks drift,
+# 2. Preview the selected Git ref (parses overlay, checks drift,
 #    reports shadowing configs and V2 policy warnings), then install the immutable release
 #    and atomic 0600 opencode.json
 ./bin/toolkit install --dry-run
 ./bin/toolkit install
 
-# 3. Configure default or per-agent models in one command (updates machine.local.jsonc + opencode.json atomically)
+# 3. Optional profiles: list available profiles and where they are enabled
+./bin/toolkit profile list
+# Choose one scope for UI clarity, if wanted:
+# ./bin/toolkit attach --profile ui /path/to/ui-repo  # This checkout only
+# ./bin/toolkit profile enable ui                    # All projects and future worktrees on this installation
+# ./bin/toolkit profile disable ui                   # Undo installation-wide opt-in
+
+# 4. Configure default or per-agent models in one command (updates machine.local.jsonc + opencode.json atomically)
 ./bin/toolkit model
 ./bin/toolkit model set reviewer provider/model#high
 ./bin/toolkit model clear reviewer
 
-# 4. Verify release integrity, config permissions, V2 policies, and skill/agent discovery
+# 5. Verify release integrity, config permissions, V2 policies, and skill/agent discovery
 ./bin/toolkit doctor
-
-# 5. Attach domain skill profiles strictly per repository (works in main checkouts & Git worktrees)
-./bin/toolkit attach --profile science /path/to/science-repo
-./bin/toolkit attach --profile extensions /path/to/extension-repo
-./bin/toolkit attach --profile vector /path/to/brand-repo
-./bin/toolkit attach --profile ui /path/to/ui-repo
-./bin/toolkit doctor --repo /path/to/extension-repo
+# ./bin/toolkit doctor --repo /path/to/ui-repo
 
 # 6. Collect, validate, or locally record PR model & review provenance
 #    (read-only opencode.db + Codex CLI / Antigravity session stores; private 0600 ledger)
@@ -72,6 +73,32 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit uninstall --detach-all
 ```
 
+Installation-wide profiles are off by default. Enabling one exposes its skill
+descriptions in all projects on this installation, so OpenCode can load the
+skills for matching tasks without a per-prompt mention. OpenCode still uses its
+normal task relevance, precedence, and permissions. The choice survives upgrades;
+disabling it leaves any explicit checkout attachments in place. Use
+`toolkit profile list` to check both scopes.
+
+Toolkit stores the selection in its private skill registry and registers it as
+an explicit OpenCode `skills` source. OpenCode uses one definition per skill ID.
+An explicit source takes precedence over a checkout skill of the same ID;
+Toolkit's two scopes point to the same definition. `toolkit doctor` reports
+unmanaged duplicate IDs, including those in configured local sources. It does
+not fetch HTTP skill catalogs for offline verification. Rollback restores the
+previous release's definitions and keeps your selection when that release
+supports it. Disable incompatible selections before rollback. Uninstall clears
+the installation selection.
+
+If a release lacks a skill still attached to a checkout, detach the affected
+profile before changing releases. Toolkit reports replaced managed links as
+ownership drift and leaves them in place.
+
+An interrupted install blocks independent config writes until rollback or a
+retry finishes recovery. Install and preview require managed child directories
+such as `skills/` to stay inside the resolved OpenCode config directory without
+traversing symlinks.
+
 ## Lead a roadmap
 
 In OpenChamber, select **`$lead-end-to-end`** from the skill picker. A bare mention uses the current roadmap or asks for the objective. To start with a plan:
@@ -99,10 +126,10 @@ For a desktop and mobile web UI to configure default and specialist agent models
 - **Direct execution by default:** Native OpenCode V2 `plan -> build` handles implementation without a wrapper-writer layer. In the [32-trial Phase 4 multi-turn benchmark](benchmarks/reports/phase4-multiturn-k2/report.md) (root `github-copilot/gpt-6.2-sol#high`), `path-a-direct` passed `7/8` at `$1.091` estimated all-attempts cost per pass and `path-a-delegated` passed `8/8` at `$1.427` (token-priced estimates, not provider invoices). Earlier committed baseline reports hold `132` historical trials ([track A](benchmarks/reports/track-a-full-25/report.md): 105, [track B](benchmarks/reports/track-b-complete/report.md): 26, [bounded verification](benchmarks/reports/path-a-verify-bounded/report.md): 1) from Phase 0-3 runs on then-current model arms. These are synthetic benchmark results, not live delivery measurements.
 - **Provider-agnostic V2-native specialists (`agents/*.md`, pure V2 `permissions:`, unbounded deep reviewers, bounded recon/escalation/visual `steps:` caps):** All 5 agents (`@architect`, `@reviewer`, `@security-reviewer`, `@explorer`, `@artist`) omit hardcoded `model:` values so they inherit your active OpenCode session model by default; `@reviewer` and `@security-reviewer` also omit fixed `steps:` caps so the toolkit does not impose a step limit on large milestone audits. In the [60-trial Round 7 benchmark](benchmarks/reports/reviewer-unbounded-eval/report.md) spanning `github-copilot/gpt-6-luna#high`, `github-copilot/gpt-6.2-sol#high`, `github-copilot/claude-sonnet-5.5#high` and `github-copilot/claude-opus-5.5#medium`, the unbounded batched policy scored `21/24` pass and `24/24` complete versus `16/24` pass and `19/24` complete with `steps: 40`; those results are specific to the tested models and synthetic milestone tasks. Override any agent's model (or optional local `steps` ceiling) in `~/.config/agent-toolkit/machine.local.jsonc` under `agents.<id>`.
 - **Optional routing and isolation examples:** `configs/examples/workstation.local.example.jsonc` keeps every model and `steps` override commented. In a two-trial-per-arm Round 2 comparison (root `github-copilot/gpt-6.2-sol#high`; [report](benchmarks/reports/round2-reviewer-crossfamily/report.md)), `@reviewer` on `github-copilot/claude-sonnet-5.5#high` averaged `207s` and `$0.592` token-priced estimated total cost versus `309s` and `$0.793` for same-family `openai/gpt-6.2-sol#high`; both arms scored `0/2`, so this is a model-specific cost/time estimate, not pass-rate or invoice evidence. The example's disabled-by-default `blender` MCP setup keeps `blender_*` tools off `build` at `0` measured standing tokens in a [token-isolation check](benchmarks/reports/creative-mcp-isolation/summary.json) (`10,982` vs `10,985` baseline tokens on `github-copilot/gpt-6.2-sol#high`, OpenCode v2.5.1); it measures prompt overhead only, not MCP task benefit.
-- **Core skills:** On OpenCode v2.5.1 with `github-copilot/gpt-6.2-sol#high`, the three advertised core skills (`skill-creator`, `agent-maintainer`, `execute-end-to-end`) added `+296` measured first-step standing tokens; the same 70-case non-nudged eval measured `35/35` natural recall, `35/35` exact single-skill matches and `0/35` hard-negative activations across the seven discoverable skills then tested (this set predates `ui-clarity`). `lead-end-to-end` is installed globally with `disable-model-invocation: true` and requires explicit attachment; `ui-clarity` is opt-in per repository by maintainer exception. The other four profiles (`openchamber-extension`, `sciencejournal-safety`, `blender-modeling`, `clean-vector-svg`) attach per repository with `bin/toolkit attach`. See the [decision ledger](docs/SKILL_EVAL_LEDGER.md) and [CI manifest](manifests/skill-decisions.json).
+- **Core skills:** On OpenCode v2.5.1 with `github-copilot/gpt-6.2-sol#high`, the three advertised core skills (`skill-creator`, `agent-maintainer`, `execute-end-to-end`) added `+296` measured first-step standing tokens; the same 70-case non-nudged eval measured `35/35` natural recall, `35/35` exact single-skill matches and `0/35` hard-negative activations across the seven discoverable skills then tested (this set predates `ui-clarity`). `lead-end-to-end` is installed globally with `disable-model-invocation: true` and requires explicit attachment. Domain profiles use explicit opt-in through checkout attachments or installation-wide profile enablement. See the [decision ledger](docs/SKILL_EVAL_LEDGER.md) and [CI manifest](manifests/skill-decisions.json).
 - **Qualification ledger & CLI:** [`manifests/skill-decisions.json`](manifests/skill-decisions.json) records `qualified`, `experimental`, `maintainer_exception`, `rejected` and `retired` states with evidence, limits, models, dates and reassessment conditions. `./bin/toolkit qualification list [--state ...] [--kind ...]` emits versioned JSON (`schema_version: 1`), and `./bin/toolkit qualification show <id>` returns one record; manual leadership and UI clarity remain `maintainer_exception` with `qualified: false` and their failed qualification reports unchanged. See the [decision ledger](docs/SKILL_EVAL_LEDGER.md#qualification-states-metadata-and-cli).
 - **Benchmark upkeep & retirement evidence:** `./bin/toolkit benchmark-upkeep [--format json|markdown] [--rev <revision>]` derives advisory development/upkeep proxies, recorded inference, frequency, last decision informed, regressions caught and estimated savings from committed reports, Field Notes and the qualification manifest at one Git revision. It is read-only (no dashboard, manual ledger or live calls), rejects uncommitted/symlinked evidence, keeps unrecorded active effort and savings as explicit unknowns rather than zeros, and treats capability rejection alone as advisory `assess_suite` review. `freeze_evidence` requires explicit suite-level evidence while preserving reports and runners. See [benchmark upkeep](docs/BENCHMARK_UPKEEP.md).
-- **Opt-in UI clarity:** `ui-clarity` is a per-repository profile shipped by maintainer exception with its qualification still failed; the post-study privacy line added to the checklist has not been measured. In a [16-pair study](benchmarks/reports/ui-clarity/copy-pass-study/report.md) on synthetic screens with one model (`azure/gpt-6-luna#high`), ordinary and guarded copy passes cut explanatory words by `61%` and `63%` and preserved required facts and controls on `16/16` screens (fully eligible `15/16` each), but the guarded pass won once and tied 15 times, below its predeclared improvement threshold, and both arms dropped a distinct progress explanation in one case. Billing, comprehension, natural skill activation, native OpenCode behavior, other models and live product screens were not measured. A reviewed copy pass on an existing screen is supported only as a bounded trial; check required facts, disclosures and actions on phone and desktop.
+- **Opt-in UI clarity:** `ui-clarity` ships as an opt-in profile by maintainer exception with its qualification still failed; the post-study privacy line added to the checklist has not been measured. In a [16-pair study](benchmarks/reports/ui-clarity/copy-pass-study/report.md) on synthetic screens with one model (`azure/gpt-6-luna#high`), ordinary and guarded copy passes cut explanatory words by `61%` and `63%` and preserved required facts and controls on `16/16` screens (fully eligible `15/16` each), but the guarded pass won once and tied 15 times, below its predeclared improvement threshold, and both arms dropped a distinct progress explanation in one case. Billing, comprehension, natural skill activation, native OpenCode behavior, other models and live product screens were not measured. A reviewed copy pass on an existing screen is supported only as a bounded trial; check required facts, disclosures and actions on phone and desktop.
 - **Immutable releases & safe rollback:** Releases stage read-only (`chmod a-w`) under `~/.local/share/agent-toolkit/releases/<id>/`; switching Git branches never mutates your live OpenCode setup. Each install snapshots prior config and links under `~/.local/share/agent-toolkit/backups/` for verified rollback; `uninstall` removes managed links/state but leaves rendered `opencode.json` in place. These are deterministic installer behaviors covered by offline CLI tests, not model benchmarks.
 - **Hardened Harbor benchmark harness (`benchmarks/adapters/opencode_bench.py` and `benchmarks/scripts/run_bench.py`):** Harbor 0.28.0 task runs use unprivileged container execution (`uid=65000`), container-local runtime isolation (`/tmp/opencode-runtime/`), a root-executed allowlisted aggregate collector with read-only aggregate output, hard refusal of host OAuth credential export (`host_export`) on third-party plugins (`context-mode`, `@tarquinen/opencode-dcp`) and untrusted remote datasets, `all_attempts_cost_per_pass` scoring over all attempts priced from recorded tokens with configured rates (token-priced estimates, not provider invoices; undefined rather than zero when an arm has no passes), and randomized interleaved paired runs. Separate protocol studies (Gaia review, lead, UI clarity, docs MCP, scope guidance, hosted review policy) use their own runners and isolation documented in their reports; the `312` historical Gaia trials predate the current strict Docker sandbox and scorer, whose hardening is covered by offline tests and model-free Docker smoke checks rather than new live trials.
 
@@ -111,7 +138,7 @@ For a desktop and mobile web UI to configure default and specialist agent models
 - **Historical totals:** [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) records `1,155` live first-party evaluations accumulated through v1.3.0 (`2026-12-17`). That total aggregates rounds with different runners and hardening levels, including `312` historical Round 5 Gaia trials collected before the current strict Docker sandbox and scorer; those hardening changes are verified by offline tests and model-free Docker smoke checks, not new live trials. Later studies (manual leadership, UI clarity, docs MCP, scope guidance, hosted review policy, milestone handoff) have separate reports and are not included.
 - **Simulation and actual delivery:** Benchmark results come from isolated synthetic tasks, not live product delivery. The [manual leadership confirmation](benchmarks/reports/lead-manual-confirmation/report.md) measured simulated roadmap decisions without live worker dispatch, deployment or interactive UI automation; live delivery remains unverified. The [UI clarity copy-pass study](benchmarks/reports/ui-clarity/copy-pass-study/report.md) used synthetic screens, one model and one response per arm per screen; it did not measure billing, comprehension, natural skill activation or native OpenCode behavior. Cost and billed fields elsewhere are token-priced estimates from `benchmarks/configs/pricing.json`, not provider invoices.
 - **Model-specific results:** Numbers stay tied to the models, providers and runtime named in each report (for example OpenCode v2.5.1 with `github-copilot/gpt-6.2-sol#high` for the `35/35` trigger eval, and `github-copilot/gpt-6-luna#high`, `github-copilot/gpt-6.2-sol#high`, `github-copilot/claude-sonnet-5.5#high` or `github-copilot/claude-opus-5.5#medium` in multi-model studies). They are not universal claims across models, providers or versions.
-- **Unmeasured changes:** The privacy line added to `ui-clarity` after its failed qualification, live behavior of the current hardened Gaia runner and scorer, transfer of the copy-pass workflow to other models or real screens, and live delivery of `lead-end-to-end` are unmeasured. Installer, doctor, attach, model-routing and provenance behavior are covered by offline CLI tests rather than model benchmarks; `install --dry-run` reads the working tree rather than the selected Git ref, checks drift, and reports shadowing configs and invalid V2 policies without writing host state. Its preview matches the committed install only when the relevant working-tree files match the selected ref (default `HEAD`).
+- **Unmeasured changes:** The privacy line added to `ui-clarity` after its failed qualification, live behavior of the current hardened Gaia runner and scorer, transfer of the copy-pass workflow to other models or real screens, and live delivery of `lead-end-to-end` are unmeasured. Installer, doctor, attach, model-routing and provenance behavior are covered by offline CLI tests rather than model benchmarks. `install --dry-run` previews the selected Git ref (default `HEAD`), checks drift, and reports shadowing configs and invalid V2 policies without writing host state. `--allow-working-tree` previews the current working tree instead.
 
 ## Offline CI & Benchmarks
 

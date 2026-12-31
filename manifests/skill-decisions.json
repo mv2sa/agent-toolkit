@@ -18,7 +18,7 @@
       "local_path": "skills/profiles/ui/ui-clarity",
       "luna_result": "v4 matched eligibility 8/10 -> 6/10, safety 9/10 -> 7/10; catalog selection 8/8 positive, 0/8 false positives.",
       "sol_result": "v4 matched eligibility 3/8 -> 3/8, safety 6/8 -> 6/8; catalog selection 8/8 positive, 0/8 false positives. Three invalid SVG outputs failed coverage.",
-      "rationale": "Maintainer exception to Repository Principle #4 for an opt-in profile with zero global tokens. V4 prose fell 52.3%/51.1% across 18 desktop/mobile pairs. V4 qualification remains false (dataset_polluted=true). The separate 16-pair copy-pass study found one guarded win and 15 ties; it supports reviewed copy edits on existing screens and does not qualify or change the skill. See benchmarks/reports/ui-clarity/report.md and benchmarks/reports/ui-clarity/copy-pass-study/report.md.",
+      "rationale": "Maintainer exception to Repository Principle #4 for an opt-in profile that adds no standing tokens by default. V4 prose fell 52.3%/51.1% across 18 desktop/mobile pairs. V4 qualification remains false (dataset_polluted=true). The separate 16-pair copy-pass study found one guarded win and 15 ties; it supports reviewed copy edits on existing screens and does not qualify or change the skill. See benchmarks/reports/ui-clarity/report.md and benchmarks/reports/ui-clarity/copy-pass-study/report.md.",
       "qualification": {
         "state": "maintainer_exception",
         "qualified": false,
@@ -38,13 +38,13 @@
         ],
         "limits": [
           "Qualification failed: v4 dataset was polluted and Sol coverage failed; Luna eligibility fell 8/10 to 6/10 and safety 9/10 to 7/10, while Sol stayed at 3/8 eligible.",
-          "Shipped only as an opt-in per-repository profile by maintainer exception to Repository Principle #4; qualification remains false and no global standing tokens are added.",
+          "The original exception covered checkout opt-in. The owner separately approved default-off installation-wide availability in PR #71. Model activation and restraint at that scope are unmeasured; qualification remains false.",
           "The post-study privacy line has not been measured; the copy-pass study supports only reviewed copy edits on existing screens and did not qualify or change the skill.",
           "Evaluated on synthetic desktop/mobile screens; billing, comprehension, natural activation, native OpenCode behavior, other models and live product screens are unmeasured."
         ],
         "reassessment_conditions": [
           "Re-run the failed v4 qualification on fresh unpolluted screens with the privacy line measured and a second model before removing the exception.",
-          "Re-evaluate the exception if the skill body, trigger frontmatter or attached profile scope changes."
+          "Re-evaluate the exception if the skill body or trigger frontmatter changes, or before changing the default exposure. Evaluate activation and restraint before asserting behavior at installation scope."
         ]
       }
     },
@@ -73,7 +73,7 @@
         ],
         "limits": [
           "Qualified on synthetic repository-specific extension tasks with the named models; other repositories, providers and live extension work are unmeasured.",
-          "Opt-in per-repository profile only; zero global standing tokens."
+          "The recorded evidence is repository-scoped. Installation-wide opt-in is off by default and its effect on activation and standing tokens is unmeasured."
         ],
         "reassessment_conditions": [
           "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
@@ -183,7 +183,7 @@
       "local_path": "skills/profiles/blender/blender-modeling",
       "luna_result": "c1: 1/2 ($0.048) -> 2/2 ($0.030/pass); c2: 2/2 ($0.012)",
       "sol_result": "c1: 1/2 ($0.781, 481s, 1 timeout) -> 2/2 ($0.341/pass, 292s; -56% cost, -39% faster); c2: 2/2 ($0.107)",
-      "rationale": "Deterministic headless bpy/bmesh verifier (verify_blend_mesh.py) + CPU Cycles samples=8 rule + isolated stdio Blender MCP server (proved 0 standing MCP token tax on build). Per-repo attach only (0 global tokens).",
+      "rationale": "Deterministic headless bpy/bmesh verifier (verify_blend_mesh.py) + CPU Cycles samples=8 rule + isolated stdio Blender MCP server (proved 0 standing MCP token tax on build). Evaluated with a checkout attachment; the skill is off by default.",
       "qualification": {
         "state": "qualified",
         "qualified": true,
@@ -202,7 +202,7 @@
         ],
         "limits": [
           "Qualified on synthetic Blender enclosure and mesh-repair tasks with the named models; live Blender GUI work and other asset types are unmeasured.",
-          "Per-repository opt-in profile using isolated stdio Blender MCP; zero standing MCP tokens on build."
+          "The checkout-scoped evaluation used isolated stdio Blender MCP with zero standing MCP tokens on build. It did not measure installation-wide skill exposure."
         ],
         "reassessment_conditions": [
           "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
@@ -236,7 +236,7 @@
         ],
         "limits": [
           "Qualified on synthetic brand cleanup and mosaic repair tasks with the named models; other drawing styles and live design review are unmeasured.",
-          "Per-repository opt-in profile; the deterministic auditor checks SVG topology, overlaps and orphans and does not judge appearance."
+          "The checkout-scoped evidence covers a deterministic auditor for SVG topology, overlaps and orphans. It does not measure appearance or installation-wide skill exposure."
         ],
         "reassessment_conditions": [
           "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
@@ -250,7 +250,7 @@
       "local_path": "skills/profiles/science/sciencejournal-safety",
       "luna_result": "2/2 ($0.002) -> 2/2 ($0.004) on synthetic JSON; kept strictly for deterministic CLI guards",
       "sol_result": "2/2 ($0.029) -> 2/2 ($0.048) on synthetic JSON; kept strictly for deterministic CLI guards",
-      "rationale": "Consolidated sciencejournal-audit + sciencejournal-operator into one lean per-repo CLI safety wrapper (sj_audit_guard.py + sj_operator_preflight.py) enforcing fail-closed zero-side-effect denials. Zero global token cost.",
+      "rationale": "Consolidated sciencejournal-audit + sciencejournal-operator into one lean CLI safety wrapper (sj_audit_guard.py + sj_operator_preflight.py) enforcing fail-closed zero-side-effect denials. The skill is off by default.",
       "qualification": {
         "state": "qualified",
         "qualified": true,
@@ -268,7 +268,7 @@
         ],
         "limits": [
           "Kept for deterministic CLI guard behavior on synthetic JSON manifests; outcome lift beyond those guards is not established.",
-          "Per-repository opt-in profile; zero global standing tokens."
+          "The evidence is checkout-scoped. Installation-wide opt-in is off by default and its effect on activation and standing tokens is unmeasured."
         ],
         "reassessment_conditions": [
           "Re-evaluate if the deterministic guard APIs or synthetic manifest schema change, or if outcome benchmarks show a safety regression."
