@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import shutil
 import sqlite3
 import stat
@@ -29,6 +30,7 @@ from lib.toolkit.installer import (  # noqa: E402
     detach_profile,
     install_toolkit,
     list_agent_models,
+    list_profiles,
     render_opencode_config,
     rollback_toolkit,
     set_agent_model,
@@ -322,29 +324,155 @@ def test_installation_profile_preserves_unowned_and_drifted_skills(tmp_path: Pat
     assert not (custom_skill / "ui-clarity").exists()
 
 
-@pytest.mark.parametrize("enable", [True, False])
-def test_installation_profile_rollback_on_state_write_failure(tmp_path: Path, monkeypatch, enable: bool):
-    from lib.toolkit import installer
+def test_profiles_reject_release_paths_outside_the_installation(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    set_installation_profile(paths, "ui", enabled=True)
+    state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+    state["release_dir"] = str(src)
+    paths.state_file.write_text(json.dumps(state), encoding="utf-8")
 
+    def check_drift(message):
+        doctor = run_doctor(paths, check_opencode_cli=False)
+        assert not doctor["ok"]
+        assert doctor["issues"] == [message]
+        assert "installation_profile_skills" not in doctor["info"]
+        with pytest.raises(RuntimeError, match=message.replace(".", r"\.")):
+            list_profiles(paths)
+        with pytest.raises(RuntimeError, match=message.replace(".", r"\.")):
+            set_installation_profile(paths, "ui", enabled=False)
+
+    check_drift("Current release does not match the release recorded in state.json.")
+    paths.current_link.unlink()
+    paths.current_link.symlink_to(src)
+    check_drift("Current release must point to a directory inside Toolkit's releases directory.")
+    assert (paths.opencode_config_dir / "skills/ui-clarity").is_symlink()
+
+
+@pytest.mark.parametrize("enable", [True, False])
+def test_installation_profile_recovers_after_process_exit(tmp_path: Path, enable: bool):
     src = _make_source_git_repo(tmp_path / "src")
     paths = ToolkitPaths.from_env(tmp_path / "home")
     install_toolkit(src, paths)
     if not enable:
         set_installation_profile(paths, "ui", enabled=True)
     link = paths.opencode_config_dir / "skills/ui-clarity"
-    before = paths.state_file.read_bytes()
-    write = installer._save_json_private
+    child = """
+import os
+import sys
+from pathlib import Path
+from lib.toolkit import installer
 
-    def fail_after_writing_state(path, state):
-        write(path, state)
-        raise OSError("simulated state write failure")
+save = installer._save_json_private
 
-    monkeypatch.setattr(installer, "_save_json_private", fail_after_writing_state)
-    with pytest.raises(OSError, match="simulated state write failure"):
-        set_installation_profile(paths, "ui", enabled=enable)
-    assert paths.state_file.read_bytes() == before
-    assert link.exists() is not enable
+def stop_before_final_state(path, state):
+    if "pending_enabled_profiles" not in state:
+        os._exit(93)
+    save(path, state)
+
+installer._save_json_private = stop_before_final_state
+paths = installer.ToolkitPaths.from_env(Path(sys.argv[1]))
+installer.set_installation_profile(paths, "ui", enabled=sys.argv[2] == "True")
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(paths.home), str(enable)], cwd=REPO_ROOT)
+    assert result.returncode == 93
+    assert link.is_symlink() is enable
+    state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+    assert state["pending_enabled_profiles"] == (["ui"] if enable else [])
+    assert any("interrupted" in issue for issue in run_doctor(paths, check_opencode_cli=False)["issues"])
+
+    # The next operation recovers the earlier intent, then applies the requested choice.
+    set_installation_profile(paths, "ui", enabled=not enable)
+    assert link.is_symlink() is not enable
+    assert "pending_enabled_profiles" not in json.loads(paths.state_file.read_text(encoding="utf-8"))
     assert run_doctor(paths, check_opencode_cli=False)["ok"]
+
+
+def test_profile_rollback_preserves_user_skill_added_after_disabling(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    set_installation_profile(paths, "ui", enabled=True)
+    new_skill = src / "skills/profiles/ui/new-skill/SKILL.md"
+    new_skill.parent.mkdir()
+    new_skill.write_text("New Toolkit skill.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=src, check=True)
+    subprocess.run(["git", "commit", "-qm", "Add profile skill"], cwd=src, check=True)
+    upgraded = install_toolkit(src, paths)
+    set_installation_profile(paths, "ui", enabled=False)
+
+    user_skill = paths.opencode_config_dir / "skills/new-skill/SKILL.md"
+    user_skill.parent.mkdir()
+    user_skill.write_text("My skill.\n", encoding="utf-8")
+    before = paths.state_file.read_bytes()
+    with pytest.raises(RuntimeError, match="unowned or drifted"):
+        rollback_toolkit(paths, upgraded["backup_id"])
+    assert user_skill.read_text(encoding="utf-8") == "My skill.\n"
+    assert paths.state_file.read_bytes() == before
+    assert paths.current_link.resolve().name == upgraded["release_id"]
+
+
+def test_profile_install_preview_uses_requested_ref(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    set_installation_profile(paths, "ui", enabled=True)
+    subprocess.run(["git", "rm", "-rq", "skills/profiles/ui"], cwd=src, check=True)
+    subprocess.run(["git", "commit", "-qm", "Remove UI profile"], cwd=src, check=True)
+
+    with pytest.raises(ValueError, match="Unknown skill profile 'ui'"):
+        install_toolkit(src, paths, dry_run=True)
+    before = paths.state_file.read_bytes()
+    existing_releases = set(paths.releases_dir.iterdir())
+    preview = install_toolkit(src, paths, ref="HEAD~1", dry_run=True)
+    assert "skills/ui-clarity" in preview["managed_links"]
+    assert paths.state_file.read_bytes() == before
+    assert set(paths.releases_dir.iterdir()) == existing_releases
+
+
+def test_profiles_support_symlinked_data_directory(tmp_path: Path, monkeypatch):
+    src = _make_source_git_repo(tmp_path / "src")
+    data = tmp_path / "data"
+    data.mkdir()
+    alias = tmp_path / "data-alias"
+    alias.symlink_to(data)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(alias))
+    paths = ToolkitPaths.from_env()
+    installed = install_toolkit(src, paths)
+    state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+    state["release_dir"] = str(paths.releases_dir / installed["release_id"])
+    paths.state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    set_installation_profile(paths, "ui", enabled=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-qm", "Upgrade"], cwd=src, check=True)
+    upgraded = install_toolkit(src, paths)
+    assert run_doctor(paths, check_opencode_cli=False)["ok"]
+    assert (paths.opencode_config_dir / "skills/ui-clarity").resolve().is_relative_to(upgraded["release_dir"])
+
+
+def test_doctor_reports_unreadable_nested_skill_as_json(tmp_path: Path, monkeypatch, capsys):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    inaccessible = src / ".opencode/skills/group/inaccessible"
+    inaccessible.mkdir(parents=True)
+    iterdir = Path.iterdir
+
+    def deny_one_directory(path):
+        if path == inaccessible:
+            raise PermissionError("simulated unreadable directory")
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", deny_one_directory)
+    cli = runpy.run_path(str(REPO_ROOT / "bin/toolkit"))["main"]
+    assert cli(["--home", str(paths.home), "doctor", "--repo", str(src), "--skip-cli"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert not result["ok"]
+    assert any(str(inaccessible) in issue for issue in result["issues"])
+    assert "agent-maintainer" in result["info"]["effective_skills"]
 
 
 def test_readonly_telemetry_never_writes_or_leaks_credentials(tmp_path: Path):
