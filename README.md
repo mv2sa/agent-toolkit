@@ -86,6 +86,10 @@ previous release's definitions and keeps your selection when that release
 supports it. Disable incompatible selections before rollback. Uninstall clears
 the installation selection.
 
+If a release lacks a skill still attached to a checkout, detach the affected
+profile before changing releases. Toolkit reports replaced managed links as
+ownership drift and leaves them in place.
+
 An interrupted install blocks independent config writes until rollback or a
 retry finishes recovery. Install and preview require managed child directories
 such as `skills/` to stay inside the resolved OpenCode config directory without

@@ -353,6 +353,7 @@ def test_profiles_reject_release_paths_outside_the_installation(tmp_path: Path):
 
 @pytest.mark.parametrize("recovery", [
     "rollback", "retry", "exception", "rollback-with-skill-edit", "retry-with-config-edit", "uninstall-with-skill-edit",
+    "uninstall-after-recovery",
 ])
 @pytest.mark.parametrize("profile_enabled", [True, False])
 def test_interrupted_upgrade_preserves_profiles_and_user_paths(
@@ -419,6 +420,29 @@ except OSError:
     monkeypatch.setenv("XDG_DATA_HOME", str(data))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
     paths = ToolkitPaths.from_env()
+    if recovery == "uninstall-after-recovery":
+        from lib.toolkit import installer
+
+        replacement = tmp_path / "user-skill"
+        replacement.mkdir()
+        link = paths.opencode_config_dir / "skills/agent-maintainer"
+        recover = installer._rollback_toolkit_unlocked
+
+        def recover_then_retarget(recovery_paths, backup_id=None):
+            result = recover(recovery_paths, backup_id)
+            link.unlink()
+            link.symlink_to(replacement)
+            return result
+
+        monkeypatch.setattr(installer, "_rollback_toolkit_unlocked", recover_then_retarget)
+        with pytest.raises(RuntimeError, match="ownership drift"):
+            uninstall_toolkit(paths)
+        assert os.readlink(link) == str(replacement)
+        assert paths.current_link.resolve() == first_release
+        assert paths.attachments_file.read_bytes() == attachments_before
+        assert "pending_install_backup" not in json.loads(paths.state_file.read_text(encoding="utf-8"))
+        assert (paths.profile_registry / "ui").is_symlink() is profile_enabled
+        return
     if "-with-" in recovery:
         operation, edit_kind = recovery.split("-with-")
         if edit_kind == "config-edit":
@@ -617,6 +641,117 @@ def test_profile_rollback_preserves_user_skill_added_after_disabling(tmp_path: P
         rollback_toolkit(rollback_paths, upgraded["backup_id"])
         assert paths.current_link.resolve().name != upgraded["release_id"]
     assert user_skill.read_text(encoding="utf-8") == "My skill.\n"
+
+
+@pytest.mark.parametrize("operation", ["install", "rollback", "uninstall"])
+@pytest.mark.parametrize("drift", ["target", "parent"])
+def test_lifecycle_cleanup_preserves_managed_path_replacements(tmp_path: Path, operation: str, drift: str):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    first = install_toolkit(src, paths)
+    new_skill = src / "skills/core/retired-skill/SKILL.md"
+    new_skill.parent.mkdir()
+    new_skill.write_text("Managed skill.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "--", str(new_skill)], cwd=src, check=True)
+    subprocess.run(["git", "commit", "-qm", "Add skill"], cwd=src, check=True)
+    install_toolkit(src, paths)
+    link = paths.opencode_config_dir / "skills/retired-skill"
+    if drift == "target":
+        replacement = tmp_path / "user-skill"
+        replacement.mkdir()
+        link.unlink()
+        link.symlink_to(replacement)
+        message = "ownership drift"
+    else:
+        moved = link.parent.with_name("user-skills")
+        link.parent.rename(moved)
+        link.parent.symlink_to(moved)
+        message = "symlinked parent"
+    target = os.readlink(link)
+    before = paths.state_file.read_bytes()
+    active = paths.current_link.resolve()
+    with pytest.raises(RuntimeError, match=message):
+        if operation == "install":
+            subprocess.run(["git", "rm", "--", str(new_skill)], cwd=src, check=True)
+            subprocess.run(["git", "commit", "-qm", "Retire skill"], cwd=src, check=True)
+            install_toolkit(src, paths)
+        elif operation == "rollback":
+            rollback_toolkit(paths, first["backup_id"])
+        else:
+            uninstall_toolkit(paths)
+    assert os.readlink(link) == target
+    assert paths.state_file.read_bytes() == before
+    assert paths.current_link.resolve() == active
+
+
+def test_checkout_retarget_is_preserved_by_attach_and_detach(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    attach_profile(paths, src, "ui")
+    link = src / ".opencode/skills/ui-clarity"
+    replacement = tmp_path / "user-skill"
+    replacement.mkdir()
+    link.unlink()
+    link.symlink_to(replacement)
+    before = paths.attachments_file.read_bytes()
+    with pytest.raises(RuntimeError, match="ownership drift"):
+        attach_profile(paths, src, "ui")
+    with pytest.raises(RuntimeError, match="ownership drift"):
+        detach_profile(paths, src, profile="ui")
+    assert os.readlink(link) == str(replacement)
+    assert paths.attachments_file.read_bytes() == before
+
+
+def test_uninstall_preserves_a_retargeted_current_link(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    set_installation_profile(paths, "ui", enabled=True)
+    paths.current_link.unlink()
+    paths.current_link.symlink_to(src)
+
+    with pytest.raises(RuntimeError, match="ownership drift"):
+        uninstall_toolkit(paths)
+    assert os.readlink(paths.current_link) == str(src)
+    assert paths.state_file.is_file()
+    assert (paths.profile_registry / "ui").is_symlink()
+    assert (paths.opencode_config_dir / "skills/agent-maintainer").is_symlink()
+
+
+@pytest.mark.parametrize("installation_enabled", [True, False])
+def test_rollback_refuses_to_strand_a_checkout_skill_added_by_upgrade(
+    tmp_path: Path, installation_enabled: bool,
+):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    initial = install_toolkit(src, paths)
+    if installation_enabled:
+        set_installation_profile(paths, "ui", enabled=True)
+    new_skill = src / "skills/profiles/ui/added-skill/SKILL.md"
+    new_skill.parent.mkdir()
+    new_skill.write_text("New checkout skill.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "--", str(new_skill)], cwd=src, check=True)
+    subprocess.run(["git", "commit", "-qm", "Add profile skill"], cwd=src, check=True)
+    upgrade = install_toolkit(src, paths)
+    attach_profile(paths, src, "ui")
+    link = src / ".opencode/skills/added-skill"
+    before = paths.attachments_file.read_bytes(), paths.state_file.read_bytes()
+
+    with pytest.raises(RuntimeError, match="cannot preserve checkout skill"):
+        rollback_toolkit(paths, upgrade["backup_id"])
+    with pytest.raises(RuntimeError, match="cannot preserve checkout skill"):
+        install_toolkit(src, paths, ref="HEAD~1", dry_run=True)
+    with pytest.raises(RuntimeError, match="cannot preserve checkout skill"):
+        install_toolkit(src, paths, ref="HEAD~1")
+    assert (link / "SKILL.md").is_file()
+    assert (paths.attachments_file.read_bytes(), paths.state_file.read_bytes()) == before
+
+    detach_profile(paths, src, profile="ui")
+    rollback_toolkit(paths, upgrade["backup_id"])
+    assert not link.is_symlink()
+    assert paths.current_link.resolve().name == initial["release_id"]
+    assert next(p for p in list_profiles(paths)["profiles"] if p["id"] == "ui")["installation_enabled"] is installation_enabled
 
 
 def test_profile_install_preview_uses_requested_ref(tmp_path: Path):
