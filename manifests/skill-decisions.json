@@ -941,6 +941,176 @@
           "Evaluated in live interactive Inkscape GUI mode (inkscape_live) and shown to deliver clear visual or turnaround gains over direct SVG + CLI scour without standing-token or reliability regressions."
         ]
       }
+    },
+    {
+      "id": "builtin-websearch-webfetch",
+      "status": "keep",
+      "qualified": true,
+      "rationale": "Native built-in websearch + webfetch default passed 8/8 on both models in the Stage 1 docs eval at +0 standing tokens with no keys or quotas; preferred over an added MCP server.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json",
+          "site/studies/docs-access.toml",
+          "site/archive.toml#documentation-tool-overhead"
+        ],
+        "limits": [
+          "Qualified as the built-in default for the tested late-2026 API-reference tasks (three libraries); older-major version-pinning regressions remain untested.",
+          "Measured with synthetic tasks and token-priced cost estimates, not provider invoices; no keys or quotas were required."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched docs-access evaluation if native web tools, the runtime, or provider capabilities change, or if an added MCP server demonstrates a clear control-beating gain."
+        ]
+      }
+    },
+    {
+      "id": "neuledge-context",
+      "status": "keep",
+      "qualified": false,
+      "rationale": "Optional offline/private docs option in Stage 1: verified at +6 standing tokens, but requires manual `context add` pre-indexing, Luna self-discovered 0 calls, and it is not enabled globally.",
+      "qualification": {
+        "state": "experimental",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json",
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json"
+        ],
+        "limits": [
+          "Experimental optional option only: not enabled globally and recommended only for air-gapped or private library workflows after manual `context add` pre-indexing.",
+          "Luna made 0 calls and never self-discovered it in Stage 1; recorded MCP calls were 0 on Luna and 17 on Sol.",
+          "Measured in Stage 1 with synthetic tasks; broader private-library transfer is unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Promote only after matched tasks show reliable self-discovery or documented manual-indexed workflows outperform built-in web access without a standing-token or reliability regression."
+        ]
+      }
+    },
+    {
+      "id": "llmref",
+      "status": "rejected_default",
+      "rejected_at": "2026-12-20",
+      "rationale": "Not recommended as default: dated snapshots lagged Dec 2026 releases (hono@4.12.25, zod@4.4.3, no pathkit), causing double lookups and +52% Luna cost / +58% latency regression.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json",
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json"
+        ],
+        "limits": [
+          "Rejected as a default: dated snapshots lagged Dec 2026 releases (hono@4.12.25, zod@4.4.3, no pathkit) and caused double lookups (26 MCP + 49 web calls) with +52% cost / +58% latency regression on Luna.",
+          "Stage 0 measured +418 standing tokens; testing covered three documentation libraries and does not establish broad coverage."
+        ],
+        "reassessment_conditions": [
+          "Re-evaluate only if snapshots track current releases and matched Stage 1 trials remove double lookups and the cost/latency regression."
+        ]
+      }
+    },
+    {
+      "id": "gitmcp",
+      "status": "rejected_default",
+      "rejected_at": "2026-12-20",
+      "rationale": "Not recommended as default: zero MCP instructions caused 0 tool calls on both models across all 16 GitMCP trials; any Sol savings came from Code Mode fetch batching, not GitMCP.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json",
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json"
+        ],
+        "limits": [
+          "Rejected as a default: zero <mcp_instructions> produced 0 tool calls on both models across all 16 GitMCP trials.",
+          "Observed Sol savings came from shifting toward Code Mode fetch batching, not from GitMCP; testing covered three libraries."
+        ],
+        "reassessment_conditions": [
+          "Re-evaluate only if the server advertises effective tool instructions and matched Stage 1 trials show real tool use with a measurable outcome or cost benefit."
+        ]
+      }
+    },
+    {
+      "id": "deepwiki",
+      "status": "rejected",
+      "rejected_at": "2026-12-20",
+      "rationale": "Excluded at Stage 0: +891 standing tokens (more than 2x Context7 and 3x all three kept global core Toolkit skills combined) with no version/branch targeting.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json"
+        ],
+        "limits": [
+          "Excluded from Stage 1 after Stage 0 measured +891 standing tokens (more than 2x Context7 and 3x all three kept global core Toolkit skills combined).",
+          "No version or branch targeting; outcome benefit was not measured because the standing-token cost already exceeded the gate."
+        ],
+        "reassessment_conditions": [
+          "Re-evaluate only if standing-token overhead drops below the docs-server gate and version/branch targeting plus matched outcome evidence are available."
+        ]
+      }
+    },
+    {
+      "id": "blender-mcp",
+      "status": "keep",
+      "qualified": false,
+      "rationale": "Per-repo optional, disabled by default: global blender_* deny permission isolates standing tokens to explicit @artist sessions (0 on build, -3 vs baseline). Task benefit beyond token isolation is unmeasured.",
+      "qualification": {
+        "state": "experimental",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/creative-mcp-isolation/summary.json",
+          "configs/examples/workstation.local.example.jsonc",
+          "docs/SKILL_EVAL_LEDGER.md"
+        ],
+        "limits": [
+          "Experimental optional per-repository server, disabled by default; global blender_* deny permission isolates standing tokens to explicit @artist sessions.",
+          "Only token isolation was measured (0 standing tokens on build, -3 vs baseline in `creative-mcp-isolation`); task benefit and live Blender GUI workflows are unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Promote or enable by default only after a matched task-benefit evaluation and repeated isolation checks show no standing-token leak on build."
+        ]
+      }
     }
   ]
 }

@@ -174,8 +174,24 @@ def test_qualification_metadata_exposes_states_and_preserves_failed_exceptions()
                 assert (REPO_ROOT / path).is_file(), f"{entry['id']} missing evidence file {path}"
                 if path == "site/archive.toml":
                     assert fragment in archive_slugs, f"{entry['id']} references missing Field Note {fragment}"
-    assert {"qualified", "maintainer_exception", "rejected", "retired"}.issubset(recorded_states)
-    assert "experimental" not in recorded_states, "Update docs/tests when a real experimental entry ships"
+    assert {"qualified", "experimental", "maintainer_exception", "rejected", "retired"} == recorded_states
+    ledger_mcp_ids = {
+        "builtin-websearch-webfetch",
+        "context7",
+        "neuledge-context",
+        "llmref",
+        "gitmcp",
+        "deepwiki",
+        "blender-mcp",
+        "lean-beam-mcp",
+        "inkscape-mcp",
+    }
+    assert {entry["id"] for entry in manifest["mcp_servers"]} == ledger_mcp_ids
+    for experimental_id in ("neuledge-context", "blender-mcp"):
+        experimental = by_id[experimental_id]
+        assert experimental["qualification"]["state"] == "experimental"
+        assert experimental["qualification"]["qualified"] is False
+        assert experimental["qualification"]["limits"]
 
     # Manual leadership and UI clarity remain maintainer exceptions with failed qualifications intact.
     ui = by_id["ui-clarity"]
@@ -230,7 +246,9 @@ def test_qualification_metadata_exposes_states_and_preserves_failed_exceptions()
     for doc in (ledger, readme):
         assert "toolkit qualification list" in doc
         assert "toolkit qualification show" in doc
-    assert "No shipped entry currently uses this state" in ledger
+    for mcp_id in ledger_mcp_ids:
+        assert mcp_id in ledger, f"docs/SKILL_EVAL_LEDGER.md missing MCP record {mcp_id}"
+    assert "`experimental`" in ledger
     assert "no Companion UI was added" in ledger
 
 

@@ -1184,12 +1184,12 @@ def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Pat
     assert listing["release_id"] is None
     assert listing["states"] == list(QUALIFICATION_STATES)
     assert set(listing["state_definitions"]) == set(QUALIFICATION_STATES)
-    assert listing["total"] == len(listing["entries"]) == 29
+    assert listing["total"] == len(listing["entries"]) == 35
     assert listing["counts"] == {
-        "qualified": 12,
-        "experimental": 0,
+        "qualified": 13,
+        "experimental": 2,
         "maintainer_exception": 2,
-        "rejected": 13,
+        "rejected": 16,
         "retired": 2,
     }
     for entry in listing["entries"]:
@@ -1232,7 +1232,8 @@ def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Pat
             check=True,
         ).stdout
     )
-    assert experimental["total"] == 0 and experimental["entries"] == []
+    assert {entry["id"] for entry in experimental["entries"]} == {"neuledge-context", "blender-mcp"}
+    assert all(entry["qualified"] is False for entry in experimental["entries"])
 
     mcps = json.loads(
         subprocess.run(
@@ -1245,8 +1246,42 @@ def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Pat
             check=True,
         ).stdout
     )
-    assert {entry["id"] for entry in mcps["entries"]} == {"context7", "lean-beam-mcp", "inkscape-mcp"}
-    assert all(entry["kind"] == "mcp_server" and entry["state"] == "rejected" for entry in mcps["entries"])
+    assert {entry["id"]: entry["state"] for entry in mcps["entries"]} == {
+        "builtin-websearch-webfetch": "qualified",
+        "context7": "rejected",
+        "neuledge-context": "experimental",
+        "llmref": "rejected",
+        "gitmcp": "rejected",
+        "deepwiki": "rejected",
+        "blender-mcp": "experimental",
+        "lean-beam-mcp": "rejected",
+        "inkscape-mcp": "rejected",
+    }
+    assert all(entry["kind"] == "mcp_server" for entry in mcps["entries"])
+
+    blender = json.loads(
+        subprocess.run(
+            [sys.executable, str(cli), "--home", str(empty_home), "qualification", "show", "blender-mcp"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert blender["entry"]["id"] == "blender-mcp"
+    assert blender["entry"]["kind"] == "mcp_server"
+    assert blender["entry"]["state"] == "experimental"
+    assert blender["entry"]["qualified"] is False
+    assert any("disabled by default" in limit for limit in blender["entry"]["limits"])
+    assert any("token isolation" in limit for limit in blender["entry"]["limits"])
+
+    bare = subprocess.run(
+        [sys.executable, str(cli), "--home", str(empty_home), "qualification"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    bare_listing = json.loads(bare.stdout)
+    assert bare_listing["schema_version"] == 1 and bare_listing["total"] == 35
 
     shown = json.loads(
         subprocess.run(
@@ -1420,6 +1455,22 @@ def test_qualification_cli_fails_closed_on_broken_release_and_contradictions(tmp
         result = run(home, args)
         assert result.returncode == 2
         assert "must match rejected_at" in result.stderr
+
+    # Non-string metadata values must produce validation errors, never tracebacks.
+    for field, mutate in (
+        ("status", lambda m: m["skills"][0].__setitem__("status", ["keep"])),
+        ("state", lambda m: m["skills"][0]["qualification"].__setitem__("state", ["qualified"])),
+    ):
+        home, paths = fresh_release(f"nonstring-{field}")
+        manifest = _fixture_qualification_manifest()
+        mutate(manifest)
+        _write_fixture_release(paths, manifest, release_id=f"nonstring-{field}-release")
+        for args in commands:
+            result = run(home, args)
+            assert result.returncode == 2
+            assert "must be one of" in result.stderr
+            assert "Traceback" not in result.stderr
+            assert not result.stdout.strip()
 
 
 def test_cli_version_flag_and_metadata_sync():

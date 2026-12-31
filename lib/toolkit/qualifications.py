@@ -106,7 +106,7 @@ def validate_qualification_manifest(data: Any) -> dict[str, Any]:
                 raise ValueError(f"{prefix}.qualification must be an object for {entry_id!r}")
 
             state = q.get("state")
-            if state not in QUALIFICATION_STATES:
+            if not isinstance(state, str) or state not in QUALIFICATION_STATES:
                 raise ValueError(
                     f"{prefix}.qualification.state for {entry_id!r} must be one of: "
                     + ", ".join(QUALIFICATION_STATES)
@@ -120,7 +120,7 @@ def validate_qualification_manifest(data: Any) -> dict[str, Any]:
                     f"and qualified={qualified!r}"
                 )
             legacy_status = entry.get("status")
-            if legacy_status not in _LEGACY_STATUS_COMPATIBILITY:
+            if not isinstance(legacy_status, str) or legacy_status not in _LEGACY_STATUS_COMPATIBILITY:
                 raise ValueError(
                     f"{prefix}.status for {entry_id!r} must be one of: "
                     + ", ".join(sorted(_LEGACY_STATUS_COMPATIBILITY))

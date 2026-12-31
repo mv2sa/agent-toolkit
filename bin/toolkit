@@ -105,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     p_qlist.add_argument("--kind", choices=QUALIFICATION_KINDS, default=None)
     p_qshow = qual_sub.add_parser("show", help="Show one capability qualification record by ID")
     p_qshow.add_argument("identifier")
+    p_qual.set_defaults(qual_cmd=None, state=None, kind=None)
 
     p_prov = sub.add_parser(
         "provenance",
