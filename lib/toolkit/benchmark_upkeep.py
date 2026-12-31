@@ -26,6 +26,8 @@ _RETIRED = {"rejected", "retired"}
 _NEGATIVE_DECISIONS = {"rejected", "retired", "maintainer_exception"}
 _COST_KEYS = ("total_billed_usd", "total_combined_usd", "estimated_usd")
 _TRIAL_COSTS = ("billed_usd", "cost_usd", "estimated_usd")
+_VALID_OUTCOMES = {"pass", "fail", "timeout", "infra", "infra_error"}
+_INVALID_OUTCOMES = {"infra", "infra_error"}
 _ARM_COUNT_FIELDS = (
     "total_attempts", "total_trials", "scored", "valid_n", "n", "attempts",
     "infra_errors", "passes", "infra",
@@ -594,6 +596,7 @@ def _validate_summary(summary: Any, report_id: str) -> None:
         return
     if not isinstance(summary, dict):
         raise ValueError(f"{label} must be an object or array of objects")
+    _validate_nested_failure_fields(summary, label)
     for key in ("trials", "pass2_retry_handoff_trials", "track1_trials", "track2_trials"):
         if key in summary:
             _validate_trial_rows(summary[key], f"{label}.{key}")
@@ -626,7 +629,7 @@ def _validate_summary(summary: Any, report_id: str) -> None:
             _parse_iso_timestamp(summary[key], f"{label}.{key}")
     for key in (
         "integrity_ok", "qualified", "compact_qualifies", "goals_met",
-        "improvement_threshold_met",
+        "improvement_threshold_met", "dataset_polluted", "coverage_failed",
     ):
         if key in summary and not isinstance(summary[key], bool):
             raise ValueError(f"{label}.{key} must be a boolean")
@@ -680,15 +683,18 @@ def _arm_leaves(arms: Any) -> list[dict[str, Any]]:
 
 
 def _arm_attempts(leaf: dict[str, Any]) -> int | None:
-    for key in ("total_attempts", "total_trials", "attempts", "n"):
+    for key in ("total_attempts", "total_trials", "attempts"):
         value = _int(leaf.get(key))
         if value is not None:
             return value
-    valid = _int(leaf.get("valid_n"))
     infra = _int(leaf.get("infra_errors"))
-    if valid is not None and infra is not None:
-        return valid + infra
-    return valid
+    if infra is None:
+        infra = _int(leaf.get("infra"))
+    for key in ("n", "valid_n"):
+        value = _int(leaf.get(key))
+        if value is not None:
+            return value + infra if infra is not None else value
+    return None
 
 
 def _arm_valid(leaf: dict[str, Any]) -> int | None:
@@ -714,6 +720,13 @@ def _trial_cost(row: dict[str, Any]) -> float | None:
         if value is not None:
             return value
     return None
+
+
+def _trial_rows_valid(rows: list[dict[str, Any]]) -> int | None:
+    outcomes = [row.get("outcome") for row in rows]
+    if not outcomes or not all(outcome in _VALID_OUTCOMES for outcome in outcomes):
+        return None
+    return sum(1 for outcome in outcomes if outcome not in _INVALID_OUTCOMES)
 
 
 def _models(summary: Any) -> list[str]:
@@ -775,7 +788,7 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
     if isinstance(summary, list):
         rows = summary
         values = [
-            _num(row.get("estimated_usd")) if _row_pricing_complete(row) else None
+            _trial_cost(row)
             for row in rows
         ]
         known = [value for value in values if value is not None]
@@ -786,21 +799,20 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         counts = result["counts"]
         counts["attempted"] = len(rows)
         counts["priced"] = len(known)
-        if all("passed" in row for row in rows):
-            counts["valid"] = sum(1 for row in rows if row.get("passed") is True)
+        counts["valid"] = _trial_rows_valid(rows)
         if rows and len(known) == len(rows):
             result.update({
                 "status": "known",
-                "estimated_usd": _sum_numbers(known, "rows.estimated_usd"),
-                "basis": "sum(rows.estimated_usd)",
+                "estimated_usd": _sum_numbers(known, "rows cost"),
+                "basis": "sum(rows[].billed_usd/cost_usd/estimated_usd)",
             })
         elif known:
             result.update({
                 "status": "partial",
-                "estimated_usd": _sum_numbers(known, "rows.estimated_usd"),
-                "basis": "partial sum(rows.estimated_usd)",
+                "estimated_usd": _sum_numbers(known, "rows cost"),
+                "basis": "partial sum(rows[].billed_usd/cost_usd/estimated_usd)",
             })
-            notes.append(f"{len(rows) - len(known)} rows have no usable estimated_usd")
+            notes.append(f"{len(rows) - len(known)} rows have no usable cost")
         result["trials"] = len(rows)
         result["notes"] = notes
         return result
@@ -815,11 +827,13 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
     def add_choice(
         amount: float, status: str, basis: str, *,
         scope: int | None = None, priced: int | None = None,
-        valid: int | None = None, extra: list[str] | None = None,
+        valid: int | None = None, attempted: int | None = None,
+        extra: list[str] | None = None,
     ) -> None:
         choices.append({
             "status": status, "estimated_usd": float(amount), "basis": basis,
-            "notes": list(extra or []), "scope": scope, "priced": priced, "valid": valid,
+            "notes": list(extra or []), "scope": scope, "priced": priced,
+            "valid": valid, "attempted": attempted,
         })
 
     def degrade(choice: dict[str, Any], reason: str) -> None:
@@ -854,8 +868,8 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
     row_costs = [_trial_cost(row) for row in rows]
     row_known = [value for value in row_costs if value is not None]
     rows_valid: int | None = None
-    if rows and all("outcome" in row for row in rows):
-        rows_valid = sum(1 for row in rows if row.get("outcome") not in {"infra", "infra_error"})
+    if rows:
+        rows_valid = _trial_rows_valid(rows)
 
     arms_leaves = _arm_leaves(summary.get("arms"))
     arm_attempts = [_arm_attempts(leaf) for leaf in arms_leaves]
@@ -894,8 +908,27 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
     track2_scope: int | None = None
     track_total_attempts: int | None = None
     track_valid_total: int | None = None
-    track2_trials_rows: list[dict[str, Any]] = []
     t1_arms: list[dict[str, Any]] = []
+    track1_trials_rows = (
+        summary.get("track1_trials") if isinstance(summary.get("track1_trials"), list) else []
+    )
+    track1_flagged = sum(
+        1 for row in track1_trials_rows if not _row_pricing_complete(row)
+    )
+    if track1_flagged:
+        summary_flags.append(
+            f"{track1_flagged} track 1 trial row(s) report unpriced models or missing telemetry"
+        )
+    track2_trials_rows = (
+        summary.get("track2_trials") if isinstance(summary.get("track2_trials"), list) else []
+    )
+    track2_flagged = sum(
+        1 for row in track2_trials_rows if not _row_pricing_complete(row)
+    )
+    if track2_flagged:
+        summary_flags.append(
+            f"{track2_flagged} track 2 trial row(s) report unpriced models or missing telemetry"
+        )
     if has_tracks:
         t1_arms = [arm for arm in track1.values() if isinstance(arm, dict)]
         t2_arms = [arm for arm in track2.values() if isinstance(arm, dict)]
@@ -920,23 +953,21 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             for arm in [*t1_arms, *t2_arms]
         ):
             summary_flags.append("one or more track arms report unpriced models or missing telemetry")
-        track2_trials_rows = (
-            summary.get("track2_trials") if isinstance(summary.get("track2_trials"), list) else []
-        )
-        track2_flagged = sum(1 for row in track2_trials_rows if not _row_pricing_complete(row))
-        if track2_flagged:
-            summary_flags.append(
-                f"{track2_flagged} trial row(s) report unpriced models or missing telemetry"
-            )
 
+    arm_totals_complete = bool(arms_leaves) and all(
+        cost is not None and _row_pricing_complete(leaf)
+        for leaf, cost in zip(arms_leaves, arm_costs)
+    )
     if declared is not None:
         denominator, denom_label = declared, "declared attempts"
-    elif arms_leaves:
+    elif arm_totals_complete:
         denominator, denom_label = arm_scope, "attempts"
     elif has_tracks:
         denominator, denom_label = track_total_attempts, "attempts"
     elif rows_scope is not None:
         denominator, denom_label = rows_scope, "attempts"
+    elif arm_scope is not None:
+        denominator, denom_label = arm_scope, "attempts"
     else:
         denominator, denom_label = None, "attempts"
 
@@ -956,11 +987,18 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 choice["status"] = "partial"
 
     track_priced_total: int | None = None
+    observed_attempts = (
+        arm_scope if arm_totals_complete else
+        track_total_attempts if has_tracks and track_total_attempts is not None else
+        rows_scope if rows_scope is not None else
+        arm_scope
+    )
     grand = _num(summary.get("grand_total_billed_usd"))
     if grand is not None:
         add_choice(
             grand, "known", "summary.grand_total_billed_usd",
             scope=denominator if denominator is not None else None,
+            attempted=observed_attempts,
         )
 
     if has_tracks:
@@ -984,13 +1022,17 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 _row_pricing_complete(arm) and _num(arm.get("total_billed_usd")) is not None
                 for arm in t1_arms
             )
+            and track1_flagged == 0
         )
         if t1_attempt_unknown:
             t1_covered: int | None = None
         elif not t1_arms:
             t1_covered = 0
         else:
-            t1_covered = t1_priced_covered if any(cost is not None for cost in t1_costs) else 0
+            t1_covered = (
+                max(t1_priced_covered - track1_flagged, 0)
+                if any(cost is not None for cost in t1_costs) else 0
+            )
         author_values = [
             _num(row.get("author_billed_usd")) if _row_pricing_complete(row) else None
             for row in track2_trials_rows
@@ -1053,7 +1095,8 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             )
             add_choice(
                 amount, "known" if complete else "partial", basis,
-                scope=coverage, priced=coverage, extra=extra,
+                scope=coverage, priced=coverage, attempted=track_total_attempts,
+                valid=track_valid_total, extra=extra,
             )
 
     if rows and row_known:
@@ -1067,7 +1110,8 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             "known" if complete_rows else "partial",
             "sum(trials[].billed_usd/cost_usd)"
             if complete_rows else "partial sum(trials[].billed_usd/cost_usd)",
-            scope=rows_scope, priced=len(row_known), valid=rows_valid, extra=extra,
+            scope=rows_scope, priced=len(row_known), valid=rows_valid,
+            attempted=rows_scope, extra=extra,
         )
     elif rows:
         notes.append(f"{len(rows)} trial rows have no usable cost (unpriced or missing telemetry)")
@@ -1079,6 +1123,7 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 "known",
                 f"sum(arms[].{used_arm_key})",
                 scope=arm_scope, priced=arm_priced, valid=arm_valid_scope,
+                attempted=arm_scope,
             )
         elif arm_known:
             add_choice(
@@ -1086,6 +1131,7 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 "partial",
                 f"partial sum(arms[].{used_arm_key})",
                 scope=arm_scope, priced=arm_priced, valid=arm_valid_scope,
+                attempted=arm_scope,
                 extra=[f"{len(arm_costs) - len(arm_known)} arms have no total cost"],
             )
         else:
@@ -1096,12 +1142,19 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 if avg is None or count is None:
                     derived = []
                     break
-                derived.append(avg * count)
+                try:
+                    value = avg * count
+                except OverflowError as exc:
+                    raise ValueError("derived arms cost product is not finite") from exc
+                if not math.isfinite(value):
+                    raise ValueError("derived arms cost product is not finite")
+                derived.append(value)
             if derived:
                 add_choice(
                     _sum_numbers(derived, "derived arms cost"),
                     "partial",
                     "derived: sum(arms[].avg_cost_usd x scored)",
+                    attempted=arm_scope,
                     extra=[
                         "derived from scored-only per-arm averages; all-attempt total is not recorded"
                     ],
@@ -1145,7 +1198,9 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             "basis": chosen["basis"],
         })
 
-    if arm_scope is not None:
+    if chosen is not None and chosen.get("attempted") is not None:
+        attempted: int | None = chosen["attempted"]
+    elif arm_scope is not None:
         attempted: int | None = arm_scope
     elif has_tracks and track_total_attempts is not None:
         attempted = track_total_attempts
@@ -1163,6 +1218,13 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         counts["valid"] = track_valid_total
     elif rows:
         counts["valid"] = rows_valid
+    if (
+        counts["valid"] is not None
+        and attempted is not None
+        and counts["valid"] > attempted
+    ):
+        notes.append("valid count exceeds selected attempted evidence; validity is unknown")
+        counts["valid"] = None
 
     priced: int | None = None
     if chosen is not None and chosen.get("priced") is not None:
@@ -1179,6 +1241,8 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
 
     if declared is not None:
         trials: int | None = declared
+    elif chosen is not None and chosen.get("attempted") is not None:
+        trials = chosen["attempted"]
     elif has_tracks and track_total_attempts is not None:
         trials = track_total_attempts
     elif arm_scope is not None:
@@ -1244,20 +1308,67 @@ _ARM_CONTAINER_KEYS = {
 _SKIP_WALK_KEYS = {"trials", "track1_trials", "track2_trials", "pass2_retry_handoff_trials", "cases"}
 
 
+def _validate_nested_failure_fields(value: Any, path: str) -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = f"{path}.{key}"
+            if key in _FAILURE_BOOL_FIELDS and not isinstance(child, bool):
+                raise ValueError(f"{child_path} must be a boolean")
+            if key == "integrity_errors" and (
+                not isinstance(child, list)
+                or not all(isinstance(item, str) for item in child)
+            ):
+                raise ValueError(f"{child_path} must be an array of strings")
+            if key in _FAILURE_COUNT_FIELDS and _int(child) is None:
+                raise ValueError(f"{child_path} must be a non-negative integer")
+            if (
+                isinstance(child, (dict, list))
+                and key not in _SKIP_WALK_KEYS
+                and key != "integrity_errors"
+            ):
+                _validate_nested_failure_fields(child, child_path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            if isinstance(child, (dict, list)):
+                _validate_nested_failure_fields(child, f"{path}[{index}]")
+
+
 def _walk_failure_fields(value: Any, path: str, items: list[dict[str, Any]]) -> None:
     if isinstance(value, dict):
         for key, child in value.items():
             child_path = f"{path}.{key}" if path else key
-            if key == "dataset_polluted" and child is True:
+            if key in {"qualified", "compact_qualifies"} and child is False:
+                items.append({
+                    "kind": "summary_signal", "signal": "qualification_gate_failed",
+                    "field": child_path,
+                })
+            elif key == "goals_met" and child is False:
+                items.append({
+                    "kind": "summary_signal", "signal": "goals_not_met", "field": child_path,
+                })
+            elif key == "improvement_threshold_met" and child is False:
+                items.append({
+                    "kind": "summary_signal",
+                    "signal": "improvement_threshold_not_met", "field": child_path,
+                })
+            elif key == "integrity_ok" and child is False:
+                items.append({
+                    "kind": "summary_signal", "signal": "integrity_failure", "field": child_path,
+                })
+            elif key == "integrity_errors" and isinstance(child, list) and child:
+                items.append({
+                    "kind": "summary_signal", "signal": "integrity_failure", "field": child_path,
+                })
+            elif key == "dataset_polluted" and child is True:
                 items.append({"kind": "summary_signal", "signal": "dataset_polluted", "field": child_path})
             elif key == "coverage_failed" and child is True:
                 items.append({"kind": "summary_signal", "signal": "coverage_failed", "field": child_path})
-            elif key in {"infra_errors", "infra"} and path:
-                infra = _num(child)
+            elif key in _FAILURE_COUNT_FIELDS:
+                infra = _int(child)
                 if infra is not None and infra > 0:
                     items.append({
                         "kind": "summary_signal", "signal": "infrastructure_errors",
-                        "field": child_path, "count": int(infra),
+                        "field": child_path, "count": infra,
                     })
             if isinstance(child, (dict, list)) and key not in _SKIP_WALK_KEYS:
                 _walk_failure_fields(child, child_path, items)
@@ -1279,51 +1390,44 @@ def _has_inspected_failure_fields(record: dict[str, Any]) -> bool:
     return False
 
 
-def _contains_inspected_failure_field(value: Any) -> bool:
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if key in _FAILURE_BOOL_FIELDS and isinstance(child, bool):
-                return True
-            if key in _FAILURE_COUNT_FIELDS and _int(child) is not None:
-                return True
-            if key == "integrity_errors" and isinstance(child, list):
-                return True
-            if key in _SKIP_WALK_KEYS:
-                continue
-            if isinstance(child, (dict, list)) and _contains_inspected_failure_field(child):
-                return True
-    elif isinstance(value, list):
-        for child in value:
-            if isinstance(child, (dict, list)) and _contains_inspected_failure_field(child):
-                return True
-    return False
-
-
-def _failure_records(value: Any) -> list[dict[str, Any]]:
+def _failure_records(value: Any, *, record: bool = False) -> list[dict[str, Any]]:
     if isinstance(value, dict):
         if not value:
+            return [{}] if record else []
+        if not record and all(isinstance(child, str) for child in value.values()):
             return []
-        if all(isinstance(child, str) for child in value.values()):
-            return []
-        if any(not isinstance(child, dict) for child in value.values()):
-            return [value]
-        records: list[dict[str, Any]] = []
-        for child in value.values():
-            nested = _failure_records(child)
+        own_fields = any(
+            key in _FAILURE_BOOL_FIELDS
+            or key in _FAILURE_COUNT_FIELDS
+            or key == "integrity_errors"
+            for key in value
+        )
+        records: list[dict[str, Any]] = [value] if own_fields or (record and not any(
+            isinstance(child, (dict, list)) and key not in _SKIP_WALK_KEYS
+            for key, child in value.items()
+        )) else []
+        for key, child in value.items():
+            if key in _SKIP_WALK_KEYS or not isinstance(child, (dict, list)):
+                continue
+            nested = _failure_records(child, record=True)
             if nested:
                 records.extend(nested)
-            elif not child:
-                records.append({})
-        return records or [value]
+        if not records and record:
+            records.append(value)
+        return records
     if isinstance(value, list):
-        if all(isinstance(child, str) for child in value):
+        if not record and all(isinstance(child, str) for child in value):
             return []
-        return [child for child in value if isinstance(child, dict)]
+        records: list[dict[str, Any]] = []
+        for child in value:
+            nested = _failure_records(child, record=True)
+            records.extend(nested)
+        return records
     return []
 
 
-def _arm_container_coverage(container: Any) -> str:
-    records = _failure_records(container)
+def _arm_container_coverage(container: Any, *, record: bool = False) -> str:
+    records = _failure_records(container, record=record)
     if not records:
         return "neutral"
     inspected = sum(1 for record in records if _has_inspected_failure_fields(record))
@@ -1336,49 +1440,8 @@ def _arm_container_coverage(container: Any) -> str:
 
 def _decode_summary_regressions(summary: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     items: list[dict[str, Any]] = []
-    direct_inspected = False
-    for field in ("qualified", "compact_qualifies"):
-        value = summary.get(field)
-        if isinstance(value, bool):
-            direct_inspected = True
-            if value is False:
-                items.append({
-                    "kind": "summary_signal", "signal": "qualification_gate_failed",
-                    "field": field,
-                })
-    for field in ("goals_met", "improvement_threshold_met"):
-        value = summary.get(field)
-        if isinstance(value, bool):
-            direct_inspected = True
-            if value is False:
-                items.append({
-                    "kind": "summary_signal",
-                    "signal": "goals_not_met" if field == "goals_met" else "improvement_threshold_not_met",
-                })
-    integrity_errors = summary.get("integrity_errors")
-    if isinstance(summary.get("integrity_ok"), bool) or isinstance(integrity_errors, list):
-        direct_inspected = True
-        if summary.get("integrity_ok") is False or (
-            isinstance(integrity_errors, list) and integrity_errors
-        ):
-            items.append({"kind": "summary_signal", "signal": "integrity_failure"})
-    for field in ("dataset_polluted", "coverage_failed"):
-        value = summary.get(field)
-        if isinstance(value, bool):
-            direct_inspected = True
-            if value is True:
-                items.append({"kind": "summary_signal", "signal": field, "field": field})
-    for field in ("grand_total_infra_errors", "infra_errors", "infra"):
-        if field in summary:
-            value = _int(summary[field])
-            if value is not None:
-                direct_inspected = True
-                if value > 0:
-                    items.append({
-                        "kind": "summary_signal", "signal": "infrastructure_errors",
-                        "field": field, "count": value,
-                    })
-                    break
+    direct_inspected = _has_inspected_failure_fields(summary)
+    _walk_failure_fields(summary, "", items)
 
     states: list[str] = []
     if direct_inspected:
@@ -1387,13 +1450,9 @@ def _decode_summary_regressions(summary: dict[str, Any]) -> tuple[str, list[dict
         if key not in summary:
             continue
         value = summary[key]
-        if key in _ARM_CONTAINER_KEYS:
-            state = _arm_container_coverage(value)
-        else:
-            state = "known" if _contains_inspected_failure_field(value) else "uninspected"
+        state = _arm_container_coverage(value, record=key not in _ARM_CONTAINER_KEYS)
         if state != "neutral":
             states.append(state)
-        _walk_failure_fields({key: value}, "", items)
     if not states or not (
         "known" in states or "partial" in states
     ):
@@ -1410,10 +1469,15 @@ def _decode_list_regressions(summary: list[dict[str, Any]]) -> tuple[str, list[d
     recognized = 0
     failed = 0
     for row in summary:
-        has_field = isinstance(row.get("passed"), bool) or isinstance(row.get("outcome"), str)
+        has_field = (
+            isinstance(row.get("passed"), bool)
+            or row.get("outcome") in _VALID_OUTCOMES
+        )
         if has_field:
             recognized += 1
-        if row.get("passed") is False or row.get("outcome") in {"fail", "infra", "infra_error"}:
+        if row.get("passed") is False or row.get("outcome") in {
+            "fail", "timeout", "infra", "infra_error",
+        }:
             failed += 1
     if failed:
         items.append({

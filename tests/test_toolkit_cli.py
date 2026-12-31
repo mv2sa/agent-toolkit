@@ -3042,6 +3042,27 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
             "report-zero/summary.json.integrity_ok must be a boolean",
         ),
         (
+            "summary-dataset-polluted-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"dataset_polluted": "false"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.dataset_polluted must be a boolean",
+        ),
+        (
+            "summary-nested-coverage-failed-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"v4": {"coverage_failed": "false"}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.v4.coverage_failed must be a boolean",
+        ),
+        (
+            "summary-nested-integrity-errors-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"summary": {"integrity_errors": "bad"}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.summary.integrity_errors must be an array of strings",
+        ),
+        (
             "summary-integrity-errors-type",
             lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
                 '{"integrity_errors": "bad"}', encoding="utf-8"
@@ -3054,6 +3075,13 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
                 '{"infra": 1.5}', encoding="utf-8"
             ),
             "report-zero/summary.json.infra must be a non-negative integer",
+        ),
+        (
+            "summary-nested-infra-float",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"v4": {"infra_errors": 1.5}}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.v4.infra_errors must be a non-negative integer",
         ),
         (
             "summary-savings-string",
@@ -3109,6 +3137,12 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
         mutate(broken)
         _commit_all(broken, f"malformed {name}", "2026-12-03T00:00:00Z")
         _cli_failure(broken, expected)
+
+    derived_overflow = _tiny_upkeep_root(
+        tmp_path / "derived-overflow",
+        {"derived-overflow": {"arms": {"a": {"avg_cost_usd": 1.0, "scored": 10**400}}}},
+    )
+    _cli_failure(derived_overflow, "derived arms cost product is not finite")
 
     # Huge integer counts are accepted without float conversion or overflow crashes.
     huge_counts = _tiny_upkeep_root(
@@ -3495,6 +3529,17 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
                     {"outcome": "infra", "cost_usd": 2.0},
                 ],
             },
+            "n-plus-infra": {
+                "arms": {"treatment": {"n": 2, "infra": 1, "total_billed_usd": 3.0}},
+            },
+            "rows-over-incomplete-arm": {
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "cost_usd": 1.0},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
         },
     )
     counts_build = build_benchmark_upkeep_report(counts_root)
@@ -3519,6 +3564,13 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     rows_inf = counts_reports["harbor-rows"]["inference"]
     assert rows_inf["status"] == "known" and rows_inf["estimated_usd"] == 5.0
     assert rows_inf["counts"] == {"declared": 3, "attempted": 3, "valid": 2, "priced": 3}
+    n_infra_inf = counts_reports["n-plus-infra"]["inference"]
+    assert n_infra_inf["counts"] == {"declared": None, "attempted": 3, "valid": 2, "priced": 3}
+    rows_over_arm = counts_reports["rows-over-incomplete-arm"]["inference"]
+    assert rows_over_arm["status"] == "known" and rows_over_arm["estimated_usd"] == 3.0
+    assert rows_over_arm["counts"] == {
+        "declared": None, "attempted": 3, "valid": 3, "priced": 3,
+    }
 
     nested = _tiny_upkeep_root(tmp_path / "nested", {"parent": {"model": "provider/m#high"}, "parent/child": None})
     nested_report = build_benchmark_upkeep_report(nested)
@@ -3718,6 +3770,47 @@ def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_p
     assert any("covers 1 of 2 arms" in note for note in gap_inf["notes"])
     assert gap_inf["counts"] == {"declared": None, "attempted": 6, "valid": 6, "priced": 4}
 
+    gaia_track1_flags = _tiny_upkeep_root(
+        tmp_path / "gaia-track1-flags",
+        {
+            "gaia-track1-flags": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 3.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track2_by_arm": {
+                    "a": {"total_combined_usd": 4.0, "valid_n": 2, "infra_errors": 0},
+                },
+                "track1_trials": [
+                    {"telemetry_ok": False},
+                    {"unpriced_models": ["provider/model"]},
+                ],
+                "track2_trials": [
+                    {"author_billed_usd": 0.5},
+                    {"author_billed_usd": 0.5},
+                ],
+            },
+            "track1-flags-without-track2-map": {
+                "grand_total_billed_usd": 2.0,
+                "track1_trials": [{"telemetry_ok": False}],
+            },
+        },
+    )
+    track1_flags_inf = {
+        e["id"]: e for e in build_benchmark_upkeep_report(gaia_track1_flags)["reports"]
+    }["gaia-track1-flags"]["inference"]
+    assert track1_flags_inf["status"] == "partial"
+    assert track1_flags_inf["estimated_usd"] == 4.0
+    assert track1_flags_inf["counts"] == {
+        "declared": None, "attempted": 4, "valid": 4, "priced": 2,
+    }
+    assert any("track 1 trial row(s)" in note for note in track1_flags_inf["notes"])
+    single_track_inf = {
+        e["id"]: e for e in build_benchmark_upkeep_report(gaia_track1_flags)["reports"]
+    }["track1-flags-without-track2-map"]["inference"]
+    assert single_track_inf["status"] == "partial"
+    assert single_track_inf["estimated_usd"] == 2.0
+    assert any("track 1 trial row(s)" in note for note in single_track_inf["notes"])
+
     # Regression coverage requires an inspected supported field; cost-only/mixed records are not known zero.
     coverage_root = _tiny_upkeep_root(
         tmp_path / "regression-coverage",
@@ -3731,6 +3824,12 @@ def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_p
             },
             "mixed-list": [{"outcome": "pass"}, {}],
             "failed-list": [{"outcome": "pass"}, {"passed": False}],
+            "nested-qualified": {"summary": {"qualified": False}},
+            "nested-integrity": {"v4": {"arms": {"a": {"integrity_ok": False}}}},
+            "mixed-nested": {
+                "summary": {"known": {"qualified": True}, "unknown": {"mystery": "value"}},
+            },
+            "timeout-list": [{"outcome": "timeout"}],
         },
     )
     coverage_reports = {e["id"]: e for e in build_benchmark_upkeep_report(coverage_root)["reports"]}
@@ -3743,6 +3842,21 @@ def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_p
     failed_list = coverage_reports["failed-list"]["regressions_caught"]
     assert failed_list["status"] == "known" and failed_list["count"] == 1
     assert any(item.get("signal") == "failed_rows" for item in failed_list["items"])
+    nested_qualified = coverage_reports["nested-qualified"]["regressions_caught"]
+    assert nested_qualified["status"] == "known" and nested_qualified["count"] == 1
+    assert any(
+        item.get("signal") == "qualification_gate_failed"
+        and item.get("field") == "summary.qualified"
+        for item in nested_qualified["items"]
+    )
+    nested_integrity = coverage_reports["nested-integrity"]["regressions_caught"]
+    assert nested_integrity["status"] == "known" and nested_integrity["count"] == 1
+    assert any(item.get("signal") == "integrity_failure" for item in nested_integrity["items"])
+    mixed_nested = coverage_reports["mixed-nested"]["regressions_caught"]
+    assert mixed_nested["status"] == "partial" and mixed_nested["count"] == 0
+    timeout_list = coverage_reports["timeout-list"]["regressions_caught"]
+    assert timeout_list["status"] == "known" and timeout_list["count"] == 1
+    assert any(item.get("signal") == "failed_rows" for item in timeout_list["items"])
 
     # A family freeze from a study applies to every archived sibling and carries its source.
     sibling_freeze = _tiny_upkeep_root(
@@ -3773,6 +3887,55 @@ def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_p
         assert "site/studies/freeze.toml" in sibling_by_id[sibling]["disposition"]["basis"][0]
     assert sibling_report["totals"]["family_dispositions"]["freeze_evidence"] == 1
     assert sibling_report["totals"]["report_dispositions"]["freeze_evidence"] == 2
+
+
+def test_benchmark_upkeep_array_summaries_share_cost_and_validity_decoding(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    root = _tiny_upkeep_root(
+        tmp_path / "array-summary-accounting",
+        {
+            "outcome-rows": [
+                {"outcome": "fail", "billed_usd": 1.25},
+                {"outcome": "pass", "cost_usd": 0.75},
+                {"outcome": "infra_error", "estimated_usd": 0.5},
+            ],
+            "passed-only-rows": [
+                {"passed": True, "billed_usd": 1.0},
+                {"passed": False, "cost_usd": 2.0},
+            ],
+            "unknown-outcome": [
+                {"outcome": "pass", "billed_usd": 1.0},
+                {"outcome": "unknown", "cost_usd": 2.0},
+            ],
+        },
+    )
+    reports = {
+        entry["id"]: entry
+        for entry in build_benchmark_upkeep_report(root)["reports"]
+    }
+
+    outcome = reports["outcome-rows"]["inference"]
+    assert outcome["status"] == "known" and outcome["estimated_usd"] == 2.5
+    assert outcome["counts"] == {"declared": None, "attempted": 3, "valid": 2, "priced": 3}
+    assert reports["outcome-rows"]["regressions_caught"]["status"] == "known"
+    outcome_regressions = reports["outcome-rows"]["regressions_caught"]
+    assert outcome_regressions["count"] == 1
+    assert next(
+        item["count"] for item in outcome_regressions["items"]
+        if item.get("signal") == "failed_rows"
+    ) == 2
+
+    passed_only = reports["passed-only-rows"]["inference"]
+    assert passed_only["status"] == "known" and passed_only["estimated_usd"] == 3.0
+    assert passed_only["counts"] == {
+        "declared": None, "attempted": 2, "valid": None, "priced": 2,
+    }
+    assert reports["passed-only-rows"]["regressions_caught"]["status"] == "known"
+    assert reports["passed-only-rows"]["regressions_caught"]["count"] == 1
+
+    unknown = reports["unknown-outcome"]["regressions_caught"]
+    assert unknown["status"] == "partial" and unknown["count"] == 0
 
 
 def test_benchmark_upkeep_real_repository_evidence_and_cli():
