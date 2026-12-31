@@ -48,7 +48,7 @@ if mode == "worker-error":
     sys.exit(3)
 if mode == "wait-for-cancel":
     with Path(os.environ["COPY_TEST_READY"]).open("w") as ready:
-        ready.write(f"{os.getpid()}\\n")
+        ready.write(f"{os.getpid()} {os.getppid()}\\n")
     signal.pause()
 if mode == "replace-workers" and slot == 1:
     for name in ("COPY_TEST_ADAPTER", "COPY_TEST_AUDITOR"):
@@ -285,6 +285,31 @@ def test_runner_refuses_a_changed_preceding_pair_packet(copy_run):
     assert len(calls.read_text().splitlines()) == 2
 
 
+@pytest.mark.parametrize(("reservation", "diagnostic"), [
+    ("pair-002", "pair-reservation-gap"),
+    ("pair-999", "unexpected-pair-reservation"),
+])
+def test_runner_refuses_out_of_schedule_reservations(copy_run, reservation, diagnostic):
+    invoke, _, _, run_dir, _, _, calls = copy_run
+    assert invoke("freeze").returncode == 0
+    (run_dir / reservation).mkdir()
+    result = invoke("run-pair", pair=1)
+    assert result.returncode == 1 and diagnostic in result.stderr
+    assert not calls.exists()
+
+
+def test_runner_does_not_follow_symlinks_to_preceding_evidence(copy_run, tmp_path):
+    invoke, _, _, run_dir, _, _, calls = copy_run
+    assert invoke("freeze").returncode == 0
+    assert invoke("run-pair", pair=1).returncode == 0
+    packet = run_dir / "pair-001/blind.json"
+    other = tmp_path / "copied-packet.json"
+    packet.rename(other)
+    packet.symlink_to(other)
+    assert invoke("run-pair", pair=2).returncode == 1
+    assert len(calls.read_text().splitlines()) == 2
+
+
 def test_two_commands_cannot_launch_the_same_pair(copy_run):
     invoke, _, _, _, _, _, calls = copy_run
     assert invoke("freeze").returncode == 0
@@ -305,35 +330,47 @@ def test_pair_keeps_the_frozen_workers_when_the_operator_redeploys_them(copy_run
     assert len(calls.read_text().splitlines()) == 2
 
 
-def test_terminating_runner_stops_worker_and_keeps_pair_reserved(copy_run, tmp_path):
-    invoke, _, _, run_dir, _, _, calls = copy_run
+def test_stale_and_competing_calls_cannot_advance_an_interrupted_pair(copy_run, tmp_path):
+    invoke, spec, manifest, run_dir, _, _, calls = copy_run
+    spec["cases"].append({**spec["cases"][-1], "id": "fixture-3"})
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
     assert invoke("freeze").returncode == 0
+    assert invoke("run-pair", pair=1).returncode == 0
     ready = tmp_path / "worker-ready"
     os.mkfifo(ready, 0o600)
     fd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
-    runner = invoke("run-pair", pair=1, mode="wait-for-cancel", background=True, ready=ready)
+    runners = [invoke("run-pair", pair=2, mode="wait-for-cancel", background=True, ready=ready) for _ in range(2)]
+    stale = invoke("run-pair", pair=1, background=True)
     pid = None
     try:
         assert select.select([fd], [], [], 10)[0], "worker did not report readiness"
-        pid = int(os.read(fd, 64))
-        runner.terminate()
-        _, stderr = runner.communicate(timeout=5)
-        assert runner.returncode == 128 + signal.SIGTERM, stderr
+        pid, parent = map(int, os.read(fd, 64).split())
+        winner = next(runner for runner in runners if runner.pid == parent)
+        loser = next(runner for runner in runners if runner.pid != parent)
+        loser.communicate(timeout=5)
+        stale.communicate(timeout=5)
+        assert loser.returncode == stale.returncode == 1
+        winner.terminate()
+        _, stderr = winner.communicate(timeout=5)
+        assert winner.returncode == 128 + signal.SIGTERM, stderr
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
         pid = None
     finally:
         os.close(fd)
-        if runner.poll() is None:
-            runner.kill()
-            runner.communicate(timeout=5)
+        for runner in [*runners, stale]:
+            if runner.poll() is None:
+                runner.kill()
+                runner.communicate(timeout=5)
         if pid is not None:
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-    assert read_json(run_dir / "pair-001/status.json")["status"] == "incomplete"
-    assert invoke("run-pair", pair=1).returncode == 1
-    assert invoke("run-pair", pair=2).returncode == 1
-    assert len(calls.read_text().splitlines()) == 1
+    assert sorted(path.name for path in run_dir.glob("pair-*")) == ["pair-001", "pair-002"]
+    assert read_json(run_dir / "pair-002/status.json")["status"] == "incomplete"
+    assert sorted(path.name for path in (run_dir / "pair-002").glob("*-attempt.json")) == ["slot-3-attempt.json"]
+    for pair in (1, 2, 3):
+        assert invoke("run-pair", pair=pair).returncode == 1
+    assert [json.loads(call)["slot"] for call in calls.read_text().splitlines()] == [1, 2, 3]
 
 
 def test_runner_refuses_a_symlink_run_directory_before_writing(copy_run):

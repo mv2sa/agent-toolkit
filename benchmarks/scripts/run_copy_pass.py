@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from hashlib import file_digest, sha256
 from html import unescape
 import json
@@ -49,6 +50,16 @@ MAX_OUTPUT_TOKENS = 4096
 ROUTE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._:/-]*#[a-zA-Z0-9._-]+")
 CASE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+@dataclass(frozen=True)
+class Pair:
+    ordinal: int
+    name: str
+    case: dict
+    arms: tuple[str, str]
+    slots: tuple[int, int]
 
 
 class Stop(ValueError):
@@ -103,6 +114,15 @@ def load_json(data):
 def read_bytes(path):
     require(path.is_file() and not path.is_symlink(), "missing-or-unsafe-input-file")
     with path.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    require(len(data) <= MAX_BYTES, "input-size")
+    return data
+
+
+def read_evidence(directory_fd, name):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    with os.fdopen(fd, "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "unsafe-evidence-file")
         data = stream.read(MAX_BYTES + 1)
     require(len(data) <= MAX_BYTES, "input-size")
     return data
@@ -175,10 +195,10 @@ def plan(raw_manifest):
         random.Random(spec["seed"]).shuffle(cases)
     groups = Counter()
     result = []
-    for case in cases:
+    for ordinal, case in enumerate(cases, 1):
         order = ("A", "B") if groups[case["group"]] % 2 == 0 else ("B", "A")
         groups[case["group"]] += 1
-        result.append((case, order))
+        result.append(Pair(ordinal, f"pair-{ordinal:03d}", case, order, (2 * ordinal - 1, 2 * ordinal)))
     return spec["route"], result, leak_signatures(markers)
 
 
@@ -214,6 +234,7 @@ def run_worker(worker, payload, run_dir, cancel, *, auditor=False):
     """Send a bounded message to a trusted worker without a shell or an automatic retry."""
     cancel.check()
     with tempfile.TemporaryDirectory(dir=run_dir, prefix=".worker-") as workspace:
+        workspace = str(Path(workspace).resolve(strict=True))
         env = {"HOME": workspace, "TMPDIR": workspace, "PATH": os.defpath, "LANG": "C.UTF-8"} if auditor else None
         with tempfile.TemporaryFile(dir=workspace) as stdin:
             stdin.write(payload)
@@ -321,7 +342,7 @@ def private_run_dir(path, required_mib):
     entry = path.lstat()
     require(stat.S_ISDIR(entry.st_mode) and entry.st_uid == os.getuid()
             and not stat.S_IMODE(entry.st_mode) & 0o077, "run-directory-must-be-private")
-    directory_fd = os.open(path.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    directory_fd = os.open(path.resolve(strict=True), DIRECTORY_FLAGS)
     try:
         require(os.path.samestat(entry, os.fstat(directory_fd)), "run-directory-changed")
         check_scratch(Path(f"/proc/self/fd/{directory_fd}"), required_mib=required_mib)
@@ -330,64 +351,74 @@ def private_run_dir(path, required_mib):
         os.close(directory_fd)
 
 
-def completed_responses(run_dir, number, freeze_sha):
-    seen = set()
-    for index in range(1, number):
-        directory = run_dir / f"pair-{index:03d}"
-        require(directory.is_dir() and not directory.is_symlink(), "previous-pair-incomplete")
-        report = load_json(read_bytes(directory / "status.json"))
-        fields(report, ("status", "freeze_sha256", "responses", "artifacts"), "previous-pair-status")
+def completed_responses(directory_fd, pair, freeze_sha):
+    pair_fd = os.open(pair.name, DIRECTORY_FLAGS, dir_fd=directory_fd)
+    try:
+        report = load_json(read_evidence(pair_fd, "status.json"))
+        fields(report, ("status", "freeze_sha256", "artifacts"), "previous-pair-status")
         require(report["status"] == "complete" and report["freeze_sha256"] == freeze_sha, "previous-pair-incomplete")
-        first_slot = 2 * index - 1
-        expected = ("blind.json", "key.json", f"slot-{first_slot}-receipt.json", f"slot-{first_slot + 1}-receipt.json")
+        receipts = tuple(f"slot-{slot}-receipt.json" for slot in pair.slots)
+        expected = ("blind.json", "key.json", *receipts)
         fields(report["artifacts"], expected, "previous-pair-artifacts")
-        require(
-            all(digest(read_bytes(directory / name)) == report["artifacts"][name] for name in expected),
-            "previous-pair-artifact-drift",
-        )
-        identifiers = report["responses"]
-        require(isinstance(identifiers, list) and len(identifiers) == 2, "previous-pair-status")
-        for identifier in identifiers:
+        identifiers = []
+        for name in expected:
+            artifact = read_evidence(pair_fd, name)
+            require(digest(artifact) == report["artifacts"][name], "previous-pair-artifact-drift")
+            if name in receipts:
+                receipt = load_json(artifact)
+                require(isinstance(receipt, dict), "previous-pair-response")
+                identifiers.append(receipt.get("response_id_sha256"))
+        return identifiers
+    finally:
+        os.close(pair_fd)
+
+
+def next_pair(directory_fd, pairs, freeze_sha):
+    reserved = {name for name in os.listdir(directory_fd) if name.startswith("pair-")}
+    require(reserved <= {pair.name for pair in pairs}, "unexpected-pair-reservation")
+    seen = set()
+    for pair in pairs:
+        if pair.name not in reserved:
+            require(not reserved, "pair-reservation-gap")
+            return pair, seen
+        reserved.remove(pair.name)
+        for identifier in completed_responses(directory_fd, pair, freeze_sha):
             require(
                 isinstance(identifier, str) and SHA256.fullmatch(identifier) and identifier not in seen,
                 "previous-pair-response",
             )
             seen.add(identifier)
-    return seen
+    raise Stop("all-pairs-complete")
 
 
-def run_pair(args, directory_fd, route, cases, signatures, freeze, cancel):
-    frozen = read_bytes(args.run_dir / "freeze.json")
+def run_pair(args, directory_fd, route, pairs, signatures, freeze, cancel):
+    frozen = read_evidence(directory_fd, "freeze.json")
     require(frozen == encode(freeze) + b"\n", "freeze-drift")
     freeze_sha = digest(frozen)
-    require(1 <= args.pair <= len(cases), "pair-number")
-    seen = completed_responses(args.run_dir, args.pair, freeze_sha)
-    case, arms = cases[args.pair - 1]
-    pair_name = f"pair-{args.pair:03d}"
-    directory = args.run_dir / pair_name
+    pair, seen = next_pair(directory_fd, pairs, freeze_sha)
+    require(args.pair == pair.ordinal, "unexpected-pair-number")
     cancel.check()
-    os.mkdir(pair_name, mode=0o700, dir_fd=directory_fd)
+    os.mkdir(pair.name, mode=0o700, dir_fd=directory_fd)
     os.fsync(directory_fd)
-    pair_fd = os.open(pair_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
-    baseline = project(case)
+    pair_fd = os.open(pair.name, DIRECTORY_FLAGS, dir_fd=directory_fd)
+    directory = Path(f"/proc/self/fd/{pair_fd}")
+    baseline = project(pair.case)
     sides = []
-    identifiers = []
     artifacts = {}
     status = "incomplete"
     try:
         with tempfile.TemporaryDirectory(dir=directory, prefix=".executables-") as deployment:
-            adapter = snapshot_worker(args.adapter, Path(deployment) / "adapter", freeze["adapter_sha256"])
-            auditor = snapshot_worker(args.auditor, Path(deployment) / "auditor", freeze["auditor_sha256"])
-            for index, arm in enumerate(arms, 1):
+            worker_dir = Path(deployment).resolve(strict=True)
+            adapter = snapshot_worker(args.adapter, worker_dir / "adapter", freeze["adapter_sha256"])
+            auditor = snapshot_worker(args.auditor, worker_dir / "auditor", freeze["auditor_sha256"])
+            for slot, arm in zip(pair.slots, pair.arms, strict=True):
                 cancel.check()
-                slot = 2 * (args.pair - 1) + index
                 payload = encode(request(route, baseline, arm, slot))
                 request_sha = digest(payload)
                 write_once(pair_fd, f"slot-{slot}-attempt.json", {"request_sha256": request_sha, "slot": slot})
                 receipt = run_worker(adapter, payload, directory, cancel)
                 identifier, output = validate_receipt(receipt, route, request_sha, seen)
                 seen.add(identifier)
-                identifiers.append(identifier)
                 name = f"slot-{slot}-receipt.json"
                 artifacts[name] = write_once(pair_fd, name, {k: v for k, v in receipt.items() if k != "text"})
                 rows, contract = apply(baseline, arm, output, signatures)
@@ -397,18 +428,18 @@ def run_pair(args, directory_fd, route, cases, signatures, freeze, cancel):
         secrets.SystemRandom().shuffle(sides)
         (left, left_key), (right, right_key) = sides
         artifacts["blind.json"] = write_once(pair_fd, "blind.json", {
-            "case": case["id"], "baseline": baseline, "unique_detail": case["keep"], "left": left, "right": right,
+            "case": pair.case["id"], "baseline": baseline, "unique_detail": pair.case["keep"], "left": left, "right": right,
         })
         artifacts["key.json"] = write_once(pair_fd, "key.json", {"left": left_key, "right": right_key})
         status = "complete"
     finally:
         try:
             write_once(pair_fd, "status.json", {
-                "status": status, "freeze_sha256": freeze_sha, "responses": identifiers, "artifacts": artifacts,
+                "status": status, "freeze_sha256": freeze_sha, "artifacts": artifacts,
             })
         finally:
             os.close(pair_fd)
-    print(f"Pair {args.pair} audited; blind packet ready.")
+    print(f"Pair {pair.ordinal} audited; blind packet ready.")
 
 
 def main(argv=None):
@@ -418,7 +449,7 @@ def main(argv=None):
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--adapter", required=True, type=Path)
     parser.add_argument("--auditor", required=True, type=Path)
-    parser.add_argument("--pair", type=int)
+    parser.add_argument("--pair", type=int, help="Expected next pair in the frozen schedule (1-based)")
     parser.add_argument("--required-mib", type=int, default=64)
     args = parser.parse_args(argv)
     if (args.operation == "run-pair") != (args.pair is not None):
@@ -428,7 +459,7 @@ def main(argv=None):
     previous = {number: signal.signal(number, cancel.receive) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
         manifest = read_bytes(args.manifest)
-        route, cases, signatures = plan(manifest)
+        route, pairs, signatures = plan(manifest)
         args.adapter = args.adapter.absolute()
         args.auditor = args.auditor.absolute()
         freeze = {
@@ -444,9 +475,9 @@ def main(argv=None):
             if args.operation == "freeze":
                 require(not os.listdir(directory_fd), "run-directory-not-empty")
                 write_once(directory_fd, "freeze.json", freeze)
-                print(f"Frozen {len(cases)} pairs on the specified route.")
+                print(f"Frozen {len(pairs)} pairs on the specified route.")
             else:
-                run_pair(args, directory_fd, route, cases, signatures, freeze, cancel)
+                run_pair(args, directory_fd, route, pairs, signatures, freeze, cancel)
     except Stop as error:
         print(f"Copy-pass runner stopped: {error}.", file=sys.stderr)
         return 1
