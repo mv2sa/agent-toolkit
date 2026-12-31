@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -350,8 +351,8 @@ def test_profiles_reject_release_paths_outside_the_installation(tmp_path: Path):
     assert (paths.opencode_config_dir / "skills/ui-clarity").is_symlink()
 
 
-@pytest.mark.parametrize("enable", [True, False])
-def test_installation_profile_recovers_after_process_exit(tmp_path: Path, enable: bool):
+@pytest.mark.parametrize(("enable", "replacement"), [(True, False), (False, False), (True, True), (False, True)])
+def test_installation_profile_recovers_after_process_exit(tmp_path: Path, enable: bool, replacement: bool):
     src = _make_source_git_repo(tmp_path / "src")
     paths = ToolkitPaths.from_env(tmp_path / "home")
     install_toolkit(src, paths)
@@ -382,6 +383,19 @@ installer.set_installation_profile(paths, "ui", enabled=sys.argv[2] == "True")
     assert state["pending_enabled_profiles"] == (["ui"] if enable else [])
     assert any("interrupted" in issue for issue in run_doctor(paths, check_opencode_cli=False)["issues"])
 
+    if replacement:
+        link.unlink(missing_ok=True)
+        link.mkdir()
+        (link / "SKILL.md").write_text("My replacement skill.\n", encoding="utf-8")
+        # Finish an interrupted disable, or cancel an interrupted enable. Neither owns this file.
+        set_installation_profile(paths, "ui", enabled=False)
+        state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+        assert "pending_enabled_profiles" not in state
+        assert "skills/ui-clarity" not in state["managed_links"]
+        uninstall_toolkit(paths)
+        assert (link / "SKILL.md").read_text(encoding="utf-8") == "My replacement skill.\n"
+        return
+
     # The next operation recovers the earlier intent, then applies the requested choice.
     set_installation_profile(paths, "ui", enabled=not enable)
     assert link.is_symlink() is not enable
@@ -389,7 +403,8 @@ installer.set_installation_profile(paths, "ui", enabled=sys.argv[2] == "True")
     assert run_doctor(paths, check_opencode_cli=False)["ok"]
 
 
-def test_profile_rollback_preserves_user_skill_added_after_disabling(tmp_path: Path):
+@pytest.mark.parametrize("rollback_config", ["same", "different", "legacy-backup"])
+def test_profile_rollback_preserves_user_skill_added_after_disabling(tmp_path: Path, rollback_config: str):
     src = _make_source_git_repo(tmp_path / "src")
     paths = ToolkitPaths.from_env(tmp_path / "home")
     install_toolkit(src, paths)
@@ -405,9 +420,23 @@ def test_profile_rollback_preserves_user_skill_added_after_disabling(tmp_path: P
     user_skill = paths.opencode_config_dir / "skills/new-skill/SKILL.md"
     user_skill.parent.mkdir()
     user_skill.write_text("My skill.\n", encoding="utf-8")
+    rollback_paths = paths
+    message = "unowned or drifted"
+    if rollback_config != "same":
+        rollback_paths = replace(paths, opencode_config_dir=tmp_path / "other-config" / "opencode")
+        message = "different OpenCode config directory"
+        # Exercise the backup checks with older live state that does not bind the config root.
+        state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+        state.pop("opencode_config_dir")
+        paths.state_file.write_text(json.dumps(state), encoding="utf-8")
+        if rollback_config == "legacy-backup":
+            manifest = paths.backups_dir / upgraded["backup_id"] / "backup-manifest.json"
+            backup = json.loads(manifest.read_text(encoding="utf-8"))
+            backup.pop("opencode_config_dir")
+            manifest.write_text(json.dumps(backup), encoding="utf-8")
     before = paths.state_file.read_bytes()
-    with pytest.raises(RuntimeError, match="unowned or drifted"):
-        rollback_toolkit(paths, upgraded["backup_id"])
+    with pytest.raises(RuntimeError, match=message):
+        rollback_toolkit(rollback_paths, upgraded["backup_id"])
     assert user_skill.read_text(encoding="utf-8") == "My skill.\n"
     assert paths.state_file.read_bytes() == before
     assert paths.current_link.resolve().name == upgraded["release_id"]
