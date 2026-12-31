@@ -22,7 +22,12 @@
     "attempted": 4,
     "valid": 4,
     "matched_pairs": 2,
-    "ties": 2
+    "ties": 2,
+    "audited_outputs": 4,
+    "audited_views": 8,
+    "validator_rejections": 0,
+    "detected_instruction_leaks": 0,
+    "scorer_discrepancies_found": 0
   },
   "heldout": {
     "attempted": 32,

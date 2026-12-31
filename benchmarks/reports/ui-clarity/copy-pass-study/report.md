@@ -12,7 +12,7 @@ This follow-up changed the comparison. **A** received an ordinary copy-edit requ
 
 ## Sample and scoring
 
-A separate four-request canary used two fresh screens. Both pairs were valid ties: each arm removed repeated explanation while preserving all required and useful information. The canary qualified the measurement path and is excluded from the held-out count.
+A separate four-request canary used two fresh screens. Both pairs were valid ties: each arm removed repeated explanation while preserving all required and useful information. All four outputs reconciled to the frozen request and terminal usage. The validator accepted all four, and a manual check of both views against each case found no instruction leaks, missed failures, or scoring discrepancies. These [audited canary counts](summary.json) are separate from the held-out results.
 
 The held-out set contained four synthetic screens in each of four groups: status and empty states, settings, consent, and destructive actions. One case per group was already concise. The case order was frozen, with each arm going first twice per group. Each arm got a fresh, stateless Azure `gpt-6-luna` request with reasoning effort `high`. The transport used the non-streaming Responses API with no tools, 4,096 output tokens, a 131,072-byte reply limit, and a 300-second deadline. No retry, provider change, or model substitution was made. The earlier Codex transport stop did not produce a scored answer and is excluded.
 

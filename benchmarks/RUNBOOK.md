@@ -11,15 +11,17 @@ Use this runbook for short matched studies before considering a larger Harbor ru
 Example scratch check from the repository root, for an isolated UI pilot:
 
 ```sh
-RUN_PARENT=/var/tmp
+RUN_PARENT=${RUN_PARENT:-/var/tmp}
 umask 077
-uv run --offline --project benchmarks python -c '
+RUN_DIR=$(
+  uv run --offline --project benchmarks python -c '
 import sys
 sys.path.insert(0, "benchmarks/scripts")
 from benchmark_preflight import check_scratch
 check_scratch(sys.argv[1], required_mib=4096)
-' "$RUN_PARENT"
-RUN_DIR=$(mktemp -d "$RUN_PARENT/benchmark.XXXXXXXX")
+' "$RUN_PARENT" &&
+    mktemp -d "$RUN_PARENT/benchmark.XXXXXXXX"
+)
 ```
 
 ## 2. Connect one provider route
@@ -34,7 +36,7 @@ Before adding an adapter, try the existing route configuration. If a new boundar
 
 For bounded text-only pilots, prefer a provider's non-streaming response when it supports the required model and settings. The Azure copy pilot sent one stateless `POST /openai/v1/responses` per slot, using `stream: false`, `store: false`, no tools, and a server-side output token cap. It kept the same prompt-building and browser audit as the subscription pilot. This route measures direct Azure responses; it does not measure the behavior of a native OpenCode session.
 
-The shipped [Harbor runner](scripts/run_bench.py) lists its supported options with `uv run --project benchmarks python benchmarks/scripts/run_bench.py --help`. The [UI copy study](reports/ui-clarity/copy-pass-study/report.md) used a separate local text adapter and renderer, which are not shipped. Its prompt and response digests, paired scoring, and validation procedure can be used independently of the connection. Keep provider access, spending approvals, and scheduling in the calling runtime.
+The shipped [Harbor runner](scripts/run_bench.py) lists its supported options with `uv run --project benchmarks python benchmarks/scripts/run_bench.py --help`. It retries infrastructure failures by default and can dispatch later slots without waiting for a pair audit. `--max-retries 0` disables its outer retries; it does not add an audit gate. For a study with the dispatch rules below, use a driver that submits only the next authorized pair after the preceding pair passes its audit. The [UI copy study](reports/ui-clarity/copy-pass-study/report.md) used a separate local text adapter and renderer, which are not shipped. Keep provider access, spending approvals, and scheduling in the calling runtime.
 
 ## 3. Rehearse the complete path without inference
 
