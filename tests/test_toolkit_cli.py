@@ -3836,6 +3836,246 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     assert "$1.0000 (partial; 1 unknown report)" in render_benchmark_upkeep_markdown(mixed_report)
 
 
+def test_benchmark_upkeep_priced_count_precedence_matrix(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    paths = ("arms", "track1", "track2", "mixed_gaia")
+    aggregate_states = ("missing", "partial", "full")
+    trial_states = (
+        "complete",
+        "partial",
+        "explicit_unpriced_zero",
+        "explicit_zero_cost",
+        "absent",
+        "mismatched",
+    )
+
+    def make_summary(
+        path: str,
+        aggregate: str,
+        trial_evidence: str,
+        *,
+        aggregate_attempts: int = 3,
+        include_grand_total: bool = True,
+        aggregate_cost: float = 3.0,
+    ) -> dict[str, Any]:
+        summary: dict[str, Any] = {"total_trials": 3}
+        if include_grand_total:
+            summary["grand_total_billed_usd"] = 9.0
+
+        if path == "track1":
+            t1_count, t2_count = aggregate_attempts, 0
+        elif path == "track2":
+            t1_count, t2_count = 0, aggregate_attempts
+        elif path == "mixed_gaia":
+            t1_count = (aggregate_attempts + 1) // 2
+            t2_count = aggregate_attempts // 2
+        else:
+            t1_count, t2_count = 0, 0
+        arm_names = [f"arm-{index}" for index in range(aggregate_attempts)]
+
+        def arm_leaf(index: int) -> dict[str, Any]:
+            leaf: dict[str, Any] = {"total_attempts": 1, "scored": 1}
+            if aggregate == "full" or (aggregate == "partial" and index == 0):
+                leaf["total_billed_usd"] = aggregate_cost
+            return leaf
+
+        if path == "arms":
+            summary["arms"] = {
+                name: arm_leaf(index) for index, name in enumerate(arm_names)
+            }
+        elif path in ("track1", "mixed_gaia"):
+            summary["track1_by_arm"] = {
+                name: arm_leaf(index)
+                for index, name in enumerate(arm_names[:t1_count])
+            }
+            summary["track2_by_arm"] = {
+                name: {"total_attempts": 1, "valid_n": 1}
+                for name in arm_names[t1_count:t1_count + t2_count]
+            }
+            if aggregate == "full" and t2_count:
+                summary["track2_trials"] = [
+                    {
+                        "arm": name,
+                        "author_billed_usd": aggregate_cost,
+                    }
+                    for name in arm_names[t1_count:t1_count + t2_count]
+                ]
+        elif path == "track2":
+            summary["track1_by_arm"] = {}
+            summary["track2_by_arm"] = {
+                name: {"total_attempts": 1, "valid_n": 1}
+                for name in arm_names
+            }
+            if aggregate == "partial":
+                summary["track2_trials"] = [
+                    {"arm": arm_names[0], "author_billed_usd": aggregate_cost}
+                ]
+            elif aggregate == "full":
+                summary["track2_trials"] = [
+                    {"arm": name, "author_billed_usd": aggregate_cost}
+                    for name in arm_names
+                ]
+
+        row_count = aggregate_attempts
+        if trial_evidence == "mismatched":
+            row_count = max(aggregate_attempts - 1, 0)
+        if trial_evidence != "absent":
+            if trial_evidence == "complete":
+                rows = [{"outcome": "pass", "cost_usd": 3.0} for _ in range(row_count)]
+            elif trial_evidence == "partial":
+                rows = [
+                    *(
+                        {"outcome": "pass", "cost_usd": 3.0}
+                        for _ in range(max(row_count - 1, 0))
+                    ),
+                    {"outcome": "pass", "telemetry_ok": False},
+                ]
+            elif trial_evidence == "explicit_unpriced_zero":
+                rows = [
+                    {"outcome": "pass", "unpriced_models": ["provider/model"]}
+                    for _ in range(row_count)
+                ]
+            elif trial_evidence == "explicit_zero_cost":
+                rows = [{"outcome": "pass", "cost_usd": 0.0} for _ in range(row_count)]
+            else:
+                rows = [{"outcome": "pass", "cost_usd": 3.0} for _ in range(row_count)]
+            summary["trials"] = rows
+        return summary
+
+    expected_by_aggregate = {
+        "missing": {
+            "complete": 3,
+            "partial": 2,
+            "explicit_unpriced_zero": 0,
+            "explicit_zero_cost": 3,
+            "absent": None,
+            "mismatched": None,
+        },
+        "partial": {
+            "complete": 3,
+            "partial": 1,
+            "explicit_unpriced_zero": 1,
+            "explicit_zero_cost": 3,
+            "absent": 1,
+            "mismatched": 1,
+        },
+        "full": {
+            "complete": 3,
+            "partial": 3,
+            "explicit_unpriced_zero": 3,
+            "explicit_zero_cost": 3,
+            "absent": 3,
+            "mismatched": 3,
+        },
+    }
+
+    reports: dict[str, Any] = {}
+    for path in paths:
+        for aggregate in aggregate_states:
+            for trial_evidence in trial_states:
+                report_id = f"matrix-{path}-{aggregate}-{trial_evidence}"
+                reports[report_id] = make_summary(path, aggregate, trial_evidence)
+
+    # Exercise actual numeric $0 aggregate costs independently from missing pricing.
+    for path in paths:
+        reports[f"zero-cost-aggregate-{path}"] = make_summary(
+            path, "full", "absent", include_grand_total=False, aggregate_cost=0.0
+        )
+
+    # Selected direct-row costs already carry an authoritative priced count.
+    for path in paths:
+        reports[f"selected-count-{path}"] = make_summary(
+            path, "partial", "complete", include_grand_total=False
+        )
+
+    # Even complete aggregate pricing cannot fill a priced count when the selected
+    # attempted scope and the grand-total scope disagree.
+    for path in paths:
+        for aggregate in aggregate_states:
+            report_id = f"scope-mismatch-{path}-{aggregate}"
+            reports[report_id] = make_summary(
+                path, aggregate, "complete", aggregate_attempts=2
+            )
+
+    root = _tiny_upkeep_root(tmp_path / "pricing-matrix", reports)
+    built = build_benchmark_upkeep_report(root)
+    by_id = {report["id"]: report for report in built["reports"]}
+
+    precedence_mismatches = []
+    for path in paths:
+        for aggregate in aggregate_states:
+            for trial_evidence in trial_states:
+                inference = by_id[
+                    f"matrix-{path}-{aggregate}-{trial_evidence}"
+                ]["inference"]
+                expected_priced = expected_by_aggregate[aggregate][trial_evidence]
+                if (
+                    path == "arms"
+                    and trial_evidence == "mismatched"
+                    and aggregate != "full"
+                ):
+                    # With only partial/missing arm costs, the two trial rows are
+                    # the selected attempted scope (2), not the grand scope (3).
+                    expected_priced = None
+                assert inference["counts"]["declared"] == 3, (
+                    path, aggregate, trial_evidence, inference["counts"]
+                )
+                expected_attempted = (
+                    2
+                    if (
+                        path == "arms"
+                        and trial_evidence == "mismatched"
+                        and aggregate != "full"
+                    )
+                    else 3
+                )
+                assert inference["counts"]["attempted"] == expected_attempted, (
+                    path, aggregate, trial_evidence, inference["counts"]
+                )
+                if inference["counts"]["priced"] != expected_priced:
+                    precedence_mismatches.append(
+                        (
+                            path,
+                            aggregate,
+                            trial_evidence,
+                            expected_priced,
+                            inference["counts"]["priced"],
+                        )
+                    )
+                assert inference["estimated_usd"] == 9.0, (
+                    path, aggregate, trial_evidence, inference
+                )
+                assert inference["basis"] == "summary.grand_total_billed_usd", (
+                    path, aggregate, trial_evidence, inference
+                )
+    assert not precedence_mismatches, (
+        "priced-count precedence differs across arm/Track 1/Track 2 evidence: "
+        f"{precedence_mismatches}"
+    )
+
+    for path in paths:
+        zero_aggregate = by_id[f"zero-cost-aggregate-{path}"]["inference"]
+        assert zero_aggregate["estimated_usd"] == 0.0, (path, zero_aggregate)
+        assert zero_aggregate["counts"]["priced"] == 3, (path, zero_aggregate)
+
+        selected_rows = by_id[f"selected-count-{path}"]["inference"]
+        assert selected_rows["estimated_usd"] == 9.0, (path, selected_rows)
+        assert selected_rows["counts"]["priced"] == 3, (path, selected_rows)
+        assert selected_rows["basis"] == "sum(trials[].billed_usd/cost_usd)", (
+            path, selected_rows
+        )
+
+        for aggregate in aggregate_states:
+            mismatch = by_id[f"scope-mismatch-{path}-{aggregate}"]["inference"]
+            assert mismatch["counts"]["attempted"] == 2, (path, aggregate, mismatch)
+            assert mismatch["counts"]["priced"] is None, (path, aggregate, mismatch)
+            assert mismatch["estimated_usd"] == 9.0, (path, aggregate, mismatch)
+            assert mismatch["basis"] == "summary.grand_total_billed_usd", (
+                path, aggregate, mismatch
+            )
+
+
 def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_path: Path):
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
 

@@ -1299,38 +1299,31 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             chosen is not None
             and chosen.get("basis") == "summary.grand_total_billed_usd"
         )
-        if grand_total_selected:
-            grand_scope = chosen.get("scope")
-            for value, scope in (
-                (arm_priced, arm_scope),
-                (track_priced_total, track_total_attempts),
-            ):
-                if (
-                    value is not None
-                    and scope is not None
-                    and scope == attempted
-                    and scope == grand_scope
-                ):
-                    priced = value
-                    break
+        grand_scope = chosen.get("scope") if grand_total_selected else None
+        complete_row_pricing = (
+            row_priced_count is not None
+            and rows_scope is not None
+            and row_priced_count == rows_scope
+        )
+        # Use one precedence order for every cost basis: complete row pricing is
+        # stronger than partial arm/track coverage. Partial row counts remain a
+        # fallback only for selected grand totals, as in the existing contract.
+        candidates = [
+            (row_priced_count if complete_row_pricing else None, rows_scope),
+            (arm_priced, arm_scope),
+            (track_priced_total, track_total_attempts),
+        ]
+        if grand_total_selected and not complete_row_pricing:
+            candidates.append((row_priced_count, rows_scope))
+        for value, scope in candidates:
             if (
-                priced is None
-                and row_priced_count is not None
-                and rows_scope is not None
-                and rows_scope == attempted
-                and rows_scope == grand_scope
+                value is not None
+                and scope is not None
+                and scope == attempted
+                and (not grand_total_selected or scope == grand_scope)
             ):
-                priced = row_priced_count
-        else:
-            complete_row_pricing = rows and len(row_known) == len(rows)
-            for value, scope in (
-                (len(rows) if complete_row_pricing else None, rows_scope),
-                (arm_priced, arm_scope),
-                (track_priced_total, track_total_attempts),
-            ):
-                if value is not None and scope is not None and scope == attempted:
-                    priced = value
-                    break
+                priced = value
+                break
     if priced is not None and attempted is not None:
         priced = min(priced, attempted)
     counts["priced"] = priced
