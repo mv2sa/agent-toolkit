@@ -2795,6 +2795,15 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
     malformed_cases = [
         ("archive-note", lambda r: (r / "site" / "archive.toml").write_text("notes = [1]\n", encoding="utf-8"), "notes[0] must be a table"),
         (
+            "archive-number",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    "number = 1\n", "number = 2026-12-30\n", 1
+                ), encoding="utf-8",
+            ),
+            "site/archive.toml#zero.number must be an integer",
+        ),
+        (
             "archive-run",
             lambda r: (r / "site" / "archive.toml").write_text(
                 (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
@@ -2802,6 +2811,25 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
                 ), encoding="utf-8",
             ),
             "runs[1] must be [report_id, label]",
+        ),
+        (
+            "archive-duplicate-run",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    'runs = [["report-zero", "Zero"]]',
+                    'runs = [["report-zero", "Zero"], ["report-zero", "Again"]]',
+                ), encoding="utf-8",
+            ),
+            "site/archive.toml#zero repeats report 'report-zero'",
+        ),
+        (
+            "archive-duplicate-slug",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    'slug = "unknown"', 'slug = "zero"'
+                ), encoding="utf-8",
+            ),
+            "duplicate note slug",
         ),
         (
             "archive-setup",
@@ -2896,6 +2924,16 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
     assert "fixture-maintainer" in study_family["decisions"]["qualification_ids"]
     assert study_family["last_decision_informed"]["ids"] == ["fixture-maintainer"]
     assert study_family["disposition"]["action"] == "reassess_bounded"
+    family_regressions = study_family["regressions_caught"]
+    assert family_regressions["status"] == "known"
+    assert family_regressions["count"] == 1
+    assert any(
+        item.get("id") == "fixture-maintainer"
+        and item.get("state") == "maintainer_exception"
+        and item.get("scope") == "family"
+        and "reports" not in item
+        for item in family_regressions["items"]
+    )
 
     stale = _fixture_upkeep_repo(tmp_path / "stale-field-notes")
     stale_manifest_path = stale / "manifests" / "skill-decisions.json"
@@ -3009,9 +3047,21 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
                 "grand_total_billed_usd": 1.0,
                 "integrity_errors": ["Unpriced model(s) ['provider/model'] in arm/task"],
             },
+            "flagged-grand-zero": {
+                "grand_total_billed_usd": 0.0,
+                "trials": [{"billed_usd": 0.0, "telemetry_ok": False}],
+            },
+            "flagged-arms": {
+                "arms": {"a": {"total_billed_usd": 5.0, "scored": 1}},
+                "trials": [
+                    {"billed_usd": 1.0, "unpriced_models": ["provider/model"]},
+                    {"billed_usd": 2.0},
+                ],
+            },
         },
     )
-    cost_reports = {e["id"]: e for e in build_benchmark_upkeep_report(cost_cases)["reports"]}
+    cost_build = build_benchmark_upkeep_report(cost_cases)
+    cost_reports = {e["id"]: e for e in cost_build["reports"]}
     derived = cost_reports["derived"]["inference"]
     assert derived["status"] == "partial" and derived["estimated_usd"] == 2.0
     assert any("derived from scored-only" in note for note in derived["notes"])
@@ -3024,6 +3074,16 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     flagged_summary = cost_reports["flagged-summary"]["inference"]
     assert flagged_summary["status"] == "partial" and flagged_summary["estimated_usd"] == 1.0
     assert any("integrity_errors" in note for note in flagged_summary["notes"])
+    flagged_grand = cost_reports["flagged-grand-zero"]["inference"]
+    assert flagged_grand["status"] == "partial" and flagged_grand["estimated_usd"] == 0.0
+    assert any("unpriced models or missing telemetry" in note for note in flagged_grand["notes"])
+    flagged_arms = cost_reports["flagged-arms"]["inference"]
+    assert flagged_arms["status"] == "partial" and flagged_arms["estimated_usd"] is not None
+    assert any("unpriced models or missing telemetry" in note for note in flagged_arms["notes"])
+    assert cost_build["totals"]["inference"]["explicit_zero_cost_reports"] == []
+    assert {
+        "derived", "declared", "flagged", "flagged-summary", "flagged-grand-zero", "flagged-arms"
+    } <= set(cost_build["totals"]["inference"]["partial_cost_reports"])
 
     unrecognized = _tiny_upkeep_root(
         tmp_path / "unrecognized-regressions", {"unrecognized": {"mystery_key": True}}

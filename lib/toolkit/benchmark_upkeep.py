@@ -248,13 +248,21 @@ def _load_decisions(
         notes = edition.get("notes")
         if not isinstance(notes, list):
             raise ValueError("site/archive.toml notes must be an array of tables")
+        seen_slugs: set[str] = set()
+        seen_runs: set[str] = set()
         for index, note in enumerate(notes):
             if not isinstance(note, dict):
                 raise ValueError(f"site/archive.toml notes[{index}] must be a table")
             slug = note.get("slug")
             if not isinstance(slug, str) or not slug:
                 raise ValueError(f"site/archive.toml notes[{index}].slug must be a non-empty string")
+            if slug in seen_slugs:
+                raise ValueError(f"site/archive.toml duplicate note slug: {slug!r}")
+            seen_slugs.add(slug)
             label = f"site/archive.toml#{slug}"
+            number = note.get("number")
+            if number is not None and (isinstance(number, bool) or not isinstance(number, int)):
+                raise ValueError(f"{label}.number must be an integer")
             suite_disposition = _optional_str(note, "suite_disposition", label)
             runs = note.get("runs")
             if not isinstance(runs, list) or not runs:
@@ -264,10 +272,11 @@ def _load_decisions(
                 if not isinstance(row, list) or len(row) != 2 or not all(isinstance(part, str) and part for part in row):
                     raise ValueError(f"{label}.runs[{row_index}] must be [report_id, label]")
                 run_id = row[0]
-                if run_id in reports:
+                if run_id in seen_runs:
                     raise ValueError(f"{label} repeats report {run_id!r}")
                 if run_id not in report_ids:
                     raise ValueError(f"site/archive.toml note {slug!r} references missing report {run_id!r}")
+                seen_runs.add(run_id)
                 run_ids.append(run_id)
             decision = {
                 "text": _optional_str(note, "decision", label),
@@ -280,7 +289,7 @@ def _load_decisions(
                 "id": slug,
                 "title": _optional_str(note, "title", label),
                 "topic": _optional_str(note, "topic", label),
-                "order": note.get("number"),
+                "order": number,
                 "decision": decision,
                 "runs": run_ids,
             }
@@ -288,7 +297,7 @@ def _load_decisions(
             for run_id in run_ids:
                 reports[run_id] = {
                     **decision,
-                    "order": note.get("number"),
+                    "order": number,
                     "title": _optional_str(note, "title", label),
                     "topic": _optional_str(note, "topic", label),
                     "family": slug,
@@ -691,6 +700,11 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             if isinstance(summary.get(key), list):
                 rows.extend(summary[key])
         if rows:
+            flagged_rows = sum(1 for row in rows if not _row_pricing_complete(row))
+            if flagged_rows:
+                summary_flags.append(
+                    f"{flagged_rows} trial row(s) report unpriced models or missing telemetry"
+                )
             values = [_trial_cost(row) for row in rows]
             known = [value for value in values if value is not None]
             if known:
@@ -1146,6 +1160,17 @@ def _family_entry(
             entry = reg_items.setdefault(json.dumps(item, sort_keys=True), {**item, "reports": []})
             if member["id"] not in entry["reports"]:
                 entry["reports"].append(member["id"])
+    for record in linked:
+        if record["state"] not in _NEGATIVE_DECISIONS:
+            continue
+        item = {
+            "kind": "qualification_state", "id": record["id"],
+            "record_kind": record["kind"], "state": record["state"],
+            "date": record["decided_at"], "source": "manifests/skill-decisions.json",
+        }
+        key = json.dumps(item, sort_keys=True)
+        if key not in reg_items:
+            reg_items[key] = {**item, "scope": "family"}
     reg_list = sorted(reg_items.values(), key=lambda item: json.dumps(item, sort_keys=True))
     if regression_unknown and not reg_list:
         reg_status = "unknown"
