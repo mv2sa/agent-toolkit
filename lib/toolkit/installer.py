@@ -1088,6 +1088,8 @@ def _restore_install_backup(
     entries = manifest["entries"]
     staged_directories: dict[str, Path] = {}
     if recovering:
+        # Matching the journaled link text does not establish ownership of its release directory.
+        _backup_release(paths, manifest)
         applied = manifest.get("applied")
         if not isinstance(applied, dict):
             raise RuntimeError("The interrupted install has no verified record of its intended changes.")

@@ -353,7 +353,8 @@ def test_profiles_reject_release_paths_outside_the_installation(tmp_path: Path):
 
 @pytest.mark.parametrize("recovery", [
     "rollback", "retry", "exception", "rollback-with-skill-edit", "retry-with-config-edit", "uninstall-with-skill-edit",
-    "uninstall-after-recovery",
+    "uninstall-after-recovery", "rollback-with-release-edit", "retry-with-release-edit",
+    "uninstall-with-release-edit", "exception-with-release-edit",
 ])
 @pytest.mark.parametrize("profile_enabled", [True, False])
 def test_interrupted_upgrade_preserves_profiles_and_user_paths(
@@ -403,7 +404,14 @@ def introduce_user_edit(target, link):
     if link == paths.current_link and not user_file.exists():
         user_file.parent.mkdir()
         user_file.write_text("My concurrent skill.\\n", encoding="utf-8")
-        if sys.argv[2] == "exception":
+        if sys.argv[2].endswith("-with-release-edit"):
+            previous = Path(sys.argv[3])
+            external = Path(sys.argv[1]).parent / "user-release"
+            external.mkdir()
+            (external / "keep.txt").write_text("User file.\\n", encoding="utf-8")
+            previous.rename(previous.with_name(previous.name + "-original"))
+            previous.symlink_to(external)
+        if sys.argv[2].startswith("exception"):
             raise OSError("simulated upgrade failure")
         os._exit(93)
 
@@ -413,13 +421,47 @@ try:
 except OSError:
     sys.exit(94)
 """
-    result = subprocess.run([sys.executable, "-c", child, str(src), recovery], cwd=REPO_ROOT)
-    assert result.returncode == (94 if recovery == "exception" else 93)
+    result = subprocess.run([sys.executable, "-c", child, str(src), recovery, str(first_release)], cwd=REPO_ROOT)
+    assert result.returncode == (94 if recovery.startswith("exception") else 93)
     alias.unlink()
     config_alias.unlink()
     monkeypatch.setenv("XDG_DATA_HOME", str(data))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
     paths = ToolkitPaths.from_env()
+    if recovery.endswith("-with-release-edit"):
+        operation = recovery.split("-with-", 1)[0]
+        state_before = paths.state_file.read_bytes()
+        state = json.loads(state_before)
+        assert state.get("pending_install_backup")
+        current_before = os.readlink(paths.current_link)
+        assert current_before != str(first_release)
+        config_file = paths.opencode_config_dir / "opencode.json"
+        config_before = config_file.read_bytes()
+        managed = state["managed_links"]
+        if operation != "exception":
+            with pytest.raises(RuntimeError, match="backup does not point to a Toolkit-owned release"):
+                if operation == "rollback":
+                    rollback_toolkit(paths)
+                elif operation == "retry":
+                    install_toolkit(src, paths)
+                else:
+                    uninstall_toolkit(paths, detach_all=True)
+        external = tmp_path / "user-release"
+        assert os.readlink(first_release) == str(external)
+        assert (external / "keep.txt").read_text(encoding="utf-8") == "User file.\n"
+        assert paths.state_file.read_bytes() == state_before
+        assert os.readlink(paths.current_link) == current_before
+        assert config_file.read_bytes() == config_before
+        assert {rel: os.readlink(paths.opencode_config_dir / rel) for rel in managed} == managed
+        assert paths.attachments_file.read_bytes() == attachments_before
+        assert os.readlink(attachment) == attachment_target
+        assert (paths.profile_registry / "ui").is_symlink() is profile_enabled
+        first_release.unlink()
+        first_release.with_name(first_release.name + "-original").rename(first_release)
+        rollback_toolkit(paths)
+        assert paths.current_link.resolve() == first_release
+        assert "pending_install_backup" not in json.loads(paths.state_file.read_bytes())
+        return
     if recovery == "uninstall-after-recovery":
         from lib.toolkit import installer
 
@@ -533,14 +575,18 @@ def test_attachment_writer_lock_serializes_threads(tmp_path: Path):
 
 
 @pytest.mark.parametrize("interrupt", ["exit", "error"])
-def test_directory_replacement_restores_the_original_when_link_creation_stops(tmp_path: Path, interrupt: str):
+@pytest.mark.parametrize("first_install", [False, True])
+def test_directory_replacement_restores_the_original_when_link_creation_stops(
+    tmp_path: Path, interrupt: str, first_install: bool,
+):
     src = _make_source_git_repo(tmp_path / "src")
     paths = ToolkitPaths.from_env(tmp_path / "home")
-    install_toolkit(src, paths)
-    set_installation_profile(paths, "ui", enabled=True)
-    first_release = paths.current_link.resolve()
+    if not first_install:
+        install_toolkit(src, paths)
+        set_installation_profile(paths, "ui", enabled=True)
+    previous_release = os.readlink(paths.current_link) if paths.current_link.is_symlink() else None
     destination = paths.opencode_config_dir / "skills/recovery-probe"
-    destination.mkdir()
+    destination.mkdir(parents=True)
     (destination / "SKILL.md").write_text("Original user contents.\n", encoding="utf-8")
     (destination / "reference").symlink_to("SKILL.md")
     original_inode = destination.stat().st_ino
@@ -576,13 +622,17 @@ except OSError:
     if interrupt == "exit":
         assert not destination.exists()
         rollback_toolkit(paths)
-    assert paths.current_link.resolve() == first_release
+    if first_install:
+        assert not os.path.lexists(paths.current_link)
+        assert not paths.state_file.exists()
+    else:
+        assert os.readlink(paths.current_link) == previous_release
+        assert run_doctor(paths, check_opencode_cli=False)["info"]["installation_profile_skills"] == ["ui-clarity"]
     assert not destination.is_symlink()
     assert destination.stat().st_ino == original_inode
     assert (destination / "SKILL.md").read_text(encoding="utf-8") == "Original user contents.\n"
     assert os.readlink(destination / "reference") == "SKILL.md"
     assert not list(destination.parent.glob(".toolkit-*"))
-    assert run_doctor(paths, check_opencode_cli=False)["info"]["installation_profile_skills"] == ["ui-clarity"]
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
