@@ -1109,6 +1109,13 @@ def test_toolkit_model_cli_set_clear_validation_and_rollback(tmp_path: Path, mon
 
 def _fixture_qualification_manifest() -> dict:
     states = {name: f"{name} state definition" for name in QUALIFICATION_STATES}
+    legacy_status = {
+        "qualified": "keep",
+        "experimental": "keep",
+        "maintainer_exception": "keep",
+        "rejected": "rejected",
+        "retired": "consolidated",
+    }
     collections = {"skill": [], "agent": [], "mcp_server": []}
     for state, kind in (
         ("qualified", "skill"),
@@ -1117,21 +1124,23 @@ def _fixture_qualification_manifest() -> dict:
         ("rejected", "agent"),
         ("retired", "mcp_server"),
     ):
-        collections[kind].append(
-            {
-                "id": f"fixture-{state}",
-                "qualification": {
-                    "state": state,
-                    "qualified": state == "qualified",
-                    "evaluated_at": "2026-12-30",
-                    "decided_at": "2026-12-30",
-                    "models": ["provider/fixture#high"],
-                    "evidence": ["docs/SKILL_EVAL_LEDGER.md"],
-                    "limits": [f"fixture limit for {state}"],
-                    "reassessment_conditions": [f"fixture reassessment for {state}"],
-                },
-            }
-        )
+        entry = {
+            "id": f"fixture-{state}",
+            "status": legacy_status[state],
+            "qualification": {
+                "state": state,
+                "qualified": state == "qualified",
+                "evaluated_at": "2026-12-30",
+                "decided_at": "2026-12-30",
+                "models": ["provider/fixture#high"],
+                "evidence": ["docs/SKILL_EVAL_LEDGER.md"],
+                "limits": [f"fixture limit for {state}"],
+                "reassessment_conditions": [f"fixture reassessment for {state}"],
+            },
+        }
+        if state == "rejected":
+            entry["rejected_at"] = "2026-12-30"
+        collections[kind].append(entry)
     return {
         "schema_version": 2,
         "updated_at": "2026-12-30",
@@ -1147,6 +1156,9 @@ def _write_fixture_release(paths: ToolkitPaths, manifest: dict, release_id: str 
     (release / "manifests").mkdir(parents=True, exist_ok=True)
     (release / "manifests" / "skill-decisions.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    (release / "release-manifest.json").write_text(
+        json.dumps({"release_id": release_id, "files": {}}, indent=2) + "\n", encoding="utf-8"
     )
     paths.toolkit_data_dir.mkdir(parents=True, exist_ok=True)
     if paths.current_link.is_symlink():
@@ -1323,6 +1335,91 @@ def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Pat
         text=True,
     )
     assert legacy.returncode == 2 and "unsupported qualification manifest schema_version" in legacy.stderr
+
+
+def test_qualification_cli_fails_closed_on_broken_release_and_contradictions(tmp_path: Path):
+    cli = REPO_ROOT / "bin" / "toolkit"
+    commands = (["qualification", "list"], ["qualification", "show", "fixture-qualified"])
+
+    def run(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(cli), "--home", str(home), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def fresh_release(name: str) -> tuple[Path, ToolkitPaths]:
+        home = tmp_path / name
+        paths = ToolkitPaths.from_env(home)
+        _write_fixture_release(paths, _fixture_qualification_manifest(), release_id=f"{name}-release")
+        return home, paths
+
+    broken_cases = []
+    # State exists but the active release link is missing.
+    home, paths = fresh_release("missing-link")
+    paths.current_link.unlink()
+    broken_cases.append((home, "active toolkit release link is missing"))
+
+    # Active release link exists but state.json is missing.
+    home, paths = fresh_release("missing-state")
+    paths.state_file.unlink()
+    broken_cases.append((home, "active toolkit release state is missing"))
+
+    # Malformed state.json must not fall back to checked-out metadata.
+    home, paths = fresh_release("bad-state")
+    paths.state_file.write_text("{not json\n", encoding="utf-8")
+    broken_cases.append((home, "could not read active toolkit state"))
+
+    # Broken symlink or mismatched release identity must fail closed.
+    home, paths = fresh_release("bad-link")
+    paths.current_link.unlink()
+    os.symlink(str(tmp_path / "does-not-exist"), str(paths.current_link))
+    broken_cases.append((home, "active toolkit release link is broken"))
+
+    home, paths = fresh_release("dir-mismatch")
+    paths.state_file.write_text(json.dumps({"release_id": "other-release"}) + "\n", encoding="utf-8")
+    broken_cases.append((home, "does not match state release_id"))
+
+    home, paths = fresh_release("missing-release-manifest")
+    (paths.current_link.resolve() / "release-manifest.json").unlink()
+    broken_cases.append((home, "active toolkit release manifest is missing"))
+
+    home, paths = fresh_release("release-manifest-mismatch")
+    (paths.current_link.resolve() / "release-manifest.json").write_text(
+        json.dumps({"release_id": "other-release"}) + "\n", encoding="utf-8"
+    )
+    broken_cases.append((home, "does not match release-manifest.json"))
+
+    home, paths = fresh_release("missing-qualification-manifest")
+    (paths.current_link.resolve() / "manifests" / "skill-decisions.json").unlink()
+    broken_cases.append((home, "qualification manifest is missing from active release"))
+
+    for home, expected_error in broken_cases:
+        for args in commands:
+            result = run(home, args)
+            assert result.returncode == 2, (home.name, args, result.stdout, result.stderr)
+            assert expected_error in result.stderr, (home.name, args, result.stderr)
+            assert not result.stdout.strip()
+
+    # Contradictory legacy status vs qualification state must fail closed.
+    home, paths = fresh_release("status-conflict")
+    manifest = _fixture_qualification_manifest()
+    manifest["agents"][1]["status"] = "keep"  # fixture-rejected is legacy rejected
+    _write_fixture_release(paths, manifest, release_id="status-conflict-release")
+    for args in commands:
+        result = run(home, args)
+        assert result.returncode == 2
+        assert "incompatible legacy status" in result.stderr
+
+    # Rejected qualification dates must match the retained rejection date.
+    home, paths = fresh_release("date-conflict")
+    manifest = _fixture_qualification_manifest()
+    manifest["agents"][1]["qualification"]["decided_at"] = "2026-12-31"
+    _write_fixture_release(paths, manifest, release_id="date-conflict-release")
+    for args in commands:
+        result = run(home, args)
+        assert result.returncode == 2
+        assert "must match rejected_at" in result.stderr
 
 
 def test_cli_version_flag_and_metadata_sync():

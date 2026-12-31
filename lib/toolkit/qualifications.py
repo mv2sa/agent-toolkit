@@ -27,6 +27,14 @@ _KIND_COLLECTIONS = (
 )
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_LEGACY_STATUS_COMPATIBILITY = {
+    "keep": {"qualified", "experimental", "maintainer_exception"},
+    "rejected": {"rejected"},
+    "rejected_default": {"rejected"},
+    "consolidated": {"retired"},
+    "retired": {"retired"},
+    "experimental": {"experimental"},
+}
 
 
 def _require_nonempty_string(value: Any, label: str) -> str:
@@ -111,8 +119,44 @@ def validate_qualification_manifest(data: Any) -> dict[str, Any]:
                     f"{prefix}.qualification for {entry_id!r} has inconsistent state {state!r} "
                     f"and qualified={qualified!r}"
                 )
-            _require_iso_date(q.get("evaluated_at"), f"{prefix}.qualification.evaluated_at")
-            _require_iso_date(q.get("decided_at"), f"{prefix}.qualification.decided_at")
+            legacy_status = entry.get("status")
+            if legacy_status not in _LEGACY_STATUS_COMPATIBILITY:
+                raise ValueError(
+                    f"{prefix}.status for {entry_id!r} must be one of: "
+                    + ", ".join(sorted(_LEGACY_STATUS_COMPATIBILITY))
+                )
+            if state not in _LEGACY_STATUS_COMPATIBILITY[legacy_status]:
+                raise ValueError(
+                    f"{prefix} for {entry_id!r} has incompatible legacy status "
+                    f"{legacy_status!r} and qualification state {state!r}"
+                )
+            evaluated_at = _require_iso_date(
+                q.get("evaluated_at"), f"{prefix}.qualification.evaluated_at"
+            )
+            decided_at = _require_iso_date(q.get("decided_at"), f"{prefix}.qualification.decided_at")
+            if decided_at < evaluated_at:
+                raise ValueError(
+                    f"{prefix}.qualification for {entry_id!r} has decided_at {decided_at} "
+                    f"earlier than evaluated_at {evaluated_at}"
+                )
+            rejected_at = entry.get("rejected_at")
+            if state == "rejected":
+                if rejected_at is None:
+                    raise ValueError(
+                        f"{prefix} for rejected {entry_id!r} must retain its rejected_at date"
+                    )
+                rejected_at = _require_iso_date(rejected_at, f"{prefix}.rejected_at")
+                if decided_at != rejected_at:
+                    raise ValueError(
+                        f"{prefix}.qualification.decided_at for {entry_id!r} ({decided_at}) "
+                        f"must match rejected_at ({rejected_at})"
+                    )
+            elif rejected_at is not None:
+                raise ValueError(
+                    f"{prefix} for non-rejected {entry_id!r} must not set rejected_at"
+                )
+            if "replaced_by" in entry:
+                _require_nonempty_string(entry["replaced_by"], f"{prefix}.replaced_by")
             _require_string_list(q.get("models"), f"{prefix}.qualification.models", allow_empty=True)
             _require_string_list(q.get("evidence"), f"{prefix}.qualification.evidence")
             _require_string_list(q.get("limits"), f"{prefix}.qualification.limits")
@@ -123,25 +167,70 @@ def validate_qualification_manifest(data: Any) -> dict[str, Any]:
     return data
 
 
-def resolve_manifest_path(paths: ToolkitPaths | None = None) -> tuple[Path, str | None]:
-    """Resolve the active release manifest when installed, else the repository manifest."""
-    if paths is not None:
-        state_path = paths.state_file
-        current_link = paths.current_link
-        if state_path.is_file() and current_link.exists():
-            try:
-                state = json.loads(state_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                state = {}
-            release_dir = current_link.resolve()
-            candidate = release_dir / "manifests" / "skill-decisions.json"
-            if candidate.is_file():
-                release_id = state.get("release_id") if isinstance(state, dict) else None
-                return candidate, release_id if isinstance(release_id, str) else None
+def _repo_manifest_path() -> Path:
     manifest = _REPO_ROOT / "manifests" / "skill-decisions.json"
     if not manifest.is_file():
         raise ValueError("qualification manifest manifests/skill-decisions.json was not found")
-    return manifest, None
+    return manifest
+
+
+def resolve_manifest_path(paths: ToolkitPaths | None = None) -> tuple[Path, str | None]:
+    """Resolve the active release manifest when installed, else the repository manifest."""
+    if paths is None:
+        return _repo_manifest_path(), None
+
+    state_path = paths.state_file
+    current_link = paths.current_link
+    state_present = state_path.exists() or state_path.is_symlink()
+    link_present = current_link.exists() or current_link.is_symlink()
+    if not state_present and not link_present:
+        return _repo_manifest_path(), None
+    if not state_present:
+        raise ValueError(
+            "active toolkit release state is missing (state.json); run `toolkit install` "
+            "or remove the broken release link"
+        )
+    if state_path.is_symlink() or not state_path.is_file():
+        raise ValueError("active toolkit state.json is not a regular file")
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"could not read active toolkit state: {exc}") from exc
+    if not isinstance(state, dict):
+        raise ValueError("active toolkit state.json must be a JSON object")
+    release_id = state.get("release_id")
+    if not isinstance(release_id, str) or not release_id.strip():
+        raise ValueError("active toolkit state.json is missing release_id")
+    if not link_present:
+        raise ValueError("active toolkit release link is missing; run `toolkit install`")
+    try:
+        release_dir = current_link.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"active toolkit release link is broken: {exc}") from exc
+    if not release_dir.is_dir():
+        raise ValueError("active toolkit release path is not a directory")
+    if release_dir.name != release_id:
+        raise ValueError(
+            f"active toolkit release directory {release_dir.name!r} does not match "
+            f"state release_id {release_id!r}"
+        )
+
+    release_manifest_path = release_dir / "release-manifest.json"
+    if not release_manifest_path.is_file():
+        raise ValueError(f"active toolkit release manifest is missing for release {release_id!r}")
+    try:
+        release_manifest = json.loads(release_manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"could not read active toolkit release manifest: {exc}") from exc
+    if not isinstance(release_manifest, dict) or release_manifest.get("release_id") != release_id:
+        raise ValueError(
+            f"active toolkit state release_id {release_id!r} does not match release-manifest.json"
+        )
+
+    manifest = release_dir / "manifests" / "skill-decisions.json"
+    if not manifest.is_file():
+        raise ValueError(f"qualification manifest is missing from active release {release_id!r}")
+    return manifest, release_id
 
 
 def load_qualification_manifest(manifest_path: Path) -> dict[str, Any]:

@@ -927,8 +927,8 @@
       "qualification": {
         "state": "rejected",
         "qualified": false,
-        "evaluated_at": "2026-12-21",
-        "decided_at": "2026-12-21",
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
         "models": [],
         "evidence": [
           "docs/SKILL_EVAL_LEDGER.md"

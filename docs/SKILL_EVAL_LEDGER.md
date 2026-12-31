@@ -25,7 +25,7 @@ Inspect the same records through the versioned CLI (`schema_version: 1`):
 ./bin/toolkit qualification show ui-clarity
 ```
 
-The CLI reads the active installed release when present and the checked-out manifest otherwise; malformed or inconsistent metadata fails closed with a non-zero exit. JSON output includes every state definition, per-state counts, models, evidence, limits, dates and reassessment conditions. The Companion extension (`mv2sa/agent-toolkit-companion`) configures model routing and doctor status, not capability installation or attachment; no existing Companion decision point warranted a UI surface for this metadata in 6.1, so no Companion UI was added.
+The CLI reads the active installed release when present and the checked-out manifest only when no install state or release link exists; malformed or contradictory metadata, a broken release link and release-identity mismatches fail closed with a non-zero exit. JSON output includes every state definition, per-state counts, models, evidence, limits, dates and reassessment conditions. The Companion extension (`mv2sa/agent-toolkit-companion`) configures model routing and doctor status, not capability installation or attachment; no existing Companion decision point warranted a UI surface for this metadata in 6.1, so no Companion UI was added.
 
 ## Empirical Law of Profitable Skills (360+ Live Trials Across `gpt-6-luna#high` & `gpt-6.2-sol#high`)
 

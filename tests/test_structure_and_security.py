@@ -207,6 +207,14 @@ def test_qualification_metadata_exposes_states_and_preserves_failed_exceptions()
     lead_skill = (REPO_ROOT / "skills/core/lead-end-to-end/SKILL.md").read_text(encoding="utf-8")
     assert "disable-model-invocation: true" in lead_skill.split("\n---\n", 1)[0]
 
+    # Rejected records keep the original rejection date consistent with structured metadata.
+    assert by_id["inkscape-mcp"]["rejected_at"] == "2026-12-20"
+    assert by_id["inkscape-mcp"]["qualification"]["decided_at"] == "2026-12-20"
+    for entry in by_id.values():
+        if entry["status"] in {"rejected", "rejected_default"}:
+            assert entry["qualification"]["state"] == "rejected"
+            assert entry["qualification"]["decided_at"] == entry["rejected_at"]
+
     # Retired entries remain recorded without active skill directories.
     for retired_id in ("sciencejournal-audit", "sciencejournal-operator"):
         retired = by_id[retired_id]
