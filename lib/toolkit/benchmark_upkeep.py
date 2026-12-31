@@ -28,7 +28,7 @@ _RETIRED = {"rejected", "retired"}
 _NEGATIVE_DECISIONS = {"rejected", "retired", "maintainer_exception"}
 _COST_KEYS = ("total_billed_usd", "total_combined_usd", "estimated_usd")
 _TRIAL_COSTS = ("billed_usd", "cost_usd", "estimated_usd")
-_TRIAL_COUNTS = ("total_trials", "scored", "valid_n", "n", "attempts")
+_TRIAL_COUNTS = ("total_attempts", "total_trials", "scored", "valid_n", "n", "attempts")
 _ROUTE_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#[A-Za-z0-9_.-]+)?$")
 _SIGNAL_FIELDS = {
     "qualified", "compact_qualifies", "improvement_threshold_met",
@@ -52,7 +52,20 @@ _SAVINGS_REASON = (
 def _num(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(float(value)) else None
+    try:
+        converted = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return converted if math.isfinite(converted) else None
+
+
+def _sum_numbers(values: list[float], label: str) -> float:
+    total = 0.0
+    for value in values:
+        total += value
+        if not math.isfinite(total):
+            raise ValueError(f"{label} aggregate is not finite")
+    return total
 
 
 def _int(value: Any) -> int | None:
@@ -68,8 +81,14 @@ def _date(value: Any) -> str | None:
     return day if day[4] == "-" and day[7] == "-" else None
 
 
-def _iso(value: Any) -> str | None:
-    return value.isoformat() if hasattr(value, "isoformat") else value
+def _date_field(value: Any, label: str) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    raise ValueError(f"{label} must be a date or string")
 
 
 def _is_zero(value: float) -> bool:
@@ -83,18 +102,21 @@ def _safe_rel_path(path: Any) -> bool:
 
 
 def _git_env() -> dict[str, str]:
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update({
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
         "LC_ALL": "C",
     })
     return env
 
 
 def _git_bytes(root: Path, args: list[str]) -> bytes:
-    command = ["git", "--no-optional-locks", "-C", str(root), *args]
+    command = ["git", "--no-optional-locks", "--no-replace-objects", "-C", str(root), *args]
     try:
         proc = subprocess.run(command, capture_output=True, env=_git_env(), check=False)
     except OSError as exc:
@@ -111,7 +133,7 @@ def _git_text(root: Path, args: list[str]) -> str:
 
 
 def _git_optional(root: Path, args: list[str]) -> str | None:
-    command = ["git", "--no-optional-locks", "-C", str(root), *args]
+    command = ["git", "--no-optional-locks", "--no-replace-objects", "-C", str(root), *args]
     try:
         proc = subprocess.run(command, capture_output=True, env=_git_env(), check=False)
     except OSError as exc:
@@ -233,7 +255,7 @@ def _load_decisions(
     archive = "site/archive.toml"
     if snapshot.has_path(archive):
         edition = snapshot.read_toml(archive, "Field Notes archive")
-        published = _iso(edition.get("published"))
+        published = _date_field(edition.get("published"), "site/archive.toml.published")
         setups_raw = edition.get("setups", {})
         if not isinstance(setups_raw, dict):
             raise ValueError("site/archive.toml setups must be a table")
@@ -284,6 +306,7 @@ def _load_decisions(
                 "source": label,
                 "published": published,
                 "suite_disposition": suite_disposition,
+                "suite_disposition_source": label if suite_disposition else None,
             }
             families[slug] = {
                 "id": slug,
@@ -306,7 +329,12 @@ def _load_decisions(
                 if run_id in setups:
                     reports[run_id]["setup"] = setups[run_id]
 
-    for path in [p for p in snapshot.paths_under("site/studies/") if p.endswith(".toml")]:
+    study_paths: list[str] = []
+    for path in snapshot.paths_under("site/studies/"):
+        rest = path[len("site/studies/"):]
+        if "/" not in rest and rest.endswith(".toml"):
+            study_paths.append(path)
+    for path in study_paths:
         snapshot.require_regular(path, "Field Notes study")
         study = snapshot.read_toml(path, "Field Notes study")
         report_id = study.get("report")
@@ -317,9 +345,10 @@ def _load_decisions(
             "text": _optional_str(study, "decision", path),
             "detail": _optional_str(study, "decision_detail", path),
             "source": path,
-            "published": _iso(study.get("published")),
-            "run_date": _iso(study.get("run_date")),
+            "published": _date_field(study.get("published"), f"{path}.published"),
+            "run_date": _date_field(study.get("run_date"), f"{path}.run_date"),
             "suite_disposition": suite_disposition,
+            "suite_disposition_source": path if suite_disposition else None,
         }
         runner = _optional_str(study, "runner", path)
         setup = None
@@ -329,19 +358,36 @@ def _load_decisions(
             setup = {"label": "Evaluation runner", "path": runner_path, "source": path}
         if report_id in reports:
             family_id = reports[report_id]["family"]
+            family_decision = families[family_id]["decision"]
             for key, value in decision.items():
-                if key in {"text", "detail", "source", "published", "suite_disposition"} and not reports[report_id].get(key):
+                if key in {"text", "detail", "source", "published"} and not reports[report_id].get(key):
                     reports[report_id][key] = value
+                if key in {"text", "detail", "source", "published"} and family_decision is not None and not family_decision.get(key):
+                    family_decision[key] = value
+            if suite_disposition is not None:
+                existing = family_decision.get("suite_disposition") if family_decision is not None else None
+                if existing is not None and existing != suite_disposition:
+                    raise ValueError(
+                        f"conflicting suite_disposition for family {family_id!r}: "
+                        f"{existing!r} vs {suite_disposition!r}"
+                    )
+                if family_decision is not None:
+                    family_decision["suite_disposition"] = suite_disposition
+                    family_decision["suite_disposition_source"] = path
+                reports[report_id]["suite_disposition"] = suite_disposition
+                reports[report_id]["suite_disposition_source"] = path
             if setup:
                 reports[report_id].setdefault("setup", setup)
         else:
             family_id = f"study/{Path(path).stem}"
+            if family_id in families:
+                raise ValueError(f"family id collision for study {path!r}: {family_id!r}")
             families[family_id] = {
                 "id": family_id,
                 "title": _optional_str(study, "title", path),
                 "topic": _optional_str(study, "topic", path),
                 "order": None,
-                "decision": {**decision, "run_date": decision["run_date"]},
+                "decision": dict(decision),
                 "runs": [report_id],
             }
             reports[report_id] = {**decision, "family": family_id, "scope": "study"}
@@ -361,16 +407,20 @@ def _load_decisions(
                 "text": base.get("text"), "detail": base.get("detail"),
                 "source": base.get("source"), "published": base.get("published"),
                 "suite_disposition": base.get("suite_disposition"),
+                "suite_disposition_source": base.get("suite_disposition_source"),
                 "family": owner, "scope": "family",
             }
         else:
+            if report_id in families:
+                raise ValueError(f"family id collision for report {report_id!r}")
             families[report_id] = {
                 "id": report_id, "title": report_id, "topic": None, "order": None,
                 "decision": None, "runs": [report_id],
             }
             reports[report_id] = {
                 "text": None, "detail": None, "source": None, "published": None,
-                "suite_disposition": None, "family": report_id, "scope": None,
+                "suite_disposition": None, "suite_disposition_source": None,
+                "family": report_id, "scope": None,
             }
     for family in families.values():
         family["runs"] = sorted(dict.fromkeys(family["runs"]))
@@ -421,6 +471,10 @@ def _qualification_links(
                     family_id = family_refs[ref_key]
                     family_links.setdefault(family_id, []).append(record)
                 elif path.startswith("site/studies/"):
+                    if has_fragment:
+                        raise ValueError(
+                            f"qualification {kind} {entry['id']!r} references unsupported Field Notes study fragment: {ref}"
+                        )
                     if path not in family_refs:
                         raise ValueError(
                             f"qualification {kind} {entry['id']!r} references missing Field Notes study: {ref}"
@@ -535,11 +589,19 @@ def _arm_leaves(arms: Any) -> list[dict[str, Any]]:
     return leaves
 
 
-def _arm_count(leaf: dict[str, Any]) -> float | None:
-    for key in _TRIAL_COUNTS:
+def _arm_attempts(leaf: dict[str, Any]) -> int | None:
+    for key in ("total_attempts", "total_trials", "attempts", "n", "valid_n"):
         value = _num(leaf.get(key))
         if value is not None:
-            return value
+            return int(value)
+    return None
+
+
+def _arm_valid(leaf: dict[str, Any]) -> int | None:
+    for key in ("scored", "valid_n", "n", "total_trials"):
+        value = _num(leaf.get(key))
+        if value is not None:
+            return int(value)
     return None
 
 
@@ -610,6 +672,7 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
     result: dict[str, Any] = {
         "status": "unknown", "estimated_usd": None, "trials": None,
         "models": _models(summary) if has_summary else [], "basis": None, "notes": [],
+        "counts": {"declared": None, "attempted": None, "valid": None, "priced": None},
     }
     if not has_summary:
         result["notes"].append("summary.json is missing; no machine-readable inference fields")
@@ -620,6 +683,7 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
     trials: int | None = None
     declared_total: int | None = None
     summary_flags: list[str] = []
+    counts: dict[str, int | None] = {"declared": None, "attempted": None, "valid": None, "priced": None}
 
     def add_choice(amount: float, new_status: str, new_basis: str, extra: list[str] | None = None) -> None:
         choices.append({
@@ -655,45 +719,122 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         if flagged:
             notes.append(f"{flagged} row(s) report unpriced models or missing telemetry")
         known = [value for value in values if value is not None]
+        counts["attempted"] = len(rows)
+        if all("passed" in row for row in rows):
+            counts["valid"] = sum(1 for row in rows if row.get("passed") is True)
+        counts["priced"] = len(known)
         if rows and len(known) == len(rows):
-            add_choice(sum(values), "known", "sum(rows.estimated_usd)")
+            add_choice(_sum_numbers(values, "rows.estimated_usd"), "known", "sum(rows.estimated_usd)")
         elif known:
-            add_choice(sum(known), "partial", "partial sum(rows.estimated_usd)", [
+            add_choice(_sum_numbers(known, "rows.estimated_usd"), "partial", "partial sum(rows.estimated_usd)", [
                 f"{len(rows) - len(known)} rows have no usable estimated_usd"
             ])
     elif isinstance(summary, dict):
-        counts = summary.get("counts")
-        if isinstance(counts, dict):
-            declared_total = sum(int(value) for value in counts.values())
+        summary_counts = summary.get("counts")
+        if isinstance(summary_counts, dict):
+            declared_total = sum(int(value) for value in summary_counts.values())
         total_trials = _int(summary.get("total_trials"))
         if total_trials is not None:
             declared_total = total_trials
+        counts["declared"] = declared_total
+        if declared_total is not None:
+            trials = declared_total
         grand = _num(summary.get("grand_total_billed_usd"))
         if grand is not None:
             add_choice(grand, "known", "summary.grand_total_billed_usd")
+
         track1, track2 = summary.get("track1_by_arm"), summary.get("track2_by_arm")
         if isinstance(track1, dict) and isinstance(track2, dict):
-            values = [
-                _num(arm.get(key))
-                for collection, key in ((track1, "total_billed_usd"), (track2, "total_combined_usd"))
-                for arm in collection.values()
-            ]
-            known = [value for value in values if value is not None]
-            counts_ok = all(
-                _num(arm.get("valid_n")) is not None
-                for collection in (track1, track2) for arm in collection.values()
-            )
-            scope = (
-                int(sum(_num(arm.get("valid_n")) for collection in (track1, track2) for arm in collection.values()))
-                if counts_ok else None
-            )
-            if values and len(known) == len(values):
-                add_choice(sum(known), "known", "sum(track1.total_billed_usd + track2.total_combined_usd)")
-                reconcile(choices[-1], scope)
-            elif known:
-                add_choice(sum(known), "partial", "partial sum(track1/track2 totals)")
-            if trials is None and scope is not None:
-                trials = scope
+            track1_values = [_num(arm.get("total_billed_usd")) for arm in track1.values()]
+            track2_values = [_num(arm.get("total_combined_usd")) for arm in track2.values()]
+            all_values = track1_values + track2_values
+            known_values = [value for value in all_values if value is not None]
+            track_arms = [arm for collection in (track1, track2) for arm in collection.values()]
+            valid_counts = [_num(arm.get("valid_n")) for arm in track_arms]
+            infra_counts = [_num(arm.get("infra_errors")) for arm in track_arms]
+            valid_total = int(sum(valid_counts)) if valid_counts and all(v is not None for v in valid_counts) else None
+            attempt_total = None
+            if valid_counts and infra_counts and all(v is not None for v in valid_counts) and all(
+                i is not None for i in infra_counts
+            ):
+                attempt_total = int(sum(valid_counts) + sum(infra_counts))
+            track2_arm_list = list(track2.values())
+            track2_valid = [_num(arm.get("valid_n")) for arm in track2_arm_list]
+            track2_infra = [_num(arm.get("infra_errors")) for arm in track2_arm_list]
+            track2_attempt_total = None
+            if track2_valid and track2_infra and all(v is not None for v in track2_valid) and all(
+                i is not None for i in track2_infra
+            ):
+                track2_attempt_total = int(sum(track2_valid) + sum(track2_infra))
+            if counts["attempted"] is None and attempt_total is not None:
+                counts["attempted"] = attempt_total
+            if counts["valid"] is None and valid_total is not None:
+                counts["valid"] = valid_total
+            track2_trials = summary.get("track2_trials") if isinstance(summary.get("track2_trials"), list) else []
+            if all_values and len(known_values) == len(all_values):
+                if track2_trials:
+                    author_values = [
+                        _num(row.get("author_billed_usd")) if _row_pricing_complete(row) else None
+                        for row in track2_trials
+                    ]
+                    flagged_trials = sum(1 for row in track2_trials if not _row_pricing_complete(row))
+                    if flagged_trials:
+                        summary_flags.append(
+                            f"{flagged_trials} trial row(s) report unpriced models or missing telemetry"
+                        )
+                    author_known = [value for value in author_values if value is not None]
+                    track1_total = _sum_numbers(
+                        [value for value in track1_values if value is not None], "track1.total_billed_usd"
+                    )
+                    if len(author_known) == len(author_values):
+                        total = _sum_numbers(
+                            [track1_total, _sum_numbers(author_known, "track2.author_billed_usd")],
+                            "track1 + track2 author cost",
+                        )
+                        add_choice(
+                            total, "known",
+                            "sum(track1.total_billed_usd + track2_trials.author_billed_usd)",
+                        )
+                        reconcile(choices[-1], attempt_total)
+                        if track2_attempt_total is None:
+                            degrade(choices[-1], "track 2 attempt coverage is unknown")
+                        elif len(track2_trials) != track2_attempt_total:
+                            degrade(
+                                choices[-1],
+                                f"track 2 author costs cover {len(track2_trials)} of "
+                                f"{track2_attempt_total} attempts",
+                            )
+                        if counts["priced"] is None:
+                            counts["priced"] = attempt_total
+                    elif author_known:
+                        total = _sum_numbers(
+                            [track1_total, _sum_numbers(author_known, "track2.author_billed_usd")],
+                            "track1 + track2 author cost",
+                        )
+                        add_choice(
+                            total, "partial",
+                            "partial sum(track1.total_billed_usd + track2_trials.author_billed_usd)",
+                            [f"{len(author_values) - len(author_known)} track 2 trial rows lack author cost"],
+                        )
+                    else:
+                        add_choice(
+                            track1_total, "partial",
+                            "partial sum(track1.total_billed_usd)",
+                            ["track 2 incremental author spend is unavailable; no combined double counting"],
+                        )
+                else:
+                    total = _sum_numbers(known_values, "track1/track2 totals")
+                    add_choice(
+                        total, "partial", "sum(track1.total_billed_usd + track2.total_combined_usd)",
+                        ["Track 2 combined cost overlaps Track 1 reviewer spend; author-only breakdown unavailable"],
+                    )
+            elif known_values:
+                add_choice(
+                    _sum_numbers(known_values, "track1/track2 partial totals"), "partial",
+                    "partial sum(track1/track2 totals)",
+                )
+            if trials is None and attempt_total is not None:
+                trials = attempt_total
 
         rows: list[dict[str, Any]] = []
         for key in ("trials", "pass2_retry_handoff_trials"):
@@ -707,52 +848,82 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 )
             values = [_trial_cost(row) for row in rows]
             known = [value for value in values if value is not None]
+            if counts["attempted"] is None:
+                counts["attempted"] = len(rows)
+            if counts["valid"] is None and all("outcome" in row for row in rows):
+                counts["valid"] = sum(
+                    1 for row in rows if row.get("outcome") not in {"infra", "infra_error"}
+                )
+            if counts["priced"] is None:
+                counts["priced"] = len(known)
             if known:
                 if len(known) == len(rows):
-                    add_choice(sum(known), "known", "sum(trials[].billed_usd/cost_usd)")
+                    add_choice(_sum_numbers(known, "trials cost"), "known", "sum(trials[].billed_usd/cost_usd)")
                 else:
-                    add_choice(sum(known), "partial", "partial sum(trials[].billed_usd/cost_usd)", [
-                        f"{len(rows) - len(known)} trial rows have no usable cost"
-                    ])
+                    add_choice(
+                        _sum_numbers(known, "trials cost"), "partial",
+                        "partial sum(trials[].billed_usd/cost_usd)",
+                        [f"{len(rows) - len(known)} trial rows have no usable cost"],
+                    )
                 reconcile(choices[-1], len(rows))
             elif len(known) < len(rows):
                 notes.append(f"{len(rows)} trial rows have no usable cost (unpriced or missing telemetry)")
 
         if trials is None:
-            if declared_total is not None:
-                trials = declared_total
-            else:
-                pos, neg = _num(summary.get("positive_n")), _num(summary.get("negative_n"))
-                canary, heldout = summary.get("canary"), summary.get("heldout")
-                if pos is not None and neg is not None:
-                    trials = int(pos + neg)
-                elif isinstance(canary, dict) and isinstance(heldout, dict):
-                    ca, he = _num(canary.get("attempted")), _num(heldout.get("attempted"))
-                    if ca is not None and he is not None:
-                        trials = int(ca + he)
-                elif rows:
-                    trials = len(rows)
+            pos, neg = _num(summary.get("positive_n")), _num(summary.get("negative_n"))
+            canary, heldout = summary.get("canary"), summary.get("heldout")
+            if pos is not None and neg is not None:
+                trials = int(pos + neg)
+            elif isinstance(canary, dict) and isinstance(heldout, dict):
+                ca, he = _num(canary.get("attempted")), _num(heldout.get("attempted"))
+                if ca is not None and he is not None:
+                    trials = int(ca + he)
+            elif rows:
+                trials = len(rows)
 
         leaves = _arm_leaves(summary.get("arms"))
         if leaves:
             values: list[float | None] = []
             used_key: str | None = None
-            leaf_counts: list[float | None] = []
+            leaf_attempts: list[int | None] = []
+            leaf_valid: list[int | None] = []
             for leaf in leaves:
                 value = next((_num(leaf.get(key)) for key in _COST_KEYS if _num(leaf.get(key)) is not None), None)
                 if value is not None and used_key is None:
                     used_key = next(key for key in _COST_KEYS if _num(leaf.get(key)) is not None)
                 values.append(value)
-                leaf_counts.append(_arm_count(leaf))
+                leaf_attempts.append(_arm_attempts(leaf))
+                leaf_valid.append(_arm_valid(leaf))
             known = [value for value in values if value is not None]
-            scope = int(sum(leaf_counts)) if leaf_counts and all(c is not None for c in leaf_counts) else None
+            scope = (
+                int(sum(leaf_attempts))
+                if leaf_attempts and all(count is not None for count in leaf_attempts)
+                else None
+            )
+            valid_scope = (
+                int(sum(leaf_valid))
+                if leaf_valid and all(count is not None for count in leaf_valid)
+                else None
+            )
+            if counts["attempted"] is None and scope is not None:
+                counts["attempted"] = scope
+            if counts["valid"] is None and valid_scope is not None:
+                counts["valid"] = valid_scope
+            priced_attempts = None
+            if scope is not None and all(attempt is not None for attempt in leaf_attempts):
+                priced_attempts = sum(
+                    int(attempt) for leaf, attempt, value in zip(leaves, leaf_attempts, values)
+                    if attempt is not None and value is not None and _row_pricing_complete(leaf)
+                )
+                counts["priced"] = priced_attempts
             if values and len(known) == len(values):
-                add_choice(sum(known), "known", f"sum(arms[].{used_key})")
+                add_choice(_sum_numbers(known, "arms cost"), "known", f"sum(arms[].{used_key})")
                 reconcile(choices[-1], scope)
             elif known:
-                add_choice(sum(known), "partial", f"partial sum(arms[].{used_key})", [
-                    f"{len(values) - len(known)} arms have no total cost"
-                ])
+                add_choice(
+                    _sum_numbers(known, "arms cost"), "partial", f"partial sum(arms[].{used_key})",
+                    [f"{len(values) - len(known)} arms have no total cost"],
+                )
             else:
                 derived: list[float] = []
                 for leaf in leaves:
@@ -762,15 +933,18 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                         break
                     derived.append(avg * count)
                 if derived:
-                    add_choice(sum(derived), "partial", "derived: sum(arms[].avg_cost_usd x scored)", [
-                        "derived from scored-only per-arm averages; all-attempt total is not recorded"
-                    ])
+                    add_choice(_sum_numbers(derived, "derived arms cost"), "partial",
+                               "derived: sum(arms[].avg_cost_usd x scored)", [
+                                   "derived from scored-only per-arm averages; all-attempt total is not recorded"
+                               ])
             if trials is None and scope is not None:
                 trials = scope
+            elif trials is None and valid_scope is not None:
+                trials = valid_scope
             if any(leaf.get("unpriced_models") or leaf.get("telemetry_ok") is False for leaf in leaves):
                 summary_flags.append("one or more arms report unpriced models or missing telemetry")
 
-        if trials is None and declared_total is None:
+        if trials is None:
             stage_counts: list[float | None] = []
             for key in ("light", "v2", "v3", "v4"):
                 stage = summary.get(key)
@@ -809,8 +983,8 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         })
     result["trials"] = trials
     result["notes"] = notes
+    result["counts"] = counts
     return result
-
 
 def _savings(summary: Any) -> dict[str, Any]:
     if isinstance(summary, dict):
@@ -826,11 +1000,60 @@ def _savings(summary: Any) -> dict[str, Any]:
     return {"status": "unknown", "usd": None, "basis": None, "reason": _SAVINGS_REASON}
 
 
-def _summary_recognized(summary: Any) -> bool:
+_DIRECT_SIGNAL_FIELDS = {
+    "qualified", "compact_qualifies", "goals_met", "improvement_threshold_met",
+    "integrity_ok", "integrity_errors", "grand_total_infra_errors",
+    "infra_errors", "infra",
+}
+_CONTAINER_KEYS = {
+    "arms", "track1_by_arm", "track2_by_arm", "overall_by_arm",
+    "by_task_arm", "summary", "v4",
+}
+_SKIP_WALK_KEYS = {"trials", "track1_trials", "track2_trials", "pass2_retry_handoff_trials", "cases"}
+
+
+def _walk_failure_fields(value: Any, path: str, items: list[dict[str, Any]]) -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = f"{path}.{key}" if path else key
+            if key == "dataset_polluted" and child is True:
+                items.append({"kind": "summary_signal", "signal": "dataset_polluted", "field": child_path})
+            elif key == "coverage_failed" and child is True:
+                items.append({"kind": "summary_signal", "signal": "coverage_failed", "field": child_path})
+            elif key in {"infra_errors", "infra"} and path:
+                infra = _num(child)
+                if infra is not None and infra > 0:
+                    items.append({
+                        "kind": "summary_signal", "signal": "infrastructure_errors",
+                        "field": child_path, "count": int(infra),
+                    })
+            if isinstance(child, (dict, list)) and key not in _SKIP_WALK_KEYS:
+                _walk_failure_fields(child, child_path, items)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            if isinstance(child, (dict, list)):
+                _walk_failure_fields(child, f"{path}[{index}]", items)
+
+
+def _encoded_summary_covered(summary: Any) -> bool:
     if isinstance(summary, list):
-        return bool(summary) and all(isinstance(row, dict) for row in summary)
-    if isinstance(summary, dict):
-        return bool(_SIGNAL_FIELDS & set(summary))
+        return bool(summary) and all(isinstance(row, dict) for row in summary) and any(
+            "passed" in row or "outcome" in row for row in summary
+        )
+    if not isinstance(summary, dict):
+        return False
+    if _DIRECT_SIGNAL_FIELDS & set(summary):
+        return True
+    for key in _CONTAINER_KEYS:
+        value = summary.get(key)
+        if isinstance(value, dict) and (
+            key == "v4" or (
+                key != "v4" and any(isinstance(child, dict) for child in value.values())
+            )
+        ):
+            return True
+        if isinstance(value, list) and any(isinstance(child, dict) for child in value):
+            return True
     return False
 
 
@@ -844,7 +1067,7 @@ def _regressions(summary: Any, has_summary: bool, linked: list[dict[str, Any]]) 
     ]
     summary_known = False
     if has_summary:
-        summary_known = _summary_recognized(summary)
+        summary_known = _encoded_summary_covered(summary)
         if isinstance(summary, dict):
             for field in ("qualified", "compact_qualifies"):
                 if summary.get(field) is False:
@@ -870,6 +1093,22 @@ def _regressions(summary: Any, has_summary: bool, linked: list[dict[str, Any]]) 
                         "field": field, "count": int(value),
                     })
                     break
+            _walk_failure_fields(
+                {key: value for key, value in summary.items() if key in _CONTAINER_KEYS},
+                "", items,
+            )
+        elif isinstance(summary, list):
+            failed_rows = sum(
+                1 for row in summary
+                if isinstance(row, dict) and (
+                    row.get("passed") is False or row.get("outcome") in {"fail", "infra", "infra_error"}
+                )
+            )
+            if failed_rows:
+                items.append({
+                    "kind": "summary_signal", "signal": "failed_rows",
+                    "field": "[*]", "count": failed_rows,
+                })
     unique = {json.dumps(item, sort_keys=True): item for item in items}
     ordered = sorted(unique.values(), key=lambda item: json.dumps(item, sort_keys=True))
     if has_summary and not summary_known:
@@ -885,7 +1124,6 @@ def _regressions(summary: Any, has_summary: bool, linked: list[dict[str, Any]]) 
         "status": status, "count": count, "items": ordered,
         "basis": "structured negative qualification states and decoded summary failure flags, not a count of unique defects",
     }
-
 
 def _recorded_at(summary: Any) -> dict[str, Any]:
     if isinstance(summary, dict):
@@ -912,24 +1150,40 @@ def _git_history(snapshot: _Snapshot) -> dict[str, Any]:
         snapshot.root,
         [
             "log", snapshot.commit, "--first-parent", "--diff-merges=first-parent",
-            "--format=%x1e%H%x1f%cI", "--name-only",
+            "-z", "--format=%x01%H%x1f%cI", "--name-only",
         ],
-    ).decode("utf-8", "replace")
+    )
     commits: list[dict[str, Any]] = []
-    for record in raw.split("\x1e"):
-        lines = [line for line in record.strip("\n").splitlines() if line.strip()]
-        if not lines or "\x1f" not in lines[0]:
+    current: dict[str, Any] | None = None
+    for token in raw.split(b"\0"):
+        if not token:
             continue
-        commit_hash, committed_at = lines[0].split("\x1f", 1)
+        if token.startswith(b"\x01"):
+            try:
+                header = token[1:].decode("utf-8", "strict")
+            except UnicodeDecodeError as exc:
+                raise ValueError("could not decode git log record header") from exc
+            if "\x1f" not in header:
+                raise ValueError("could not parse git log header")
+            commit_hash, committed_at = header.split("\x1f", 1)
+            try:
+                committed_dt = _parse_git_time(committed_at)
+            except ValueError as exc:
+                raise ValueError(f"could not parse git commit timestamp: {committed_at!r}") from exc
+            current = {
+                "hash": commit_hash, "committed_at": committed_at,
+                "committed_dt": committed_dt, "date": committed_dt.date().isoformat(),
+                "paths": [],
+            }
+            commits.append(current)
+            continue
+        if current is None:
+            raise ValueError("could not parse git log path output")
+        path_token = token[1:] if token.startswith(b"\n") else token
         try:
-            committed_dt = _parse_git_time(committed_at)
-        except ValueError as exc:
-            raise ValueError(f"could not parse git commit timestamp: {committed_at!r}") from exc
-        commits.append({
-            "hash": commit_hash, "committed_at": committed_at,
-            "committed_dt": committed_dt, "date": committed_dt.date().isoformat(),
-            "paths": lines[1:],
-        })
+            current["paths"].append(path_token.decode("utf-8", "strict"))
+        except UnicodeDecodeError as exc:
+            raise ValueError("could not decode git log path") from exc
     return {"status": "complete", "commits": commits, "reason": None}
 
 
@@ -1000,12 +1254,14 @@ def _last_decision(linked: list[dict[str, Any]], notes: dict[str, Any] | None) -
 
 
 def _disposition(
-    states: set[str], has_decision: bool, *, explicit_suite_freeze: bool = False,
+    states: set[str], has_decision: bool, *,
+    explicit_suite_freeze: bool = False, freeze_source: str | None = None,
 ) -> dict[str, Any]:
     if explicit_suite_freeze:
+        suffix = f" ({freeze_source})" if freeze_source else ""
         return {
             "action": "freeze_evidence", "advisory": True,
-            "basis": ["explicit suite-level evidence: suite_disposition=freeze"],
+            "basis": [f"explicit suite-level evidence: suite_disposition=freeze{suffix}"],
         }
     active, bounded, retired = sorted(states & _ACTIVE), sorted(states & _BOUNDED), sorted(states & _RETIRED)
     if active:
@@ -1045,10 +1301,10 @@ def _aggregate_inference(entries: list[dict[str, Any]], ids: list[str]) -> dict[
         (known if inf["status"] == "known" else partial if inf["status"] == "partial" else unknown).append(report_id)
         if inf["estimated_usd"] is not None:
             if inf["status"] == "known":
-                known_total += inf["estimated_usd"]
+                known_total = _sum_numbers([known_total, inf["estimated_usd"]], "known family inference")
                 any_known = True
             elif inf["status"] == "partial":
-                partial_total += inf["estimated_usd"]
+                partial_total = _sum_numbers([partial_total, inf["estimated_usd"]], "partial family inference")
                 any_partial = True
         if inf["trials"] is not None:
             trials += inf["trials"]
@@ -1056,9 +1312,16 @@ def _aggregate_inference(entries: list[dict[str, Any]], ids: list[str]) -> dict[
         else:
             missing_trials.append(report_id)
     status = "known" if known and not partial and not unknown else "partial" if known or partial else "unknown"
+    counts = {
+        key: sum(entry["inference"]["counts"][key] for entry in entries)
+        if entries and all(entry["inference"]["counts"].get(key) is not None for entry in entries)
+        else None
+        for key in ("declared", "attempted", "valid", "priced")
+    }
     return {
         "status": status, "known_estimated_usd": known_total if any_known else None,
         "partial_recorded_usd": partial_total if any_partial else None,
+        "counts": counts,
         "trials": trials if with_trials else None, "known_reports": known, "partial_reports": partial,
         "unknown_reports": unknown, "reports_without_trials": missing_trials,
         "reports_with_trials": with_trials,
@@ -1096,9 +1359,14 @@ def _report_entry(
             "text": field_notes.get("text"), "detail": field_notes.get("detail"),
             "source": field_notes.get("source"), "published": field_notes.get("published"),
             "scope": field_notes.get("scope"),
-            "suite_disposition": field_notes.get("suite_disposition"),
         }
         if field_notes.get("text") else None
+    )
+    suite_disposition = field_notes.get("suite_disposition")
+    suite_source = field_notes.get("suite_disposition_source")
+    suite_evidence = (
+        {"value": suite_disposition, "source": suite_source}
+        if isinstance(suite_disposition, str) else None
     )
     return {
         "id": report_id,
@@ -1119,13 +1387,17 @@ def _report_entry(
             "recorded_changes": changes,
         },
         "inference": _inference(summary, has_summary),
-        "decision": {"qualification_decisions": linked, "field_notes": notes},
+        "decision": {
+            "qualification_decisions": linked, "field_notes": notes,
+            "suite_disposition": suite_evidence,
+        },
         "last_decision_informed": _last_decision(linked, notes),
         "regressions_caught": _regressions(summary, has_summary, linked),
         "estimated_savings": _savings(summary),
         "disposition": _disposition(
-            states, bool(field_notes.get("text")),
-            explicit_suite_freeze=field_notes.get("suite_disposition") == "freeze",
+            states, bool(field_notes.get("text")) or bool(suite_disposition),
+            explicit_suite_freeze=suite_disposition == "freeze",
+            freeze_source=suite_source,
         ),
     }
 
@@ -1191,12 +1463,19 @@ def _family_entry(
         }
     savings_known = [m for m in members if m["estimated_savings"]["status"] == "known"]
     savings_status = "unknown" if not savings_known else "known" if len(savings_known) == len(members) else "partial"
+    suite_disposition = notes.get("suite_disposition") if isinstance(notes, dict) else None
+    suite_source = notes.get("suite_disposition_source") if isinstance(notes, dict) else None
+    suite_evidence = (
+        {"value": suite_disposition, "source": suite_source}
+        if isinstance(suite_disposition, str) else None
+    )
     return {
         "id": family["id"],
         "title": family.get("title"),
         "topic": family.get("topic"),
         "order": family.get("order"),
         "decision": notes,
+        "suite_disposition": suite_evidence,
         "runs": ids,
         "frequency": {
             "status": frequency_status, "recorded_runs": len(members),
@@ -1222,15 +1501,18 @@ def _family_entry(
         },
         "estimated_savings": {
             "status": savings_status,
-            "usd": sum(m["estimated_savings"]["usd"] for m in savings_known) if savings_known else None,
+            "usd": _sum_numbers(
+                [m["estimated_savings"]["usd"] for m in savings_known], "family estimated savings"
+            ) if savings_known else None,
             "known_reports": [m["id"] for m in savings_known],
             "unknown_reports": [m["id"] for m in members if m["estimated_savings"]["status"] != "known"],
             "latest_recorded_run_cost": latest_cost,
             "reason": _SAVINGS_REASON if savings_status != "known" else None,
         },
         "disposition": _disposition(
-            states, bool(isinstance(notes, dict) and notes.get("text")),
-            explicit_suite_freeze=isinstance(notes, dict) and notes.get("suite_disposition") == "freeze",
+            states, bool(isinstance(notes, dict) and (notes.get("text") or suite_disposition)),
+            explicit_suite_freeze=suite_disposition == "freeze",
+            freeze_source=suite_source,
         ),
     }
 
@@ -1295,8 +1577,12 @@ def build_benchmark_upkeep_report(root: Path | None = None, *, rev: str = "HEAD"
             "reports_with_known_total": len(known_cost),
             "reports_with_partial_total": len(partial_cost),
             "reports_with_unknown_total": len(unknown_cost),
-            "known_estimated_usd": sum(e["inference"]["estimated_usd"] for e in known_cost) if known_cost else None,
-            "partial_recorded_usd": sum(e["inference"]["estimated_usd"] for e in partial_cost) if partial_cost else None,
+            "known_estimated_usd": _sum_numbers(
+                [e["inference"]["estimated_usd"] for e in known_cost], "known inference"
+            ) if known_cost else None,
+            "partial_recorded_usd": _sum_numbers(
+                [e["inference"]["estimated_usd"] for e in partial_cost], "partial inference"
+            ) if partial_cost else None,
             "explicit_zero_cost_reports": zeros,
             "known_cost_reports": [e["id"] for e in known_cost],
             "partial_cost_reports": [e["id"] for e in partial_cost],
@@ -1341,7 +1627,9 @@ def build_benchmark_upkeep_report(root: Path | None = None, *, rev: str = "HEAD"
         "estimated_savings": {
             "known_reports": len(savings_known),
             "unknown_reports": len(reports) - len(savings_known),
-            "recorded_usd": sum(e["estimated_savings"]["usd"] for e in savings_known) if savings_known else None,
+            "recorded_usd": _sum_numbers(
+                [e["estimated_savings"]["usd"] for e in savings_known], "estimated savings"
+            ) if savings_known else None,
             "explicit_zero_savings_reports": [
                 e["id"] for e in savings_known if _is_zero(e["estimated_savings"]["usd"])
             ],

@@ -2502,6 +2502,7 @@ def _fixture_upkeep_repo(root: Path) -> Path:
     (report_zero / "summary.json").write_text(
         json.dumps({
             "timestamp": "2026-12-01T00:00:00Z", "total_trials": 2,
+            "integrity_ok": True, "integrity_errors": [],
             "grand_total_billed_usd": 0.0, "estimated_savings_usd": 0.0,
             "trials": [{"billed_usd": 0.0}, {"billed_usd": 0.0}],
         }),
@@ -2649,6 +2650,8 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert unknown["inference"]["estimated_usd"] is None
     assert unknown["inference"]["trials"] == 1
     assert unknown["estimated_savings"]["status"] == "unknown" and unknown["estimated_savings"]["usd"] is None
+    assert unknown["regressions_caught"]["status"] == "unknown"
+    assert unknown["regressions_caught"]["count"] is None
     assert unknown["disposition"]["action"] == "reassess_bounded"
 
     maintainer = by_id["report-maintainer"]
@@ -2737,12 +2740,33 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert md_proc.stdout == markdown
 
 
-def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Path):
+def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
 
     # Working-tree edits, untracked files and working-tree symlinks cannot affect committed inventory.
     root = _fixture_upkeep_repo(tmp_path / "snapshot")
     clean = build_benchmark_upkeep_report(root)
+    other = _fixture_upkeep_repo(tmp_path / "other-repo")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(other / ".git" / "objects"))
+    assert build_benchmark_upkeep_report(root) == clean
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    monkeypatch.delenv("GIT_OBJECT_DIRECTORY")
+
+    replace_root = _fixture_upkeep_repo(tmp_path / "replace-repo")
+    clean_replace = build_benchmark_upkeep_report(replace_root)
+    original_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=replace_root, text=True).strip()
+    subprocess.run(["git", "checkout", "-q", "-b", "replacement"], cwd=replace_root, check=True)
+    (replace_root / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+        json.dumps({"grand_total_billed_usd": 7777.0, "total_trials": 1}), encoding="utf-8"
+    )
+    _commit_all(replace_root, "replacement content", "2026-12-03T00:00:00Z")
+    replacement = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=replace_root, text=True).strip()
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=replace_root, check=True)
+    subprocess.run(["git", "replace", original_head, replacement], cwd=replace_root, check=True)
+    assert build_benchmark_upkeep_report(replace_root) == clean_replace
     zero_summary = root / "benchmarks" / "reports" / "report-zero" / "summary.json"
     zero_summary.write_text(json.dumps({"grand_total_billed_usd": 9999, "total_trials": 99}), encoding="utf-8")
     untracked = root / "benchmarks" / "reports" / "untracked-report"
@@ -2802,6 +2826,23 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
                 ), encoding="utf-8",
             ),
             "site/archive.toml#zero.number must be an integer",
+        ),
+        (
+            "archive-published-list",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    "published = 2026-12-30\n", "published = [2026-12-30]\n", 1
+                ), encoding="utf-8",
+            ),
+            "site/archive.toml.published must be a date or string",
+        ),
+        (
+            "family-collision",
+            lambda r: (
+                (r / "benchmarks" / "reports" / "zero").mkdir(),
+                (r / "benchmarks" / "reports" / "zero" / "report.md").write_text("# collision\n", encoding="utf-8"),
+            ),
+            "family id collision for report 'zero'",
         ),
         (
             "archive-run",
@@ -2891,6 +2932,23 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
             ),
             "site/studies/bad.toml.decision must be a string",
         ),
+        (
+            "study-date",
+            lambda r: (
+                (r / "site" / "studies").mkdir(),
+                (r / "site" / "studies" / "bad-date.toml").write_text(
+                    'report = "report-zero"\npublished = [2026-12-30]\n', encoding="utf-8"
+                ),
+            ),
+            "site/studies/bad-date.toml.published must be a date or string",
+        ),
+        (
+            "summary-overflow",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                json.dumps({"grand_total_billed_usd": 10**400}), encoding="utf-8"
+            ),
+            "grand_total_billed_usd must be a non-negative number",
+        ),
     ]
     for name, mutate, expected in malformed_cases:
         broken = _fixture_upkeep_repo(tmp_path / name)
@@ -2905,10 +2963,14 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
     manifest["skills"][0]["qualification"]["evidence"] = ["site/archive.toml#zero"]
     manifest["skills"][1]["qualification"]["evidence"] = ["site/studies/featured.toml"]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    (fields_root / "site" / "studies").mkdir(parents=True)
+    (fields_root / "site" / "studies" / "nested").mkdir(parents=True)
     (fields_root / "site" / "studies" / "featured.toml").write_text(
         'title = "Featured"\ntopic = "Testing"\npublished = 2026-12-30\n'
         'report = "report-mixed"\ndecision = "Study decision"\ndecision_detail = "Study detail"\n',
+        encoding="utf-8",
+    )
+    (fields_root / "site" / "studies" / "nested" / "featured.toml").write_text(
+        'report = "report-zero"\ndecision = "Nested study must be ignored"\n',
         encoding="utf-8",
     )
     _commit_all(fields_root, "field notes links", "2026-12-03T00:00:00Z")
@@ -2921,6 +2983,7 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
     assert zero_family["disposition"]["action"] == "keep_evidence"
     assert reports["report-zero"]["decision"]["qualification_decisions"] == []
     study_family = families["study/featured"]
+    assert study_family["runs"] == ["report-mixed"]
     assert "fixture-maintainer" in study_family["decisions"]["qualification_ids"]
     assert study_family["last_decision_informed"]["ids"] == ["fixture-maintainer"]
     assert study_family["disposition"]["action"] == "reassess_bounded"
@@ -2942,6 +3005,66 @@ def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Pa
     stale_manifest_path.write_text(json.dumps(stale_manifest), encoding="utf-8")
     _commit_all(stale, "stale fragment", "2026-12-03T00:00:00Z")
     _cli_failure(stale, "references missing Field Notes note")
+
+    stale_study = _fixture_upkeep_repo(tmp_path / "stale-study-fragment")
+    (stale_study / "site" / "studies").mkdir(parents=True)
+    (stale_study / "site" / "studies" / "featured.toml").write_text(
+        'report = "report-zero"\ndecision = "Study"\n', encoding="utf-8"
+    )
+    stale_study_manifest_path = stale_study / "manifests" / "skill-decisions.json"
+    stale_study_manifest = json.loads(stale_study_manifest_path.read_text(encoding="utf-8"))
+    stale_study_manifest["skills"][0]["qualification"]["evidence"] = [
+        "site/studies/featured.toml#missing-fragment"
+    ]
+    stale_study_manifest_path.write_text(json.dumps(stale_study_manifest), encoding="utf-8")
+    _commit_all(stale_study, "stale study fragment", "2026-12-03T00:00:00Z")
+    _cli_failure(stale_study, "unsupported Field Notes study fragment")
+
+    freeze_existing = _fixture_upkeep_repo(tmp_path / "freeze-existing")
+    (freeze_existing / "site" / "studies").mkdir(parents=True)
+    (freeze_existing / "site" / "studies" / "freeze-existing.toml").write_text(
+        'report = "report-zero"\nsuite_disposition = "freeze"\n', encoding="utf-8"
+    )
+    _commit_all(freeze_existing, "study freeze for archived run", "2026-12-03T00:00:00Z")
+    frozen_existing = build_benchmark_upkeep_report(freeze_existing)
+    frozen_families = {entry["id"]: entry for entry in frozen_existing["families"]}
+    frozen_reports = {entry["id"]: entry for entry in frozen_existing["reports"]}
+    expected_freeze_source = {"value": "freeze", "source": "site/studies/freeze-existing.toml"}
+    assert frozen_families["zero"]["disposition"]["action"] == "freeze_evidence"
+    assert frozen_families["zero"]["suite_disposition"] == expected_freeze_source
+    assert frozen_reports["report-zero"]["disposition"]["action"] == "freeze_evidence"
+    assert frozen_reports["report-zero"]["decision"]["suite_disposition"] == expected_freeze_source
+
+    # Non-ASCII report and setup paths are read from NUL-delimited history consistently.
+    unicode_root = tmp_path / "unicode-history"
+    (unicode_root / "configs").mkdir(parents=True)
+    (unicode_root / "configs" / "runner-café.txt").write_text("# runner\n", encoding="utf-8")
+    _commit_all(unicode_root, "unicode setup", "2026-11-30T00:00:00Z", init=True)
+    (unicode_root / "manifests").mkdir()
+    (unicode_root / "docs").mkdir()
+    manifest = _fixture_qualification_manifest()
+    (unicode_root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (unicode_root / "docs" / "SKILL_EVAL_LEDGER.md").write_text("# doc\n", encoding="utf-8")
+    unicode_report = unicode_root / "benchmarks" / "reports" / "café-report"
+    unicode_report.mkdir(parents=True)
+    (unicode_report / "report.md").write_text("# unicode\n", encoding="utf-8")
+    (unicode_root / "site").mkdir()
+    (unicode_root / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[setups]\n"café-report" = ["Runner", "configs/runner-café.txt"]\n'
+        '[[notes]]\nnumber = 1\nslug = "unicode"\ntitle = "Unicode"\ntopic = "Test"\n'
+        'decision = "Read NUL history"\ndecision_detail = "Non-ASCII paths"\n'
+        'runs = [["café-report", "Café"]]\n',
+        encoding="utf-8",
+    )
+    _commit_all(unicode_root, "unicode evidence", "2026-12-01T00:00:00Z")
+    unicode_result = build_benchmark_upkeep_report(unicode_root)
+    unicode_entry = unicode_result["reports"][0]
+    assert unicode_entry["recorded_at"] == {
+        "status": "known", "date": "2026-12-01", "source": "git.first_report_change_date"
+    }
+    assert unicode_entry["development_upkeep"]["recorded_changes"]["first_change_date"] == "2026-11-30"
+    assert unicode_entry["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
 
     # Shallow history is marked incomplete rather than presented as known upkeep.
     shallow = tmp_path / "shallow"
@@ -3092,6 +3215,16 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     assert unrecognized_report["reports"][0]["regressions_caught"]["status"] == "unknown"
     assert unrecognized_report["reports"][0]["regressions_caught"]["count"] is None
 
+    overflow = _tiny_upkeep_root(
+        tmp_path / "overflow-aggregate",
+        {
+            "a": {"grand_total_billed_usd": 1e308},
+            "b": {"grand_total_billed_usd": 1e308},
+        },
+    )
+    with pytest.raises(ValueError, match="aggregate is not finite"):
+        build_benchmark_upkeep_report(overflow)
+
     same_day = tmp_path / "same-day"
     (same_day / "manifests").mkdir(parents=True)
     manifest = _fixture_qualification_manifest()
@@ -3137,22 +3270,79 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
         "report": "alpha", "usd": 1.0, "status": "known"
     }
 
-    # Explicit suite-level evidence can report a freeze; capability rejection alone cannot.
+    # Explicit suite-level evidence can report a freeze even without explanatory text; capability rejection alone cannot.
     frozen = _tiny_upkeep_root(tmp_path / "frozen", {"suite-frozen": {"model": "provider/m#high"}})
     (frozen / "site").mkdir()
     (frozen / "site" / "archive.toml").write_text(
         'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
         '[[notes]]\nnumber = 1\nslug = "frozen"\ntitle = "Frozen"\ntopic = "Test"\n'
-        'decision = "Explicit suite freeze"\ndecision_detail = "Explicit evidence"\n'
         'suite_disposition = "freeze"\nruns = [["suite-frozen", "Frozen"]]\n',
         encoding="utf-8",
     )
     _commit_all(frozen, "explicit freeze", "2026-12-02T00:00:00Z")
     frozen_report = build_benchmark_upkeep_report(frozen)
-    assert frozen_report["families"][0]["disposition"]["action"] == "freeze_evidence"
-    assert frozen_report["families"][0]["disposition"]["advisory"] is True
-    assert "explicit suite-level evidence" in frozen_report["families"][0]["disposition"]["basis"][0]
-    assert frozen_report["reports"][0]["disposition"]["action"] == "freeze_evidence"
+    frozen_family = frozen_report["families"][0]
+    frozen_entry = frozen_report["reports"][0]
+    assert frozen_family["disposition"]["action"] == "freeze_evidence"
+    assert frozen_family["disposition"]["advisory"] is True
+    assert "explicit suite-level evidence" in frozen_family["disposition"]["basis"][0]
+    assert frozen_family["suite_disposition"] == {
+        "value": "freeze", "source": "site/archive.toml#frozen"
+    }
+    assert frozen_entry["disposition"]["action"] == "freeze_evidence"
+    assert frozen_entry["decision"]["field_notes"] is None
+    assert frozen_entry["decision"]["suite_disposition"] == {
+        "value": "freeze", "source": "site/archive.toml#frozen"
+    }
+
+    counts_root = _tiny_upkeep_root(
+        tmp_path / "counts",
+        {
+            "harbor-arms": {
+                "integrity_ok": True, "integrity_errors": [], "total_trials": 3,
+                "arms": {"treatment": {
+                    "total_attempts": 3, "scored": 2, "infra_errors": 1,
+                    "total_billed_usd": 5.0,
+                }},
+            },
+            "two-track": {
+                "total_trials": 5,
+                "track1_by_arm": {"a": {"total_billed_usd": 1.0, "valid_n": 1, "infra_errors": 0}},
+                "track2_by_arm": {"a": {"total_combined_usd": 2.0, "valid_n": 1, "infra_errors": 0}},
+                "track2_trials": [{"author_billed_usd": 0.5}],
+            },
+            "harbor-rows": {
+                "integrity_ok": True, "integrity_errors": [], "total_trials": 3,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
+                    {"outcome": "infra", "cost_usd": 2.0},
+                ],
+            },
+        },
+    )
+    counts_build = build_benchmark_upkeep_report(counts_root)
+    counts_reports = {entry["id"]: entry for entry in counts_build["reports"]}
+    harbor_inf = counts_reports["harbor-arms"]["inference"]
+    assert harbor_inf["status"] == "known" and harbor_inf["estimated_usd"] == 5.0
+    assert harbor_inf["counts"] == {"declared": 3, "attempted": 3, "valid": 2, "priced": 3}
+    harbor_reg = counts_reports["harbor-arms"]["regressions_caught"]
+    assert any(
+        item.get("signal") == "infrastructure_errors"
+        and item.get("field") == "arms.treatment.infra_errors"
+        and item.get("count") == 1
+        for item in harbor_reg["items"]
+    )
+    track_inf = counts_reports["two-track"]["inference"]
+    assert track_inf["status"] == "partial"
+    assert track_inf["trials"] == 5
+    assert track_inf["estimated_usd"] == 1.5
+    assert track_inf["counts"] == {"declared": 5, "attempted": 2, "valid": 2, "priced": 2}
+    assert any("2 of 5 declared attempts" in note for note in track_inf["notes"])
+    assert "author_billed_usd" in track_inf["basis"]
+    rows_inf = counts_reports["harbor-rows"]["inference"]
+    assert rows_inf["status"] == "known" and rows_inf["estimated_usd"] == 5.0
+    assert rows_inf["counts"] == {"declared": 3, "attempted": 3, "valid": 2, "priced": 3}
 
     nested = _tiny_upkeep_root(tmp_path / "nested", {"parent": {"model": "provider/m#high"}, "parent/child": None})
     nested_report = build_benchmark_upkeep_report(nested)
@@ -3266,6 +3456,15 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
     assert ui["inference"]["models"] == ["openai/gpt-6-luna#high", "openai/gpt-6.2-sol#high"]
     assert ui["disposition"]["action"] == "reassess_bounded"
     assert ui["decision"]["qualification_decisions"][0]["state"] == "maintainer_exception"
+    ui_signals = {(item.get("signal"), item.get("field")) for item in ui["regressions_caught"]["items"]}
+    assert ("dataset_polluted", "v4.dataset_polluted") in ui_signals
+    assert ("coverage_failed", "v4.sol.coverage_failed") in ui_signals
+    assert any(item.get("signal") == "qualification_gate_failed" for item in ui["regressions_caught"]["items"])
+    gaia_inf = reports["gaia-persona-review-eval"]["inference"]
+    assert gaia_inf["status"] == "known"
+    assert abs(gaia_inf["estimated_usd"] - 47.2028) < 1e-9
+    assert "author_billed_usd" in gaia_inf["basis"]
+    assert gaia_inf["trials"] == 312
     ui_copy = reports["ui-clarity/copy-pass-study"]
     assert ui_copy["family"] == "ui-clarity"
     assert ui_copy["inference"]["estimated_usd"] is None
@@ -3335,7 +3534,14 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
     assert families["study/review-checklist"]["disposition"]["action"] == "keep_evidence"
     assert families["milestone-handoff"]["disposition"]["action"] == "keep_evidence"
     assert all(family["disposition"]["advisory"] is True for family in report["families"])
-    assert all(family["disposition"]["action"] != "freeze_evidence" for family in report["families"])
+    for family in report["families"]:
+        if family["disposition"]["action"] == "freeze_evidence":
+            assert family["suite_disposition"]["value"] == "freeze"
+            assert family["suite_disposition"]["source"]
+            assert family["decision"].get("suite_disposition") == "freeze"
+    family_runs = [run for family in report["families"] for run in family["runs"]]
+    assert len(family_runs) == len(report["reports"])
+    assert set(family_runs) == set(reports)
 
     totals = report["totals"]
     assert totals["inference"]["known_estimated_usd"] is not None
@@ -3367,3 +3573,28 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
     assert "Estimated savings:" in md.stdout and "unknown (not zero)" in md.stdout
     assert "Recommendation meanings (advisory)" in md.stdout
     assert "freeze_evidence" in md.stdout and "assess_suite" in md.stdout
+
+
+def test_benchmark_upkeep_cli_is_lazy_imported_on_older_python(tmp_path: Path):
+    blocker = tmp_path / "no-tomllib"
+    blocker.mkdir()
+    (blocker / "tomllib.py").write_text(
+        'raise ModuleNotFoundError("No module named \'tomllib\'", name="tomllib")\n',
+        encoding="utf-8",
+    )
+    env = dict(os.environ, PYTHONPATH=str(blocker))
+    cli = REPO_ROOT / "bin" / "toolkit"
+    version = subprocess.run(
+        [sys.executable, str(cli), "--version"],
+        capture_output=True, text=True, env=env,
+    )
+    assert version.returncode == 0
+    assert version.stdout.startswith("toolkit ")
+    upkeep = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(REPO_ROOT)],
+        capture_output=True, text=True, env=env,
+    )
+    assert upkeep.returncode == 2
+    assert "requires Python 3.11 or newer" in upkeep.stderr
+    assert "Traceback" not in upkeep.stderr
+    assert not upkeep.stdout.strip()

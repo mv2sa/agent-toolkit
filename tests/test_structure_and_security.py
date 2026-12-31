@@ -2254,6 +2254,8 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
         "Git revision",
         "shallow",
         "partial",
+        "Python 3.11",
+        "counts",
         "minutes",
         "unknown",
         "dashboard",
@@ -2300,6 +2302,8 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
         assert entry["disposition"]["advisory"] is True
         if entry["disposition"]["action"] == "freeze_evidence":
             assert entry["decision"].get("suite_disposition") == "freeze"
+            assert entry["suite_disposition"]["value"] == "freeze"
+            assert entry["suite_disposition"]["source"]
     for entry in report["reports"]:
         for relative in entry["paths"].values():
             if relative:
@@ -2309,11 +2313,14 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
             assert item["state"] in {"qualified", "experimental", "maintainer_exception", "rejected", "retired"}
         assert entry["disposition"]["advisory"] is True
         if entry["disposition"]["action"] == "freeze_evidence":
-            assert (entry["decision"]["field_notes"] or {}).get("suite_disposition") == "freeze"
+            assert entry["decision"]["suite_disposition"]["value"] == "freeze"
+            assert entry["decision"]["suite_disposition"]["source"]
+    family_runs = [run for family in report["families"] for run in family["runs"]]
+    assert len(family_runs) == len(report["reports"])
+    assert set(family_runs) == set(reports)
 
     for family_id in ("lean-delegation", "research-skills"):
         assert families[family_id]["disposition"]["action"] == "assess_suite"
-    assert all(family["disposition"]["action"] != "freeze_evidence" for family in report["families"])
     for family_id in (
         "explicit-leadership",
         "ui-clarity",

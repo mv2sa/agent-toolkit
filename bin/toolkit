@@ -13,10 +13,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from lib.toolkit import __version__  # noqa: E402
-from lib.toolkit.benchmark_upkeep import (  # noqa: E402
-    build_benchmark_upkeep_report,
-    render_benchmark_upkeep_markdown,
-)
 from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
@@ -275,6 +271,15 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
     elif args.cmd == "benchmark-upkeep":
+        try:
+            from lib.toolkit.benchmark_upkeep import (
+                build_benchmark_upkeep_report,
+                render_benchmark_upkeep_markdown,
+            )
+        except ModuleNotFoundError as exc:
+            if exc.name == "tomllib":
+                parser.error("benchmark-upkeep requires Python 3.11 or newer (missing tomllib)")
+            parser.error(f"benchmark-upkeep is unavailable: {exc}")
         try:
             upkeep = build_benchmark_upkeep_report(args.repo, rev=args.rev)
         except (ValueError, OSError) as exc:
