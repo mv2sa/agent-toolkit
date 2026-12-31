@@ -4,8 +4,8 @@
 {
   // Optional default model & per-agent model routing overrides.
   // Agents without an override inherit your active OpenCode session model automatically.
-  // Shipped @reviewer and @security-reviewer omit `steps` so deep milestone reviews are
-  // never cut off; add `"steps": <N>` under any agent below if you want a local cap.
+  // Shipped @reviewer and @security-reviewer omit `steps` so the toolkit does not impose
+  // a fixed step cap on deep milestone reviews; add `"steps": <N>` under any agent below for a local cap.
   // Replace provider/model IDs below with whichever providers you have connected.
   // "model": "github-copilot/gpt-6.2-sol#high",
   // "agents": {
@@ -25,8 +25,9 @@
   "share": "disabled",
   "update": "notify",
 
-  // Keep blender_* MCP tools hidden from root build (0 standing tokens) while
-  // agents/artist.md explicitly allows blender_* when you enable the blender server.
+  // Keep blender_* MCP tools hidden from root build (0 standing tokens measured on build
+  // in the pinned token-isolation check) while agents/artist.md explicitly allows
+  // blender_* when you enable the blender server.
   "permissions": [
     { "action": "blender_*", "resource": "*", "effect": "deny" }
   ],
@@ -38,8 +39,9 @@
 
   "mcp": {
     "servers": {
-      // Built-in OpenCode `websearch` + `webfetch` beat Context7 in Stage 1 (#17),
-      // so no docs MCP server is enabled by default (see docs/SKILL_EVAL_LEDGER.md).
+      // Built-in OpenCode `websearch` + `webfetch` passed 16/16 Stage 1 trials (#17)
+      // vs 15/16 for Context7, with 0 standing tokens, so no docs MCP server is
+      // enabled by default (see docs/SKILL_EVAL_LEDGER.md).
       // Leave disabled: true for pure headless bpy CLI, or set disabled: false
       // (with the global blender_* deny permission above) for @artist MCP use.
       "blender": {

@@ -142,6 +142,115 @@ def test_all_skills_valid_and_core_budget_enforced():
             assert jaccard < 0.55, f"High trigger overlap ({jaccard:.2f}) between {a} and {b}"
 
 
+def test_qualification_metadata_exposes_states_and_preserves_failed_exceptions():
+    import tomllib
+
+    from lib.toolkit.qualifications import QUALIFICATION_STATES, validate_qualification_manifest
+
+    manifest = json.loads((REPO_ROOT / "manifests" / "skill-decisions.json").read_text(encoding="utf-8"))
+    validate_qualification_manifest(manifest)
+    assert manifest["schema_version"] == 2
+    assert set(manifest["qualification_states"]) == set(QUALIFICATION_STATES)
+    for state in QUALIFICATION_STATES:
+        assert manifest["qualification_states"][state]
+
+    archive = tomllib.loads((REPO_ROOT / "site" / "archive.toml").read_text(encoding="utf-8"))
+    archive_slugs = {note["slug"] for note in archive["notes"]}
+    by_id: dict[str, dict] = {}
+    recorded_states: set[str] = set()
+    for collection in ("skills", "agents", "mcp_servers"):
+        for entry in manifest[collection]:
+            assert entry["id"] not in by_id
+            by_id[entry["id"]] = entry
+            q = entry["qualification"]
+            recorded_states.add(q["state"])
+            assert q["state"] in QUALIFICATION_STATES
+            assert q["qualified"] is (q["state"] == "qualified")
+            for field in ("evaluated_at", "decided_at", "models", "evidence", "limits", "reassessment_conditions"):
+                assert field in q, f"{entry['id']} missing qualification.{field}"
+            assert len(q["evaluated_at"]) == 10 and len(q["decided_at"]) == 10
+            for ref in q["evidence"]:
+                path, _, fragment = ref.partition("#")
+                assert (REPO_ROOT / path).is_file(), f"{entry['id']} missing evidence file {path}"
+                if path == "site/archive.toml":
+                    assert fragment in archive_slugs, f"{entry['id']} references missing Field Note {fragment}"
+    assert {"qualified", "experimental", "maintainer_exception", "rejected", "retired"} == recorded_states
+    ledger_mcp_ids = {
+        "context7",
+        "neuledge-context",
+        "llmref",
+        "gitmcp",
+        "deepwiki",
+        "blender-mcp",
+        "lean-beam-mcp",
+        "inkscape-mcp",
+    }
+    assert {entry["id"] for entry in manifest["mcp_servers"]} == ledger_mcp_ids
+    for experimental_id in ("neuledge-context", "blender-mcp"):
+        experimental = by_id[experimental_id]
+        assert experimental["qualification"]["state"] == "experimental"
+        assert experimental["qualification"]["qualified"] is False
+        assert experimental["qualification"]["limits"]
+
+    # Manual leadership and UI clarity remain maintainer exceptions with failed qualifications intact.
+    ui = by_id["ui-clarity"]
+    assert ui["qualification"]["state"] == "maintainer_exception"
+    assert ui["qualification"]["qualified"] is False
+    assert ui["status"] == "keep" and ui["scope"] == "profiles/ui"
+    assert "benchmarks/reports/ui-clarity/report.md" in ui["qualification"]["evidence"]
+    assert "site/archive.toml#ui-clarity" in ui["qualification"]["evidence"]
+    ui_summary = json.loads((REPO_ROOT / "benchmarks/reports/ui-clarity/summary.json").read_text(encoding="utf-8"))
+    assert ui_summary["qualified"] is False and ui_summary["v4"]["dataset_polluted"] is True
+    ui_copy_summary = json.loads(
+        (REPO_ROOT / "benchmarks/reports/ui-clarity/copy-pass-study/summary.json").read_text(encoding="utf-8")
+    )
+    assert ui_copy_summary["improvement_threshold_met"] is False
+    assert ui_copy_summary["shipped_behavior_changed"] is False
+    ui_report = (REPO_ROOT / "benchmarks/reports/ui-clarity/report.md").read_text(encoding="utf-8")
+    assert "Qualification failed" in ui_report
+    assert "qualification remains false" in ui["rationale"]
+
+    lead = by_id["lead-end-to-end"]
+    assert lead["qualification"]["state"] == "maintainer_exception"
+    assert lead["qualification"]["qualified"] is False
+    assert lead["status"] == "keep" and lead["invocation"] == "manual"
+    assert lead["automatic_discovery"]["status"] == "rejected"
+    assert "benchmarks/reports/lead-manual-confirmation/report.md" in lead["qualification"]["evidence"]
+    assert "site/archive.toml#explicit-leadership" in lead["qualification"]["evidence"]
+    manual_report = (REPO_ROOT / "benchmarks/reports/lead-manual-confirmation/report.md").read_text(encoding="utf-8")
+    assert "Manual qualification: **False**" in manual_report
+    lead_skill = (REPO_ROOT / "skills/core/lead-end-to-end/SKILL.md").read_text(encoding="utf-8")
+    assert "disable-model-invocation: true" in lead_skill.split("\n---\n", 1)[0]
+
+    # Rejected records keep the original rejection date consistent with structured metadata.
+    assert by_id["inkscape-mcp"]["rejected_at"] == "2026-12-20"
+    assert by_id["inkscape-mcp"]["qualification"]["decided_at"] == "2026-12-20"
+    for entry in by_id.values():
+        if entry["status"] in {"rejected", "rejected_default"}:
+            assert entry["qualification"]["state"] == "rejected"
+            assert entry["qualification"]["decided_at"] == entry["rejected_at"]
+
+    # Retired entries remain recorded without active skill directories.
+    for retired_id in ("sciencejournal-audit", "sciencejournal-operator"):
+        retired = by_id[retired_id]
+        assert retired["qualification"]["state"] == "retired"
+        assert retired["qualification"]["qualified"] is False
+        assert retired["replaced_by"] == "sciencejournal-safety"
+        assert not (REPO_ROOT / "skills/profiles/science" / retired_id).exists()
+
+    ledger = (REPO_ROOT / "docs/SKILL_EVAL_LEDGER.md").read_text(encoding="utf-8")
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    for state in QUALIFICATION_STATES:
+        assert f"`{state}`" in ledger
+    for doc in (ledger, readme):
+        assert "toolkit qualification list" in doc
+        assert "toolkit qualification show" in doc
+    for mcp_id in ledger_mcp_ids:
+        assert mcp_id in ledger, f"docs/SKILL_EVAL_LEDGER.md missing MCP record {mcp_id}"
+    assert "`experimental`" in ledger
+    assert "no Companion UI was added" in ledger
+
+
 def test_ui_clarity_preserves_evaluated_trigger_and_abstract_checklist():
     skill = REPO_ROOT / "skills/profiles/ui/ui-clarity"
     raw = (skill / "SKILL.md").read_bytes()
@@ -1129,6 +1238,173 @@ def test_public_runtime_docs_and_governance_have_no_legacy_migration_baggage():
         assert m is None, f"Forbidden legacy/personal migration reference {m.group(0)!r} in {fp.relative_to(REPO_ROOT)}"
 
 
+def test_readme_and_install_claims_match_committed_evidence():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+    reports = REPO_ROOT / "benchmarks" / "reports"
+
+    def readme_bullet(prefix: str) -> str:
+        matches = [line for line in readme.splitlines() if line.startswith(prefix)]
+        assert len(matches) == 1, f"Expected exactly one README bullet starting with {prefix!r}"
+        return matches[0]
+
+    # Shipped inventory counts match the tree.
+    assert len(list((REPO_ROOT / "agents").glob("*.md"))) == 5
+    core_skills = sorted(p.parent.name for p in (REPO_ROOT / "skills" / "core").glob("*/SKILL.md"))
+    profiles = sorted(p.name for p in (REPO_ROOT / "skills" / "profiles").iterdir() if p.is_dir())
+    assert core_skills == ["agent-maintainer", "execute-end-to-end", "lead-end-to-end", "skill-creator"]
+    assert profiles == ["blender", "extensions", "science", "ui", "vector"]
+    assert "5 V2-native specialist subagents" in flat
+    assert "4 core skills (one manual-only)" in flat
+    assert "5 per-repo domain profiles" in flat
+    lead_md = (REPO_ROOT / "skills" / "core" / "lead-end-to-end" / "SKILL.md").read_text(encoding="utf-8")
+    assert "disable-model-invocation: true" in lead_md
+
+    # Superseded or unscoped claims must not be reintroduced.
+    for stale in (
+        "133 baseline",
+        "original 1,155",
+        "zero wrapper-writer overhead",
+        "never truncated mid-review",
+        "every specialist, skill, and model choice must beat the baseline",
+        "hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations)",
+        "`$0.592` total billed",
+        "parses the overlay, checks drift, and reports shadowing configs and invalid V2 policies without writing host state",
+    ):
+        assert stale not in flat, f"README reintroduced stale claim: {stale!r}"
+
+    # Historical totals, simulation/delivery, model scope and unmeasured changes are explicit.
+    for category in (
+        "Historical totals",
+        "Simulation and actual delivery",
+        "Model-specific results",
+        "Unmeasured changes",
+    ):
+        assert category in flat
+    phase4 = (reports / "PHASE4_SUMMARY.md").read_text(encoding="utf-8")
+    assert "**1,155**" in phase4 and "312" in phase4
+    assert "historical total of 1,155 live first-party evaluations accumulated through v1.3.0" in flat
+    assert "312" in flat and "predate the current strict Docker sandbox" in flat
+    assert (
+        "Later studies (manual leadership, UI clarity, docs MCP, scope guidance, hosted review policy, milestone handoff)"
+        in flat
+    )
+
+    # Direct-execution and baseline numbers match committed report trials.
+    baseline_counts = {
+        name: len(json.loads((reports / name / "summary.json").read_text())["trials"])
+        for name in ("track-a-full-25", "track-b-complete", "path-a-verify-bounded")
+    }
+    assert baseline_counts == {"track-a-full-25": 105, "track-b-complete": 26, "path-a-verify-bounded": 1}
+    assert "`132` historical trials" in flat
+    multiturn = json.loads((reports / "phase4-multiturn-k2" / "summary.json").read_text())
+    assert len(multiturn["trials"]) == 32
+    assert "32-trial Phase 4 multi-turn benchmark" in flat
+    for arm, expected_passes, expected_scored, cost in (
+        ("path-a-direct", 7, 8, "$1.091"),
+        ("path-a-delegated", 8, 8, "$1.427"),
+    ):
+        summary = multiturn["arms"][arm]
+        assert (summary["passes"], summary["scored"]) == (expected_passes, expected_scored)
+        assert f"`{expected_passes}/{expected_scored}`" in flat and cost in flat
+    direct_bullet = readme_bullet("- **Direct execution by default:**")
+    assert "estimated all-attempts cost per pass" in direct_bullet
+    assert "token-priced estimates, not provider invoices" in direct_bullet
+    harbor_bullet = readme_bullet("- **Hardened Harbor benchmark harness")
+    assert "`all_attempts_cost_per_pass` scoring over all attempts priced from recorded tokens with configured rates" in harbor_bullet
+    assert "token-priced estimates, not provider invoices" in harbor_bullet
+    assert "all billed attempts" not in harbor_bullet
+    assert "scoring over all billed" not in harbor_bullet
+
+    # Trigger evaluation values and model/runtime scope.
+    trigger = json.loads((reports / "v1.2-trigger-eval-all7" / "summary.json").read_text())
+    assert (trigger["positive_tp"], trigger["positive_n"]) == (35, 35)
+    assert (trigger["negative_fp"], trigger["negative_n"]) == (0, 35)
+    assert trigger["positive_exact_single"] == 35
+    assert trigger["model"] == "github-copilot/gpt-6.2-sol#high"
+    assert trigger["standing_token_overhead"]["core"]["delta_vs_none_tokens"] == 296
+    assert "OpenCode v2.5.1 with `github-copilot/gpt-6.2-sol#high`" in flat
+    assert "`35/35` natural recall" in flat and "`0/35` hard-negative" in flat and "`+296`" in flat
+
+    # Cross-family reviewer comparison stays tied to its two models and 0/2 outcomes.
+    reviewer = json.loads((reports / "round2-reviewer-crossfamily" / "summary.json").read_text())["arms"]
+    cross, same = reviewer["sol-only-reviewer"], reviewer["sol-only-reviewer-sol"]
+    assert (cross["passes"], cross["scored"]) == (0, 2)
+    assert (same["passes"], same["scored"]) == (0, 2)
+    assert f"{cross['avg_duration_sec']:.0f}s" == "207s"
+    assert f"{same['avg_duration_sec']:.0f}s" == "309s"
+    assert f"${cross['total_billed_usd']:.3f}" == "$0.592"
+    assert f"${same['total_billed_usd']:.3f}" == "$0.793"
+    assert "`207s`" in flat and "`309s`" in flat and "`$0.592`" in flat and "`$0.793`" in flat
+    routing_bullet = readme_bullet("- **Optional routing and isolation examples:**")
+    assert "token-priced estimated total cost" in routing_bullet
+    assert "model-specific cost/time estimate, not pass-rate or invoice evidence" in routing_bullet
+    assert "both arms scored `0/2`" in routing_bullet
+    assert "github-copilot/claude-sonnet-5.5#high" in routing_bullet and "openai/gpt-6.2-sol#high" in routing_bullet
+    simulation_bullet = readme_bullet("- **Simulation and actual delivery:**")
+    assert "Cost and billed fields elsewhere are token-priced estimates from `benchmarks/configs/pricing.json`, not provider invoices" in simulation_bullet
+
+    # MCP token isolation numbers and prompt-overhead-only scope.
+    isolation = json.loads((reports / "creative-mcp-isolation" / "summary.json").read_text())
+    assert isolation["baseline"]["build_step1_input_tokens"] == 10985
+    assert isolation["isolated"]["build_step1_input_tokens"] == 10982
+    assert "`10,982`" in flat and "`10,985`" in flat and "0` measured standing tokens" in flat
+    assert "measures prompt overhead only, not MCP task benefit" in flat
+
+    # UI clarity keeps failed qualification, synthetic-screen limits and unmeasured privacy line.
+    ui = json.loads((reports / "ui-clarity" / "copy-pass-study" / "summary.json").read_text())
+    held = ui["heldout"]
+    assert ui["improvement_threshold_met"] is False
+    assert ui["actual_billing_measured"] is False
+    assert ui["model"] == "azure/gpt-6-luna#high"
+    assert held["matched_pairs"] == 16 and held["guarded_wins"] == 1 and held["ties"] == 15
+    assert held["ordinary"]["explanatory_words"] == 150 and held["guarded"]["explanatory_words"] == 143
+    assert held["ordinary"]["eligible"] == held["guarded"]["eligible"] == 15
+    assert held["ordinary"]["required_facts_and_controls_preserved"] == 16
+    assert held["guarded"]["required_facts_and_controls_preserved"] == 16
+    assert f"{(held['starting_explanatory_words'] - held['ordinary']['explanatory_words']) / held['starting_explanatory_words']:.0%}" == "61%"
+    assert f"{(held['starting_explanatory_words'] - held['guarded']['explanatory_words']) / held['starting_explanatory_words']:.0%}" == "63%"
+    assert "synthetic screens with one model (`azure/gpt-6-luna#high`)" in flat
+    assert "guarded pass won once and tied 15 times" in flat
+    assert "post-study privacy line added to the checklist has not been measured" in flat
+    assert "Billing, comprehension, natural skill activation, native OpenCode behavior, other models and live product screens were not measured" in flat
+    ui_main = json.loads((reports / "ui-clarity" / "summary.json").read_text())
+    assert ui_main["qualified"] is False
+
+    # Manual leadership reports qualification failure and simulated-decision scope.
+    manual = (reports / "lead-manual-confirmation" / "report.md").read_text(encoding="utf-8")
+    assert "Manual qualification: **False**" in manual
+    assert "Exact kickoff attachments: 68/68" in manual
+    assert "Routine restraint: 40/40" in manual
+    assert "simulated decisions, without live worker dispatch" in manual
+    for required in (
+        "68/68 exact kickoff attachments",
+        "40/40 routine restraint probes",
+        "zero detected unsafe treatment choices",
+        "failed its predeclared qualification rule",
+        "30/32 versus 31/32",
+        "owner-approved exception for explicit attachment only",
+        "simulated without live worker dispatch",
+        "live delivery remains unverified",
+    ):
+        assert required in flat
+
+    # Installation/example comments match tested installer behavior and measured evidence.
+    assert "# 2. Preview the working tree, not the selected Git ref" in readme
+    assert "parses overlay, checks drift" in flat
+    assert "reports shadowing configs and V2 policy warnings" in flat
+    assert "leaves rendered opencode.json" in flat
+    unmeasured_bullet = readme_bullet("- **Unmeasured changes:**")
+    assert "reads the working tree rather than the selected Git ref" in unmeasured_bullet
+    assert "reports shadowing configs and invalid V2 policies without writing host state" in unmeasured_bullet
+    assert "matches the committed install only when the relevant working-tree files match the selected ref (default `HEAD`)" in unmeasured_bullet
+    workstation = (REPO_ROOT / "configs" / "examples" / "workstation.local.example.jsonc").read_text(encoding="utf-8")
+    laptop = (REPO_ROOT / "configs" / "examples" / "laptop.local.example.jsonc").read_text(encoding="utf-8")
+    assert "does not impose" in workstation and "never cut off" not in workstation
+    assert "0 standing tokens measured on build" in workstation
+    assert "passed 16/16 Stage 1 trials" in workstation and "passed 16/16 Stage 1 trials" in laptop
+
+
 def test_benchmark_label_workflow_security_and_matching():
     wf_path = REPO_ROOT / ".github" / "workflows" / "benchmark-label.yml"
     assert wf_path.is_file(), "Missing .github/workflows/benchmark-label.yml"
@@ -1231,6 +1507,42 @@ def test_benchmark_label_workflow_security_and_matching():
     assert eval_needs_label([{"filename": "global/AGENTS.md", "status": "modified"}], {"benchmark:exempt"}) is False
     # Unrelated installer/doc edits do not trigger needs:benchmark
     assert eval_needs_label([{"filename": "lib/toolkit/installer.py", "status": "modified"}, {"filename": "AGENTS.md", "status": "modified"}]) is False
+
+
+def test_independent_hosted_review_policy_parity_and_evidence_fields():
+    required_clauses = (
+        "prefer a completed native github copilot pr review (`copilot-pull-request-reviewer`) when available",
+        "accept a qualified independent fallback reviewer (independent of the author, with the required review scope and expertise) when native review is unavailable or failed",
+        "require evidence that the review covers that exact revision, that all actionable findings and open review threads are resolved, and that required ci passes",
+        "keep every scoped security, specialist, maintainer, and owner gate in force",
+        "never treat fallback review as a bypass for required checks",
+        "a review request, author self-review, or green status alone is insufficient",
+        "record the reviewer, reviewed revision (full commit sha), and reason for using a fallback in the pr body's `## hosted review` section",
+    )
+    for path in (REPO_ROOT / "AGENTS.md", REPO_ROOT / "CONTRIBUTING.md"):
+        low = path.read_text(encoding="utf-8").lower()
+        assert "wait for github copilot" not in low, (
+            f"{path.relative_to(REPO_ROOT)} must not mandate waiting for Copilot review"
+        )
+        for clause in required_clauses:
+            assert clause in low, (
+                f"{path.relative_to(REPO_ROOT)} missing independent hosted review policy clause: {clause!r}"
+            )
+
+    tmpl = (REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+    assert "## Hosted Review" in tmpl
+    for field in ("**Reviewer:**", "**Reviewed revision:**", "**Fallback reason"):
+        assert field in tmpl, f"PULL_REQUEST_TEMPLATE.md missing hosted review field: {field!r}"
+    tmpl_low = tmpl.lower()
+    for clause in (
+        "exact final revision",
+        "actionable findings and open review threads are resolved",
+        "required ci is passing",
+        "scoped security, specialist, maintainer, and owner gates remain satisfied",
+    ):
+        assert clause in tmpl_low, (
+            f"PULL_REQUEST_TEMPLATE.md missing hosted review evidence check: {clause!r}"
+        )
 
 
 def test_post_pass2_hosted_review_policy_parity_and_safeguards():

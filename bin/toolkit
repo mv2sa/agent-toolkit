@@ -34,6 +34,12 @@ from lib.toolkit.provenance import (  # noqa: E402
     render_upstream_models_markdown,
     validate_pr_provenance_body,
 )
+from lib.toolkit.qualifications import (  # noqa: E402
+    QUALIFICATION_KINDS,
+    QUALIFICATION_STATES,
+    list_qualifications,
+    show_qualification,
+)
 from lib.toolkit.telemetry import export_readonly_telemetry  # noqa: E402
 
 
@@ -88,6 +94,18 @@ def main(argv: list[str] | None = None) -> int:
     p_tel = sub.add_parser("telemetry", help="Export strictly read-only aggregate opencode.db metrics")
     p_tel.add_argument("--days", type=int, default=30)
     p_tel.add_argument("--db", type=Path, default=None)
+
+    p_qual = sub.add_parser(
+        "qualification",
+        help="Inspect qualification states, evidence, limits, models, dates and reassessment conditions",
+    )
+    qual_sub = p_qual.add_subparsers(dest="qual_cmd")
+    p_qlist = qual_sub.add_parser("list", help="List capability qualification records")
+    p_qlist.add_argument("--state", choices=QUALIFICATION_STATES, default=None)
+    p_qlist.add_argument("--kind", choices=QUALIFICATION_KINDS, default=None)
+    p_qshow = qual_sub.add_parser("show", help="Show one capability qualification record by ID")
+    p_qshow.add_argument("identifier")
+    p_qual.set_defaults(qual_cmd=None, state=None, kind=None)
 
     p_prov = sub.add_parser(
         "provenance",
@@ -215,6 +233,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res["ok"] else 1
     elif args.cmd == "telemetry":
         res = export_readonly_telemetry(args.db, days=args.days)
+    elif args.cmd == "qualification":
+        try:
+            if args.qual_cmd in (None, "list"):
+                res = list_qualifications(paths, state=args.state, kind=args.kind)
+            elif args.qual_cmd == "show":
+                res = show_qualification(args.identifier, paths)
+            else:
+                parser.error(f"Unknown qualification subcommand {args.qual_cmd}")
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     elif args.cmd == "provenance":
         try:
             if args.prov_cmd == "validate":

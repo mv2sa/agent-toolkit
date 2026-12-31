@@ -2,8 +2,9 @@
 // Copy to ~/.config/agent-toolkit/machine.local.jsonc (chmod 600, NEVER commit).
 // By default, all specialist subagents inherit your active OpenCode session model.
 // Uncomment `model` or `agents.<id>.model` below to configure per-agent routing.
-// Built-in OpenCode `websearch` + `webfetch` beat Context7 in Stage 1 (#17), so
-// no docs MCP server is enabled by default (see docs/SKILL_EVAL_LEDGER.md).
+// Built-in OpenCode `websearch` + `webfetch` passed 16/16 Stage 1 trials (#17)
+// vs 15/16 for Context7, with 0 standing tokens, so no docs MCP server is
+// enabled by default (see docs/SKILL_EVAL_LEDGER.md).
 {
   // "model": "provider/model",
   // "agents": {

@@ -22,6 +22,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from lib.toolkit.config_merge import redact_value, strip_jsonc  # noqa: E402
 from lib.toolkit.doctor import run_doctor  # noqa: E402
+from lib.toolkit.qualifications import QUALIFICATION_STATES  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
     attach_profile,
@@ -573,6 +574,11 @@ def test_cli_attach_supports_all_profiles_and_rejects_traversal(tmp_path: Path):
 
 def test_install_dry_run_preflights_overlay_drift_and_shadowing_warnings(tmp_path: Path):
     src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    # Dry-run previews the working tree; real Git installs stage the selected commit.
+    (src_repo / "agents" / "worktree-only.md").write_text(
+        "---\ndescription: working-tree preview probe\nmode: subagent\n---\nProbe\n",
+        encoding="utf-8",
+    )
     fake_home = tmp_path / "home"
     paths = ToolkitPaths.from_env(fake_home)
     paths.opencode_config_dir.mkdir(parents=True)
@@ -588,10 +594,12 @@ def test_install_dry_run_preflights_overlay_drift_and_shadowing_warnings(tmp_pat
     (paths.opencode_config_dir / "opencode.jsonc").write_text('{"share": "disabled"}\n', encoding="utf-8")
     dry = install_toolkit(src_repo, paths, ref="v0.1.0", dry_run=True)
     assert dry["rendered_preview"]["redacted_preview"]["lsp"] is True
+    assert "agents/worktree-only.md" in dry["managed_links"]
     assert any("opencode.jsonc" in w for w in dry["warnings"])
 
     # Real install warns and doctor flags opencode.jsonc as a blocking issue
     res = install_toolkit(src_repo, paths, ref="v0.1.0")
+    assert "agents/worktree-only.md" not in res["managed_links"]
     assert any("opencode.jsonc" in w for w in res["warnings"])
     doc = run_doctor(paths, check_opencode_cli=False)
     assert not doc["ok"]
@@ -1097,6 +1105,371 @@ def test_toolkit_model_cli_set_clear_validation_and_rollback(tmp_path: Path, mon
     os.symlink(str(external), str(paths.machine_overlay_file))
     with pytest.raises(RuntimeError, match="symlinked overlay"):
         set_agent_model(paths, "reviewer", "provider-c/model-3#high")
+
+
+def _fixture_qualification_manifest() -> dict:
+    states = {name: f"{name} state definition" for name in QUALIFICATION_STATES}
+    legacy_status = {
+        "qualified": "keep",
+        "experimental": "keep",
+        "maintainer_exception": "keep",
+        "rejected": "rejected",
+        "retired": "consolidated",
+    }
+    collections = {"skill": [], "agent": [], "mcp_server": []}
+    for state, kind in (
+        ("qualified", "skill"),
+        ("experimental", "agent"),
+        ("maintainer_exception", "skill"),
+        ("rejected", "agent"),
+        ("retired", "mcp_server"),
+    ):
+        entry = {
+            "id": f"fixture-{state}",
+            "status": legacy_status[state],
+            "qualification": {
+                "state": state,
+                "qualified": state == "qualified",
+                "evaluated_at": "2026-12-30",
+                "decided_at": "2026-12-30",
+                "models": ["provider/fixture#high"],
+                "evidence": ["docs/SKILL_EVAL_LEDGER.md"],
+                "limits": [f"fixture limit for {state}"],
+                "reassessment_conditions": [f"fixture reassessment for {state}"],
+            },
+        }
+        if state == "rejected":
+            entry["rejected_at"] = "2026-12-30"
+        collections[kind].append(entry)
+    return {
+        "schema_version": 2,
+        "updated_at": "2026-12-30",
+        "qualification_states": states,
+        "skills": collections["skill"],
+        "agents": collections["agent"],
+        "mcp_servers": collections["mcp_server"],
+    }
+
+
+def _write_fixture_release(paths: ToolkitPaths, manifest: dict, release_id: str = "fixture-release") -> None:
+    release = paths.releases_dir / release_id
+    (release / "manifests").mkdir(parents=True, exist_ok=True)
+    (release / "manifests" / "skill-decisions.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    (release / "release-manifest.json").write_text(
+        json.dumps({"release_id": release_id, "files": {}}, indent=2) + "\n", encoding="utf-8"
+    )
+    paths.toolkit_data_dir.mkdir(parents=True, exist_ok=True)
+    if paths.current_link.is_symlink():
+        paths.current_link.unlink()
+    os.symlink(str(release), str(paths.current_link))
+    paths.state_file.write_text(json.dumps({"release_id": release_id}) + "\n", encoding="utf-8")
+
+
+def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Path):
+    cli = REPO_ROOT / "bin" / "toolkit"
+    empty_home = tmp_path / "empty-home"
+
+    # Without an installed release, the CLI reads the checked-out manifest.
+    base = subprocess.run(
+        [sys.executable, str(cli), "--home", str(empty_home), "qualification", "list"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    listing = json.loads(base.stdout)
+    assert listing["schema_version"] == 1
+    assert listing["manifest_schema_version"] == 2
+    assert listing["release_id"] is None
+    assert listing["states"] == list(QUALIFICATION_STATES)
+    assert set(listing["state_definitions"]) == set(QUALIFICATION_STATES)
+    assert listing["total"] == len(listing["entries"]) == 34
+    assert listing["counts"] == {
+        "qualified": 12,
+        "experimental": 2,
+        "maintainer_exception": 2,
+        "rejected": 16,
+        "retired": 2,
+    }
+    for entry in listing["entries"]:
+        assert entry["state"] in QUALIFICATION_STATES
+        assert entry["qualified"] is (entry["state"] == "qualified")
+        assert isinstance(entry["evaluated_at"], str) and len(entry["evaluated_at"]) == 10
+        assert isinstance(entry["decided_at"], str) and len(entry["decided_at"]) == 10
+        assert isinstance(entry["models"], list)
+        assert entry["evidence"] and entry["limits"] and entry["reassessment_conditions"]
+
+    # Filter the two shipped exceptions and verify failed qualifications stay visible.
+    exc = json.loads(
+        subprocess.run(
+            [
+                sys.executable, str(cli), "--home", str(empty_home),
+                "qualification", "list", "--state", "maintainer_exception",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert {entry["id"] for entry in exc["entries"]} == {"ui-clarity", "lead-end-to-end"}
+    assert exc["counts"]["maintainer_exception"] == 2
+    for entry in exc["entries"]:
+        assert entry["state"] == "maintainer_exception"
+        assert entry["qualified"] is False
+        assert entry["models"] and entry["limits"] and entry["reassessment_conditions"]
+        assert any("Qualification" in limit or "qualification" in limit for limit in entry["limits"])
+        assert any(ref.startswith("site/archive.toml#") for ref in entry["evidence"])
+
+    experimental = json.loads(
+        subprocess.run(
+            [
+                sys.executable, str(cli), "--home", str(empty_home),
+                "qualification", "list", "--state", "experimental",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert {entry["id"] for entry in experimental["entries"]} == {"neuledge-context", "blender-mcp"}
+    assert all(entry["qualified"] is False for entry in experimental["entries"])
+
+    mcps = json.loads(
+        subprocess.run(
+            [
+                sys.executable, str(cli), "--home", str(empty_home),
+                "qualification", "list", "--kind", "mcp_server",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert {entry["id"]: entry["state"] for entry in mcps["entries"]} == {
+        "context7": "rejected",
+        "neuledge-context": "experimental",
+        "llmref": "rejected",
+        "gitmcp": "rejected",
+        "deepwiki": "rejected",
+        "blender-mcp": "experimental",
+        "lean-beam-mcp": "rejected",
+        "inkscape-mcp": "rejected",
+    }
+    assert all(entry["kind"] == "mcp_server" for entry in mcps["entries"])
+
+    blender = json.loads(
+        subprocess.run(
+            [sys.executable, str(cli), "--home", str(empty_home), "qualification", "show", "blender-mcp"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert blender["entry"]["id"] == "blender-mcp"
+    assert blender["entry"]["kind"] == "mcp_server"
+    assert blender["entry"]["state"] == "experimental"
+    assert blender["entry"]["qualified"] is False
+    assert any("disabled by default" in limit for limit in blender["entry"]["limits"])
+    assert any("token isolation" in limit for limit in blender["entry"]["limits"])
+
+    bare = subprocess.run(
+        [sys.executable, str(cli), "--home", str(empty_home), "qualification"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    bare_listing = json.loads(bare.stdout)
+    assert bare_listing["schema_version"] == 1 and bare_listing["total"] == 34
+
+    shown = json.loads(
+        subprocess.run(
+            [sys.executable, str(cli), "--home", str(empty_home), "qualification", "show", "ui-clarity"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert shown["schema_version"] == 1
+    assert shown["entry"]["id"] == "ui-clarity"
+    assert shown["entry"]["state"] == "maintainer_exception"
+    assert shown["entry"]["qualified"] is False
+
+    missing = subprocess.run(
+        [sys.executable, str(cli), "--home", str(empty_home), "qualification", "show", "not-a-skill"],
+        capture_output=True,
+        text=True,
+    )
+    assert missing.returncode == 2 and "unknown qualification id" in missing.stderr
+    bad_state = subprocess.run(
+        [
+            sys.executable, str(cli), "--home", str(empty_home),
+            "qualification", "list", "--state", "bogus",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert bad_state.returncode == 2
+
+    # An installed release is preferred and reports its release_id.
+    src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    installed_home = tmp_path / "installed-home"
+    paths = ToolkitPaths.from_env(installed_home)
+    res = install_toolkit(src_repo, paths, ref="v0.1.0")
+    installed = json.loads(
+        subprocess.run(
+            [
+                sys.executable, str(cli), "--home", str(installed_home),
+                "qualification", "list", "--kind", "skill", "--state", "qualified",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert installed["release_id"] == res["release_id"]
+    assert installed["total"] == 7
+    assert all(entry["kind"] == "skill" and entry["state"] == "qualified" for entry in installed["entries"])
+
+    # All five states are exposed through the CLI from the versioned manifest fixture.
+    fixture_home = tmp_path / "fixture-home"
+    fixture_paths = ToolkitPaths.from_env(fixture_home)
+    _write_fixture_release(fixture_paths, _fixture_qualification_manifest())
+    fixture = json.loads(
+        subprocess.run(
+            [sys.executable, str(cli), "--home", str(fixture_home), "qualification", "list"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert fixture["release_id"] == "fixture-release"
+    assert fixture["counts"] == {state: 1 for state in QUALIFICATION_STATES}
+    assert {entry["state"] for entry in fixture["entries"]} == set(QUALIFICATION_STATES)
+    assert {entry["qualified"] for entry in fixture["entries"] if entry["state"] == "qualified"} == {True}
+    assert {entry["qualified"] for entry in fixture["entries"] if entry["state"] != "qualified"} == {False}
+
+    # Inconsistent or absent metadata fails closed without fabricating a qualified state.
+    bad_manifest = _fixture_qualification_manifest()
+    bad_manifest["skills"][1]["qualification"]["qualified"] = True
+    _write_fixture_release(fixture_paths, bad_manifest, release_id="bad-release")
+    bad = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fixture_home), "qualification", "list"],
+        capture_output=True,
+        text=True,
+    )
+    assert bad.returncode == 2 and "inconsistent state" in bad.stderr
+
+    legacy_manifest = _fixture_qualification_manifest()
+    legacy_manifest["schema_version"] = 1
+    _write_fixture_release(fixture_paths, legacy_manifest, release_id="legacy-release")
+    legacy = subprocess.run(
+        [sys.executable, str(cli), "--home", str(fixture_home), "qualification", "list"],
+        capture_output=True,
+        text=True,
+    )
+    assert legacy.returncode == 2 and "unsupported qualification manifest schema_version" in legacy.stderr
+
+
+def test_qualification_cli_fails_closed_on_broken_release_and_contradictions(tmp_path: Path):
+    cli = REPO_ROOT / "bin" / "toolkit"
+    commands = (["qualification", "list"], ["qualification", "show", "fixture-qualified"])
+
+    def run(home: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(cli), "--home", str(home), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def fresh_release(name: str) -> tuple[Path, ToolkitPaths]:
+        home = tmp_path / name
+        paths = ToolkitPaths.from_env(home)
+        _write_fixture_release(paths, _fixture_qualification_manifest(), release_id=f"{name}-release")
+        return home, paths
+
+    broken_cases = []
+    # State exists but the active release link is missing.
+    home, paths = fresh_release("missing-link")
+    paths.current_link.unlink()
+    broken_cases.append((home, "active toolkit release link is missing"))
+
+    # Active release link exists but state.json is missing.
+    home, paths = fresh_release("missing-state")
+    paths.state_file.unlink()
+    broken_cases.append((home, "active toolkit release state is missing"))
+
+    # Malformed state.json must not fall back to checked-out metadata.
+    home, paths = fresh_release("bad-state")
+    paths.state_file.write_text("{not json\n", encoding="utf-8")
+    broken_cases.append((home, "could not read active toolkit state"))
+
+    # Broken symlink or mismatched release identity must fail closed.
+    home, paths = fresh_release("bad-link")
+    paths.current_link.unlink()
+    os.symlink(str(tmp_path / "does-not-exist"), str(paths.current_link))
+    broken_cases.append((home, "active toolkit release link is broken"))
+
+    home, paths = fresh_release("dir-mismatch")
+    paths.state_file.write_text(json.dumps({"release_id": "other-release"}) + "\n", encoding="utf-8")
+    broken_cases.append((home, "does not match state release_id"))
+
+    home, paths = fresh_release("missing-release-manifest")
+    (paths.current_link.resolve() / "release-manifest.json").unlink()
+    broken_cases.append((home, "active toolkit release manifest is missing"))
+
+    home, paths = fresh_release("release-manifest-mismatch")
+    (paths.current_link.resolve() / "release-manifest.json").write_text(
+        json.dumps({"release_id": "other-release"}) + "\n", encoding="utf-8"
+    )
+    broken_cases.append((home, "does not match release-manifest.json"))
+
+    home, paths = fresh_release("missing-qualification-manifest")
+    (paths.current_link.resolve() / "manifests" / "skill-decisions.json").unlink()
+    broken_cases.append((home, "qualification manifest is missing from active release"))
+
+    for home, expected_error in broken_cases:
+        for args in commands:
+            result = run(home, args)
+            assert result.returncode == 2, (home.name, args, result.stdout, result.stderr)
+            assert expected_error in result.stderr, (home.name, args, result.stderr)
+            assert not result.stdout.strip()
+
+    # Contradictory legacy status vs qualification state must fail closed.
+    home, paths = fresh_release("status-conflict")
+    manifest = _fixture_qualification_manifest()
+    manifest["agents"][1]["status"] = "keep"  # fixture-rejected is legacy rejected
+    _write_fixture_release(paths, manifest, release_id="status-conflict-release")
+    for args in commands:
+        result = run(home, args)
+        assert result.returncode == 2
+        assert "incompatible legacy status" in result.stderr
+
+    # Rejected qualification dates must match the retained rejection date.
+    home, paths = fresh_release("date-conflict")
+    manifest = _fixture_qualification_manifest()
+    manifest["agents"][1]["qualification"]["decided_at"] = "2026-12-31"
+    _write_fixture_release(paths, manifest, release_id="date-conflict-release")
+    for args in commands:
+        result = run(home, args)
+        assert result.returncode == 2
+        assert "must match rejected_at" in result.stderr
+
+    # Non-string metadata values must produce validation errors, never tracebacks.
+    for field, mutate in (
+        ("status", lambda m: m["skills"][0].__setitem__("status", ["keep"])),
+        ("state", lambda m: m["skills"][0]["qualification"].__setitem__("state", ["qualified"])),
+    ):
+        home, paths = fresh_release(f"nonstring-{field}")
+        manifest = _fixture_qualification_manifest()
+        mutate(manifest)
+        _write_fixture_release(paths, manifest, release_id=f"nonstring-{field}-release")
+        for args in commands:
+            result = run(home, args)
+            assert result.returncode == 2
+            assert "must be one of" in result.stderr
+            assert "Traceback" not in result.stderr
+            assert not result.stdout.strip()
 
 
 def test_cli_version_flag_and_metadata_sync():
