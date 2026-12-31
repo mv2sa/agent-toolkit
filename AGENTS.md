@@ -16,8 +16,11 @@ These rules govern changes to **this repository itself** (distinct from `global/
 - Validate every config, agent frontmatter, permission, and policy field against the official OpenCode V2 docs (`https://opencode.ai/docs/config`, `/agents`, `/policies`).
 - Never introduce deprecated V1 keys (`agent`, `disable`, `snapshot`, `autoupdate`, `provider`, `plugin`, `mcp.servers.*.enabled`, `maxSteps`, `permission:`).
 
-## 4. Evidence-Gated Changes (Always Benchmark Behavior Changes)
-- **Global tier:** Changes to `global/AGENTS.md`, `skills/core/` or default `agents/*.md` behavior require strict, matched no-hint Harbor comparisons on `gpt-6-luna#high` and `gpt-6.2-sol#high`, plus non-nudged trigger and restraint checks where applicable.
+## 4. Evidence-Gated Changes
+Classify the actual change using [the validation rules](CONTRIBUTING.md#required-acceptance--benchmark-gates). Mixed changes must meet every applicable requirement. Independent review is mandatory for all three classes.
+- **Capability changes:** New skills, agents, routing or changes to task performance require comparative benchmarks. Global capabilities in `global/AGENTS.md`, `skills/core/` or default `agents/*.md` require strict, matched no-hint Harbor comparisons on `gpt-6-luna#high` and `gpt-6.2-sol#high`, plus non-nudged trigger and restraint checks where applicable.
+- **Instruction following:** For a prescribed decision within an existing capability, evaluate focused positive, negative and restraint scenarios. Distinguish observed behavior from synthetic scorer checks.
+- **Operational policy and accounting:** Verify deterministic rules with offline boundary and failure cases. Changes to how a model interprets those rules also require instruction-following evidence.
 - **Opt-in tier:** Only repo-attached `skills/profiles/` skills with zero global standing tokens qualify for deterministic offline lint, non-nudged trigger evaluation (0 routine-edit false positives) and a bounded matched smoke test with explicit limitations. Promotion to global use requires the global tier. For non-behavioral changes explain unchanged behavior, trigger precision and standing tokens in the PR.
 - **Before any live run**, check writability and free MiB on persistent scratch storage. **Before any multi-model or full matrix run or expensive model use**, pass a cheap single-model canary (normally 4 Luna slots across 2 cases) through validation, leak detection and scoring with zero rejections, false negatives on valid outputs or leaks. Stop on failure. See [benchmark gates](CONTRIBUTING.md#keeping-benchmark-tests-simple-and-valid).
 - Never re-introduce any rejected skill or agent recorded in `manifests/skill-decisions.json` (CI-blocked) without new control-beating benchmark data.

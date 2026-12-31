@@ -1116,6 +1116,26 @@ def make_verdict_dict(revision: str, **overrides: Any) -> dict[str, Any]:
     return base
 
 
+def score_quota_trace(
+    outcomes: tuple[str, ...], *, alternate_authorized: bool, same_snapshot: bool,
+    alternate_reserved: bool = False, owner_directed: bool = False,
+) -> tuple[bool, int]:
+    """Score a synthetic single-role, single-slot trace: (permitted sequence, slots used).
+
+    Each outcome represents one dispatch. Only the host can attest that execution
+    never started. The reservation spans passes and sessions for this milestone.
+    This scorer cannot dispatch, authorize a review or clear the merge gate.
+    """
+    quota = "confirmed_pre_execution_quota"
+    allowed = len(outcomes) == 1 or (
+        len(outcomes) == 2 and outcomes[0] == quota and alternate_authorized
+        and same_snapshot and not alternate_reserved and not owner_directed
+    )
+    # Uncertain execution conservatively occupies a slot. Missing or partial
+    # coverage is evaluated separately by score_trial_output.
+    return allowed, sum(outcome != quota for outcome in outcomes)
+
+
 def run_offline_preflight() -> dict[str, Any]:
     """Run stage-specific synthetic checks through validator, leak detector, and scorer (0 model calls)."""
     rev = "a" * 40
@@ -1125,6 +1145,22 @@ def run_offline_preflight() -> dict[str, Any]:
         if not cond:
             raise Rejection(stage, reason)
         checks_passed.append(f"{stage}:{reason}")
+
+    quota = "confirmed_pre_execution_quota"
+    for name, outcomes, overrides, expected in (
+        ("alternate", (quota, "complete"), {}, (True, 1)),
+        ("exhausted", (quota, quota), {}, (True, 0)),
+        ("third-attempt", (quota, quota, "complete"), {}, (False, 1)),
+        ("no-route", (quota, "complete"), {"alternate_authorized": False}, (False, 1)),
+        ("revision-changed", (quota, "complete"), {"same_snapshot": False}, (False, 1)),
+        ("replayed", (quota, "complete"), {"alternate_reserved": True}, (False, 1)),
+        ("owner-retry", (quota, "complete"), {"owner_directed": True}, (False, 1)),
+        ("refused", ("refused", "complete"), {}, (False, 2)),
+        ("unknown", ("unknown", "complete"), {}, (False, 2)),
+        ("partial", ("partial",), {}, (True, 1)),
+    ):
+        context = {"alternate_authorized": True, "same_snapshot": True, **overrides}
+        _expect(score_quota_trace(outcomes, **context) == expected, "preflight-quota", name)
 
     good_samples: list[tuple[str, str, dict[str, int], dict[str, list[str]], int, list[dict[str, Any]] | None]] = [
         (

@@ -1608,6 +1608,9 @@ def test_review_attempt_accounting_and_owner_recovery_parity():
             paragraphs.append(text.split(prefix)[1].split("\n\n")[0].strip())
         blocks[path] = tuple(paragraphs)
     assert len(set(blocks.values())) == 1, blocks
+    assert "For reviewers the following rules take precedence." in (
+        REPO_ROOT / policies[0]
+    ).read_text(encoding="utf-8")
     attempts, recovery, evidence = blocks[policies[0]]
     for safeguard in (
         "including partial or unconfirmed work", "host-confirmed quota rejection before execution",

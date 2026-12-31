@@ -14,6 +14,8 @@
 - [ ] Required CI is passing on the reviewed revision; scoped security, specialist, maintainer, and owner gates remain satisfied
 
 ## Benchmark Evidence (Required for `agents/`, `skills/`, or `global/AGENTS.md` behavior changes)
+- [Validation rules](../CONTRIBUTING.md#required-acceptance--benchmark-gates). List every applicable class and its evidence: capability comparison, focused instruction following, deterministic operational policy and accounting.
+- Maintainer exception (if any): scope, rationale, substitute evidence and unverified behavior.
 - [ ] Not applicable (installer, CLI, tests, or docs only; no agent/skill/policy behavior change)
 - [ ] Matched benchmark report linked (`benchmarks/reports/...`) showing control vs. treatment pass rate, `all_attempts_cost_per_pass`, and non-nudged trigger/FP restraint:
 
