@@ -1184,9 +1184,9 @@ def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Pat
     assert listing["release_id"] is None
     assert listing["states"] == list(QUALIFICATION_STATES)
     assert set(listing["state_definitions"]) == set(QUALIFICATION_STATES)
-    assert listing["total"] == len(listing["entries"]) == 35
+    assert listing["total"] == len(listing["entries"]) == 34
     assert listing["counts"] == {
-        "qualified": 13,
+        "qualified": 12,
         "experimental": 2,
         "maintainer_exception": 2,
         "rejected": 16,
@@ -1247,7 +1247,6 @@ def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Pat
         ).stdout
     )
     assert {entry["id"]: entry["state"] for entry in mcps["entries"]} == {
-        "builtin-websearch-webfetch": "qualified",
         "context7": "rejected",
         "neuledge-context": "experimental",
         "llmref": "rejected",
@@ -1281,7 +1280,7 @@ def test_qualification_cli_exposes_states_filters_and_fails_closed(tmp_path: Pat
         check=True,
     )
     bare_listing = json.loads(bare.stdout)
-    assert bare_listing["schema_version"] == 1 and bare_listing["total"] == 35
+    assert bare_listing["schema_version"] == 1 and bare_listing["total"] == 34
 
     shown = json.loads(
         subprocess.run(

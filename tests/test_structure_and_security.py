@@ -176,7 +176,6 @@ def test_qualification_metadata_exposes_states_and_preserves_failed_exceptions()
                     assert fragment in archive_slugs, f"{entry['id']} references missing Field Note {fragment}"
     assert {"qualified", "experimental", "maintainer_exception", "rejected", "retired"} == recorded_states
     ledger_mcp_ids = {
-        "builtin-websearch-webfetch",
         "context7",
         "neuledge-context",
         "llmref",

@@ -943,35 +943,6 @@
       }
     },
     {
-      "id": "builtin-websearch-webfetch",
-      "status": "keep",
-      "qualified": true,
-      "rationale": "Native built-in websearch + webfetch default passed 8/8 on both models in the Stage 1 docs eval at +0 standing tokens with no keys or quotas; preferred over an added MCP server.",
-      "qualification": {
-        "state": "qualified",
-        "qualified": true,
-        "evaluated_at": "2026-12-20",
-        "decided_at": "2026-12-20",
-        "models": [
-          "github-copilot/gpt-6-luna#high",
-          "github-copilot/gpt-6.2-sol#high"
-        ],
-        "evidence": [
-          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
-          "benchmarks/reports/stage1-docs-mcp-eval/summary.json",
-          "site/studies/docs-access.toml",
-          "site/archive.toml#documentation-tool-overhead"
-        ],
-        "limits": [
-          "Qualified as the built-in default for the tested late-2026 API-reference tasks (three libraries); older-major version-pinning regressions remain untested.",
-          "Measured with synthetic tasks and token-priced cost estimates, not provider invoices; no keys or quotas were required."
-        ],
-        "reassessment_conditions": [
-          "Re-run the matched docs-access evaluation if native web tools, the runtime, or provider capabilities change, or if an added MCP server demonstrates a clear control-beating gain."
-        ]
-      }
-    },
-    {
       "id": "neuledge-context",
       "status": "keep",
       "qualified": false,
