@@ -1212,12 +1212,15 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
 
     if chosen is not None and chosen.get("valid") is not None:
         counts["valid"] = chosen["valid"]
-    elif arms_leaves:
-        counts["valid"] = arm_valid_scope
-    elif has_tracks:
-        counts["valid"] = track_valid_total
-    elif rows:
-        counts["valid"] = rows_valid
+    else:
+        for value, scope in (
+            (rows_valid, rows_scope),
+            (arm_valid_scope, arm_scope),
+            (track_valid_total, track_total_attempts),
+        ):
+            if value is not None and scope is not None and scope == attempted:
+                counts["valid"] = value
+                break
     if (
         counts["valid"] is not None
         and attempted is not None
@@ -1229,12 +1232,16 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
     priced: int | None = None
     if chosen is not None and chosen.get("priced") is not None:
         priced = chosen["priced"]
-    elif arms_leaves:
-        priced = arm_priced
-    elif has_tracks:
-        priced = track_priced_total
-    elif rows:
-        priced = len(row_known)
+    else:
+        complete_row_pricing = rows and len(row_known) == len(rows)
+        for value, scope in (
+            (len(rows) if complete_row_pricing else None, rows_scope),
+            (arm_priced, arm_scope),
+            (track_priced_total, track_total_attempts),
+        ):
+            if value is not None and scope is not None and scope == attempted:
+                priced = value
+                break
     if priced is not None and attempted is not None:
         priced = min(priced, attempted)
     counts["priced"] = priced

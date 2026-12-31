@@ -3540,6 +3540,15 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
                 ],
                 "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
             },
+            "grand-total-over-incomplete-arm-counts": {
+                "grand_total_billed_usd": 9.0,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "cost_usd": 2.0},
+                    {"outcome": "pass", "cost_usd": 3.0},
+                ],
+                "arms": {"treatment": {"scored": 2}},
+            },
         },
     )
     counts_build = build_benchmark_upkeep_report(counts_root)
@@ -3569,6 +3578,14 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     rows_over_arm = counts_reports["rows-over-incomplete-arm"]["inference"]
     assert rows_over_arm["status"] == "known" and rows_over_arm["estimated_usd"] == 3.0
     assert rows_over_arm["counts"] == {
+        "declared": None, "attempted": 3, "valid": 3, "priced": 3,
+    }
+    grand_over_incomplete_arm = counts_reports[
+        "grand-total-over-incomplete-arm-counts"
+    ]["inference"]
+    assert grand_over_incomplete_arm["status"] == "known"
+    assert grand_over_incomplete_arm["estimated_usd"] == 9.0
+    assert grand_over_incomplete_arm["counts"] == {
         "declared": None, "attempted": 3, "valid": 3, "priced": 3,
     }
 
