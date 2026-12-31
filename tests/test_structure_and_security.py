@@ -2246,8 +2246,14 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
         "Estimated savings",
         "keep_evidence",
         "reassess_bounded",
+        "assess_suite",
         "freeze_evidence",
         "needs_decision_link",
+        "suite_disposition = \"freeze\"",
+        "advisory",
+        "Git revision",
+        "shallow",
+        "partial",
         "minutes",
         "unknown",
         "dashboard",
@@ -2270,6 +2276,10 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
     assert report["scope"]["live_calls"] == "none"
     assert report["scope"]["manual_entry_required"] is False
     assert report["scope"]["unknowns_are_null_not_zero"] is True
+    assert report["scope"]["recommendations_advisory"] is True
+    assert report["scope"]["revision"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+    ).strip()
     assert report["totals"]["reports"] == len(report["reports"])
     assert report["totals"]["families"] == len(report["families"])
     families = {entry["id"]: entry for entry in report["families"]}
@@ -2287,6 +2297,9 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
             assert field in entry, f"family {entry['id']} missing {field}"
         assert entry["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
         assert entry["development_upkeep"]["active_agent_effort"]["minutes"] is None
+        assert entry["disposition"]["advisory"] is True
+        if entry["disposition"]["action"] == "freeze_evidence":
+            assert entry["decision"].get("suite_disposition") == "freeze"
     for entry in report["reports"]:
         for relative in entry["paths"].values():
             if relative:
@@ -2294,11 +2307,13 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
         linked = entry["decision"]["qualification_decisions"]
         for item in linked:
             assert item["state"] in {"qualified", "experimental", "maintainer_exception", "rejected", "retired"}
+        assert entry["disposition"]["advisory"] is True
         if entry["disposition"]["action"] == "freeze_evidence":
-            assert {item["state"] for item in linked} <= {"rejected", "retired"}
+            assert (entry["decision"]["field_notes"] or {}).get("suite_disposition") == "freeze"
 
     for family_id in ("lean-delegation", "research-skills"):
-        assert families[family_id]["disposition"]["action"] == "freeze_evidence"
+        assert families[family_id]["disposition"]["action"] == "assess_suite"
+    assert all(family["disposition"]["action"] != "freeze_evidence" for family in report["families"])
     for family_id in (
         "explicit-leadership",
         "ui-clarity",

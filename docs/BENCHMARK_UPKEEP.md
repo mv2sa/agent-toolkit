@@ -1,49 +1,45 @@
 # Benchmark development, upkeep and retirement tracking
 
-`./bin/toolkit benchmark-upkeep` derives a read-only upkeep view from evidence already committed to this repository. It adds no dashboard, database, manual ledger or paid run, and makes no network or model calls:
+`./bin/toolkit benchmark-upkeep` derives a read-only, advisory upkeep inventory from committed evidence in one explicit local Git revision (default `HEAD`). It adds no dashboard, database, manual ledger or paid run, and makes no network or model calls:
 
 ```bash
 ./bin/toolkit benchmark-upkeep --format markdown
 ./bin/toolkit benchmark-upkeep --format json
-./bin/toolkit benchmark-upkeep --repo /path/to/checkout --format json
+./bin/toolkit benchmark-upkeep --repo /path/to/checkout --rev HEAD --format json
 ```
 
-The command reads:
+The command verifies the selected path is the Git checkout root, disables lazy fetching, and reads only regular committed blobs through Git objects. Dirty edits, untracked files, working-tree symlinks, committed symlinks and out-of-tree references cannot affect or inject evidence. Malformed archive, run, setup, study, manifest or summary records fail closed with source-specific diagnostics and empty stdout.
 
-- `benchmarks/reports/**/report.md` and `summary.json` for recorded reports, trials, models and inference totals;
-- `manifests/skill-decisions.json` for qualification states and decision dates linked through evidence paths;
-- `site/archive.toml` and `site/studies/*.toml` for Field Notes families, run groups and recorded decisions;
-- local git history for a recorded change proxy only.
-
-A malformed or missing required manifest/report fails closed with a non-zero exit. Reports without `summary.json` remain in the inventory with explicit unknowns rather than being dropped.
+Sources: committed `benchmarks/reports/**/report.md` and `summary.json`; `manifests/skill-decisions.json`; `site/archive.toml`; `site/studies/*.toml`; and first-parent Git history of the selected revision.
 
 ## What is tracked
 
 | Field | Source and meaning |
 | --- | --- |
-| **Development and upkeep** | Active agent effort (minutes/hours) is recorded as `unknown` (`null`), never zero, because committed reports and manifests do not record it. `recorded_changes` gives a git proxy: commits touching the report directory and archived benchmark setup path, plus commits after the first report commit, with report-file dates kept separate from shared runner history. This is a change proxy, not effort or a claim that every change was upkeep. |
-| **Inference** | Recorded trials, model routes and total estimated USD from machine-readable summary fields where present (explicit grand totals, trial rows, arm totals, tracked study arms or report rows). Token-priced estimates and report-billed values are historical study costs, not provider invoices or future forecasts. Complete totals take precedence over partial subtotals; missing totals are `null` with `status: unknown`; a known `$0` is `0.0`. Partial subtotals stay `partial` (separate from complete totals and explicit zeros), are not counted as complete spend, and are listed with their coverage in JSON and Markdown. Source precision is preserved through aggregation and rounded only for display. |
-| **Frequency** | Number of committed runs in the Field Notes family (benchmark suite grouping by question), first/last recorded date and the basis. Dates come from summary timestamps or, when absent, the report file's first git commit date (not a shared runner's creation date); they are recording dates, not guaranteed evaluation dates. Missing-trial lists and recorded zero-trial inventories remain distinct (`null` versus `0`). |
-| **Last decision informed** | Latest dated qualification decision linked by evidence path (all same-day IDs and states retained across a family), plus any Field Notes decision text. Field Notes decisions without a recorded decision date stay `text_only` with `date: null`; missing links are `unknown`. |
-| **Regressions caught** | Structured negative signals only: linked `rejected`, `retired` and `maintainer_exception` qualification states, plus explicit summary flags such as `qualified: false`, `improvement_threshold_met: false`, integrity failures and `infra_errors > 0`. This is an evidence-signal list, not a count of unique defects or regressions in production. Reports with no structured evidence have `count: null` (`unknown`); inspected reports with no negative signals have `count: 0`. |
-| **Estimated savings** | A numeric `estimated_savings_usd` (or `savings_usd`) summary field when one is recorded; otherwise `status: unknown` with `usd: null` and a per-family `latest_recorded_run_cost` / per-avoided-rerun context where available. Unknown future rerun cadence and active upkeep effort are not converted into zero or invented savings. |
+| **Development and upkeep** | Active agent effort (minutes/hours) is recorded as `unknown` (`null`), never zero, because committed reports and manifests do not record it. `recorded_changes` gives a Git change proxy: commits touching the committed `report.md`/`summary.json` files and validated archived setup paths, with report-file dates kept separate from shared runner history. First-parent merge diffs are defined and included; shallow or partial-clone history is marked incomplete/unknown rather than known. This is a change proxy, not effort. |
+| **Inference** | Recorded trials, model routes (including map-shaped `models`, `specialist_models`, `by_model`, `matched` and `probes` records) and total estimated USD from machine-readable summary fields where present. Complete totals take precedence over partial subtotals. Candidate attempt scope is reconciled against declared counts (`total_trials`/`counts`) and decoded pricing flags (unpriced models, missing telemetry, unpriced trigger attempts); outcome-only coverage and scored-average derivations stay partial. Missing totals are `null` with `status: unknown`; a known `$0` is `0.0`; partial subtotals stay `partial` and are listed separately in JSON and Markdown. Source precision is preserved through aggregation and rounded only for display. |
+| **Frequency** | Number of committed runs in the Field Notes family (benchmark suite grouping by question), first/last recorded date and the basis. Dates come from summary timestamps or, when absent, the report file's first Git commit date (not a shared runner's creation date or another file in the report directory); they are recording dates, not guaranteed evaluation dates. Missing-trial lists and recorded zero-trial inventories remain distinct (`null` versus `0`). |
+| **Last decision informed** | Latest dated qualification decision linked directly by report evidence or through `site/archive.toml#slug` and `site/studies/*.toml` Field Notes references, with all same-day IDs/states retained across a family, plus any Field Notes decision text. Field Notes references resolve at family scope, deduplicate against direct links, and stale fragments fail closed. Field Notes decisions without a recorded decision date stay `text_only` with `date: null`; missing links are `unknown`. |
+| **Regressions caught** | Structured negative signals only: linked `rejected`, `retired` and `maintainer_exception` qualification states, plus decoded summary flags such as `qualified: false`, `compact_qualifies: false`, `improvement_threshold_met: false`, `integrity_ok: false`, `integrity_errors`, and infrastructure counts (`infra_errors`, `grand_total_infra_errors`, `infra`). This is an evidence-signal list, not a count of unique defects. Unrecognized summary shapes are `unknown`, inspected reports with no negative signals are known `0`, and partial coverage is preserved in JSON and Markdown. |
+| **Estimated savings** | A numeric `estimated_savings_usd` (or `savings_usd`) summary field when one is recorded; otherwise `status: unknown` with `usd: null`, a per-family `latest_recorded_run_cost` from dated runs only, and a reason. Unknown future rerun cadence and active upkeep effort are not converted into zero or invented savings. |
 
 Unknown values are always `null`/`unknown`; they are distinct from measured zeros (for example an explicit zero cost in a summary).
 
-## Dispositions: prioritize, simplify or retire
+## Advisory recommendations: prioritize, simplify or retire
 
-Each report and Field Notes family receives an evidence-based disposition:
+Recommendations are advisory and never authorize runs or policy changes:
 
-- **`keep_evidence`** — linked to a `qualified` decision or a curated Field Notes decision; keep as an active evidence reference or gate and prioritize when reassessment conditions apply.
-- **`reassess_bounded`** — linked to an `experimental` or `maintainer_exception` decision; keep bounded, honor recorded reassessment conditions and do not treat it as qualified.
-- **`freeze_evidence`** — linked only to `rejected` or `retired` decisions; retire the suite from active paid rerun planning while retaining reports, runners and fixtures for reproduction. Reopening requires new evidence under the normal proposal and approval gates.
-- **`needs_decision_link`** — no structured qualification or Field Notes decision link; review and link the decision before further benchmark spend.
+- **`keep_evidence`** - linked to a `qualified` decision or a curated Field Notes decision; keep as an evidence reference or gate and prioritize when reassessment conditions apply.
+- **`reassess_bounded`** - linked to an `experimental` or `maintainer_exception` decision; keep bounded and honor recorded reassessment conditions.
+- **`assess_suite`** - linked only to rejected/retired capability decisions. A capability rejection alone cannot establish suite retirement; recommend explicit suite-level assessment before changing paid rerun planning.
+- **`freeze_evidence`** - only when explicit suite-level evidence records `suite_disposition = "freeze"` on the Field Notes family/study record. Retain reports, runners and fixtures for reproduction; reopening requires new evidence under the normal proposal and approval gates.
+- **`needs_decision_link`** - no structured qualification or Field Notes decision link; review and link the decision before further benchmark spend.
 
-The current committed evidence leaves `lean-delegation` and `research-skills` as `freeze_evidence`, keeps bounded reassessment for `explicit-leadership`, `ui-clarity`, `documentation-tool-overhead` and `study/docs-access`, and flags `issue-44-scope-guidance` as `needs_decision_link`. Active qualified and review families remain `keep_evidence`. Freezing is a tracking and spending-priority decision only: it does not delete historical evidence or claim a production regression count.
+Current committed evidence has no explicit suite-level freeze record: `lean-delegation` and `research-skills` remain advisory `assess_suite` because rejecting a capability does not retire its suite. `explicit-leadership`, `ui-clarity`, `documentation-tool-overhead` and `study/docs-access` are `reassess_bounded`; `issue-44-scope-guidance` is `needs_decision_link`; active qualified and review families remain `keep_evidence`. Owner holds and human approvals remain in force.
 
 ## Limits
 
-- This tracks recorded benchmark upkeep and evidence, not live product delivery or provider invoices.
-- Active agent effort remains unknown until a future artifact records it; git commit counts are only a reproducible proxy.
+- This tracks recorded benchmark upkeep evidence and advisory recommendations, not live product delivery or provider invoices.
+- Active agent effort remains unknown until a future artifact records it; Git commit counts are only a reproducible proxy (and are explicitly incomplete for shallow/partial clones).
 - Estimated savings stay unknown unless an evidence artifact records an explicit numeric field; per-run inference cost is not a recurring saving.
-- A `keep_evidence` disposition does not authorize new live runs; the existing benchmark gates and separate authorization still apply.
+- A `keep_evidence` recommendation does not authorize new live runs; the existing benchmark gates and separate authorization still apply.

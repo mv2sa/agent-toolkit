@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_upkeep.add_argument("--format", choices=("json", "markdown"), default="json")
     p_upkeep.add_argument("--repo", type=Path, default=REPO_ROOT, help="Repository checkout containing benchmark evidence")
+    p_upkeep.add_argument("--rev", default="HEAD", help="Committed Git revision to inspect (default: HEAD)")
 
     p_prov = sub.add_parser(
         "provenance",
@@ -256,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
     elif args.cmd == "benchmark-upkeep":
         try:
-            upkeep = build_benchmark_upkeep_report(args.repo)
+            upkeep = build_benchmark_upkeep_report(args.repo, rev=args.rev)
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
         if args.format == "markdown":

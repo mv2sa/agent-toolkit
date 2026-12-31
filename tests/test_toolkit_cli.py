@@ -1499,7 +1499,29 @@ def test_cli_version_flag_and_metadata_sync():
 
 
 
-def _fixture_upkeep_repo(root: Path, *, with_git: bool = True) -> Path:
+def _commit_all(root: Path, message: str, date: str = "2026-12-01T00:00:00Z", *, init: bool = False) -> None:
+    env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+    if init:
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env)
+        subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True, env=env)
+
+
+def _cli_failure(root: Path, expected: str) -> None:
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root)],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
+    assert expected in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert not proc.stdout.strip()
+
+
+def _fixture_upkeep_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     manifest = _fixture_qualification_manifest()
     evidence = {
@@ -1530,69 +1552,57 @@ def _fixture_upkeep_repo(root: Path, *, with_git: bool = True) -> Path:
     report_zero.mkdir(parents=True)
     (report_zero / "report.md").write_text("# zero\n", encoding="utf-8")
     (report_zero / "summary.json").write_text(
-        json.dumps(
-            {
-                "timestamp": "2026-12-01T00:00:00Z",
-                "total_trials": 2,
-                "grand_total_billed_usd": 0.0,
-                "estimated_savings_usd": 0.0,
-                "trials": [{"billed_usd": 0.0}, {"billed_usd": 0.0}],
-            }
-        ),
+        json.dumps({
+            "timestamp": "2026-12-01T00:00:00Z", "total_trials": 2,
+            "grand_total_billed_usd": 0.0, "estimated_savings_usd": 0.0,
+            "trials": [{"billed_usd": 0.0}, {"billed_usd": 0.0}],
+        }),
         encoding="utf-8",
     )
     report_unknown = reports / "report-unknown"
     report_unknown.mkdir(parents=True)
     (report_unknown / "report.md").write_text("# unknown\n", encoding="utf-8")
     (report_unknown / "summary.json").write_text(
-        json.dumps(
-            {
-                "timestamp": "2026-12-01T12:00:00Z",
-                "model": "provider/fixture#high",
-                "trials": [{"outcome": "pass"}],
-            }
-        ),
+        json.dumps({
+            "timestamp": "2026-12-01T12:00:00Z", "model": "provider/fixture#high",
+            "trials": [{"outcome": "pass"}],
+        }),
         encoding="utf-8",
     )
     report_maintainer = reports / "report-maintainer"
     report_maintainer.mkdir(parents=True)
     (report_maintainer / "report.md").write_text("# maintainer\n", encoding="utf-8")
     (report_maintainer / "summary.json").write_text(
-        json.dumps(
-            {
-                "timestamp": "2026-12-01T18:00:00Z",
-                "estimated_savings_usd": 0.00002,
-                "arms": {"treatment": {"total_billed_usd": 0.00001, "scored": 2, "passes": 2}},
-            }
-        ),
+        json.dumps({
+            "timestamp": "2026-12-01T18:00:00Z", "estimated_savings_usd": 0.00002,
+            "arms": {"treatment": {"total_billed_usd": 0.00001, "scored": 2, "passes": 2}},
+        }),
         encoding="utf-8",
     )
     report_mixed = reports / "report-mixed"
     report_mixed.mkdir(parents=True)
     (report_mixed / "report.md").write_text("# mixed\n", encoding="utf-8")
     (report_mixed / "summary.json").write_text(
-        json.dumps(
-            {
-                "timestamp": "2026-12-01T20:00:00Z",
-                "trials": [{"billed_usd": 0.25}, {"outcome": "pass"}],
-                "arms": {"treatment": {"total_billed_usd": 5.0, "scored": 2, "passes": 2}},
-            }
-        ),
+        json.dumps({
+            "timestamp": "2026-12-01T20:00:00Z",
+            "trials": [{"billed_usd": 0.25}, {"outcome": "pass"}],
+            "arms": {"treatment": {"total_billed_usd": 5.0, "scored": 2, "passes": 2}},
+        }),
         encoding="utf-8",
     )
     for name in ("report-rejected", "report-unlinked"):
         directory = reports / name
         directory.mkdir(parents=True)
         (directory / "report.md").write_text(f"# {name}\n", encoding="utf-8")
-    (root / "benchmarks" / "scripts").mkdir(parents=True)
-    (root / "benchmarks" / "scripts" / "shared.py").write_text("# shared runner\n", encoding="utf-8")
+    (root / "configs").mkdir(parents=True)
+    (root / "configs" / "shared-runner.txt").write_text("# shared runner outside benchmarks\n", encoding="utf-8")
 
     (root / "site").mkdir(parents=True, exist_ok=True)
     archive = """published = 2026-12-30
 revision = "0000000000000000000000000000000000000000"
 
 [setups]
-"report-rejected" = ["Shared runner", "benchmarks/scripts/shared.py"]
+"report-rejected" = ["Shared runner", "configs/shared-runner.txt"]
 
 [[notes]]
 number = 1
@@ -1624,29 +1634,28 @@ runs = [["report-maintainer", "Maintainer"]]
 [[notes]]
 number = 4
 slug = "rejected"
-title = "Rejected evidence"
+title = "Rejected capability"
 topic = "Testing"
-decision = "Freeze evidence"
-decision_detail = "Rejected and retired"
+decision = "Assess suite"
+decision_detail = "Capability rejection alone is advisory"
 runs = [["report-rejected", "Rejected"]]
 """
     (root / "site" / "archive.toml").write_text(archive, encoding="utf-8")
 
-    if with_git:
-        env0 = dict(os.environ, GIT_AUTHOR_DATE="2026-11-30T00:00:00Z", GIT_COMMITTER_DATE="2026-11-30T00:00:00Z")
-        env1 = dict(os.environ, GIT_AUTHOR_DATE="2026-12-01T00:00:00Z", GIT_COMMITTER_DATE="2026-12-01T00:00:00Z")
-        env2 = dict(os.environ, GIT_AUTHOR_DATE="2026-12-02T00:00:00Z", GIT_COMMITTER_DATE="2026-12-02T00:00:00Z")
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env0)
-        subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
-        subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
-        subprocess.run(["git", "add", "benchmarks/scripts/shared.py"], cwd=root, check=True, env=env0)
-        subprocess.run(["git", "commit", "-qm", "shared runner before reports"], cwd=root, check=True, env=env0)
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env1)
-        subprocess.run(["git", "commit", "-qm", "initial evidence"], cwd=root, check=True, env=env1)
-        with (report_zero / "report.md").open("a", encoding="utf-8") as handle:
-            handle.write("\npost-publication clarification\n")
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env2)
-        subprocess.run(["git", "commit", "-qm", "clarify zero report"], cwd=root, check=True, env=env2)
+    env0 = dict(os.environ, GIT_AUTHOR_DATE="2026-11-30T00:00:00Z", GIT_COMMITTER_DATE="2026-11-30T00:00:00Z")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env0)
+    subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
+    (reports / "report-rejected" / "protocol.md").write_text("# protocol not a report file\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "add", "configs/shared-runner.txt", "benchmarks/reports/report-rejected/protocol.md"],
+        cwd=root, check=True, env=env0,
+    )
+    subprocess.run(["git", "commit", "-qm", "shared runner before reports"], cwd=root, check=True, env=env0)
+    _commit_all(root, "initial evidence", "2026-12-01T00:00:00Z")
+    with (report_zero / "report.md").open("a", encoding="utf-8") as handle:
+        handle.write("\npost-publication clarification\n")
+    _commit_all(root, "clarify zero report", "2026-12-02T00:00:00Z")
     return root
 
 
@@ -1658,18 +1667,19 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert report["schema_version"] == 1
     assert report["read_only"] is True
     assert report["scope"]["live_calls"] == "none"
+    assert report["scope"]["manual_entry_required"] is False
+    assert report["scope"]["recommendations_advisory"] is True
     assert report["scope"]["unknowns_are_null_not_zero"] is True
+    assert report["scope"]["revision"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
     assert report["totals"]["reports"] == 6
     assert report["totals"]["families"] == 6
 
     by_id = {entry["id"]: entry for entry in report["reports"]}
     assert set(by_id) == {
-        "report-zero",
-        "report-unknown",
-        "report-maintainer",
-        "report-mixed",
-        "report-rejected",
-        "report-unlinked",
+        "report-zero", "report-unknown", "report-maintainer",
+        "report-mixed", "report-rejected", "report-unlinked",
     }
     zero = by_id["report-zero"]
     assert zero["inference"]["status"] == "known"
@@ -1677,14 +1687,11 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert zero["estimated_savings"]["status"] == "known" and zero["estimated_savings"]["usd"] == 0.0
     assert zero["regressions_caught"]["status"] == "known"
     assert zero["regressions_caught"]["count"] == 0
-    assert zero["disposition"]["action"] == "keep_evidence"
+    assert zero["disposition"]["action"] == "keep_evidence" and zero["disposition"]["advisory"] is True
     assert zero["decision"]["qualification_decisions"][0]["id"] == "fixture-qualified"
     assert zero["last_decision_informed"]["status"] == "known"
-    assert zero["development_upkeep"]["active_agent_effort"] == {
-        "status": "unknown",
-        "minutes": None,
-        "reason": zero["development_upkeep"]["active_agent_effort"]["reason"],
-    }
+    assert zero["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
+    assert zero["development_upkeep"]["active_agent_effort"]["minutes"] is None
     assert zero["development_upkeep"]["recorded_changes"]["status"] == "known"
     assert zero["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
     assert zero["development_upkeep"]["recorded_changes"]["post_publication_commits"] == 1
@@ -1693,8 +1700,7 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert unknown["inference"]["status"] == "unknown"
     assert unknown["inference"]["estimated_usd"] is None
     assert unknown["inference"]["trials"] == 1
-    assert unknown["estimated_savings"]["status"] == "unknown"
-    assert unknown["estimated_savings"]["usd"] is None
+    assert unknown["estimated_savings"]["status"] == "unknown" and unknown["estimated_savings"]["usd"] is None
     assert unknown["disposition"]["action"] == "reassess_bounded"
 
     maintainer = by_id["report-maintainer"]
@@ -1719,9 +1725,13 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
         "status": "known", "date": "2026-12-01", "source": "git.first_report_change_date"
     }
     assert rejected["development_upkeep"]["recorded_changes"]["first_change_date"] == "2026-11-30"
+    assert rejected["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
     assert rejected["regressions_caught"]["status"] == "known"
     assert rejected["regressions_caught"]["count"] == 2
-    assert rejected["disposition"]["action"] == "freeze_evidence"
+    # Capability rejection alone is advisory; the family is not frozen.
+    assert rejected["disposition"]["action"] == "assess_suite"
+    assert rejected["disposition"]["advisory"] is True
+    assert "does not establish suite retirement" in rejected["disposition"]["basis"][0]
 
     unlinked = by_id["report-unlinked"]
     assert unlinked["inference"]["estimated_usd"] is None
@@ -1739,7 +1749,6 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert inference["known_estimated_usd"] == 5.00001
     assert inference["partial_recorded_usd"] is None
     assert inference["explicit_zero_cost_reports"] == ["report-zero"]
-    assert set(inference["partial_cost_reports"]) == set()
     assert set(inference["unknown_cost_reports"]) == {"report-unknown", "report-rejected", "report-unlinked"}
     assert inference["trials_where_recorded"] == 7
     assert set(inference["reports_with_trials"]) == {
@@ -1749,96 +1758,243 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert totals["estimated_savings"]["unknown_reports"] == 4
     assert totals["estimated_savings"]["recorded_usd"] == 0.00002
     assert totals["estimated_savings"]["explicit_zero_savings_reports"] == ["report-zero"]
-    assert totals["report_dispositions"] == {
-        "keep_evidence": 1,
-        "reassess_bounded": 2,
-        "freeze_evidence": 1,
-        "needs_decision_link": 2,
+    expected_dispositions = {
+        "keep_evidence": 1, "reassess_bounded": 2, "assess_suite": 1,
+        "freeze_evidence": 0, "needs_decision_link": 2,
     }
+    assert totals["report_dispositions"] == expected_dispositions
+    assert totals["family_dispositions"] == expected_dispositions
     assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
 
     markdown = render_benchmark_upkeep_markdown(report)
     assert "Benchmark upkeep summary" in markdown
+    assert "Advisory read-only" in markdown and "No live calls" in markdown
     assert "| zero | keep_evidence |" in markdown and "$0.0000" in markdown
     assert "| maintainer | reassess_bounded |" in markdown and "$0.000010" in markdown
-    assert "| unknown | reassess_bounded |" in markdown and "unknown" in markdown
+    assert "| rejected | assess_suite |" in markdown
     assert "3 complete reports; 0 partial reports" in markdown
-    assert "freeze_evidence" in markdown and "needs_decision_link" in markdown
-    assert "No live calls" in markdown
+    assert "Recommendation meanings (advisory)" in markdown
 
     cli = REPO_ROOT / "bin" / "toolkit"
     cli_proc = subprocess.run(
         [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root)],
-        capture_output=True,
-        text=True,
-        check=True,
+        capture_output=True, text=True, check=True,
     )
     cli_data = json.loads(cli_proc.stdout)
     assert cli_data["totals"] == report["totals"]
     md_proc = subprocess.run(
         [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root), "--format", "markdown"],
-        capture_output=True,
-        text=True,
-        check=True,
+        capture_output=True, text=True, check=True,
     )
     assert md_proc.stdout == markdown
 
 
-def test_benchmark_upkeep_fails_closed_and_handles_missing_git(tmp_path: Path):
+def test_benchmark_upkeep_snapshot_isolation_validation_and_history(tmp_path: Path):
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
 
-    no_git = _fixture_upkeep_repo(tmp_path / "no-git", with_git=False)
-    report = build_benchmark_upkeep_report(no_git)
-    zero = next(entry for entry in report["reports"] if entry["id"] == "report-zero")
-    assert zero["development_upkeep"]["recorded_changes"]["status"] == "unknown"
-    assert zero["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] is None
-    assert report["totals"]["development_upkeep"]["families_with_git_change_proxy"] == 0
+    # Working-tree edits, untracked files and working-tree symlinks cannot affect committed inventory.
+    root = _fixture_upkeep_repo(tmp_path / "snapshot")
+    clean = build_benchmark_upkeep_report(root)
+    zero_summary = root / "benchmarks" / "reports" / "report-zero" / "summary.json"
+    zero_summary.write_text(json.dumps({"grand_total_billed_usd": 9999, "total_trials": 99}), encoding="utf-8")
+    untracked = root / "benchmarks" / "reports" / "untracked-report"
+    untracked.mkdir()
+    (untracked / "report.md").write_text("# untracked\n", encoding="utf-8")
+    external = tmp_path / "external.md"
+    external.write_text("# external secret-like content\n", encoding="utf-8")
+    unknown_report = root / "benchmarks" / "reports" / "report-unknown" / "report.md"
+    unknown_report.unlink()
+    os.symlink(str(external), unknown_report)
+    assert build_benchmark_upkeep_report(root) == clean
+    initial = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=root, text=True).strip()
+    prior = build_benchmark_upkeep_report(root, rev=initial)
+    assert prior["scope"]["revision"] == initial
+    assert prior["scope"]["revision_ref"] == initial
 
-    for label, bad_evidence in (
-        ("missing-dir", "benchmarks/reports/missing-report/report.md"),
-        ("missing-file", "benchmarks/reports/report-zero/missing.md"),
+    # Root validation rejects missing, non-Git and nested-enclosing paths.
+    _cli_failure(tmp_path / "missing", "repository path is not a directory")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _cli_failure(plain, "git rev-parse --show-toplevel failed")
+    nested_dir = root / "subdir"
+    nested_dir.mkdir()
+    _cli_failure(nested_dir, "must be the Git checkout root")
+
+    # A committed symlink in evidence paths is rejected.
+    symlink_root = _fixture_upkeep_repo(tmp_path / "committed-symlink")
+    target = symlink_root / "benchmarks" / "reports" / "report-zero" / "summary.json"
+    target.unlink()
+    os.symlink(str(external), target)
+    _commit_all(symlink_root, "commit symlink", "2026-12-03T00:00:00Z")
+    _cli_failure(symlink_root, "must be a regular committed file")
+
+    # Missing or out-of-tree manifest evidence references fail closed.
+    for label, bad_evidence, expected in (
+        ("missing-dir", "benchmarks/reports/missing-report/report.md", "references missing evidence file"),
+        ("missing-file", "benchmarks/reports/report-zero/missing.md", "references missing evidence file"),
+        ("out-of-tree", "../outside-evidence.md", "references invalid evidence path"),
     ):
-        broken_evidence = _fixture_upkeep_repo(tmp_path / label)
-        manifest_path = broken_evidence / "manifests" / "skill-decisions.json"
+        broken = _fixture_upkeep_repo(tmp_path / label)
+        manifest_path = broken / "manifests" / "skill-decisions.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["skills"][0]["qualification"]["evidence"] = [bad_evidence]
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        with pytest.raises(ValueError, match="references missing evidence file"):
-            build_benchmark_upkeep_report(broken_evidence)
+        _commit_all(broken, "bad evidence ref", "2026-12-03T00:00:00Z")
+        with pytest.raises(ValueError, match=expected):
+            build_benchmark_upkeep_report(broken)
 
-    cli = REPO_ROOT / "bin" / "toolkit"
-    missing = subprocess.run(
-        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(tmp_path / "missing")],
-        capture_output=True,
-        text=True,
-    )
-    assert missing.returncode == 2
-    assert "benchmark reports directory was not found" in missing.stderr
-    assert "Traceback" not in missing.stderr
+    # Malformed archive, setup, run, study and summary records fail closed with clean CLI diagnostics.
+    malformed_cases = [
+        ("archive-note", lambda r: (r / "site" / "archive.toml").write_text("notes = [1]\n", encoding="utf-8"), "notes[0] must be a table"),
+        (
+            "archive-run",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    '[["report-zero", "Zero"]]', '[["report-zero", "Zero"], ["bad-row"]]'
+                ), encoding="utf-8",
+            ),
+            "runs[1] must be [report_id, label]",
+        ),
+        (
+            "archive-setup",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    '"report-rejected" = ["Shared runner", "configs/shared-runner.txt"]',
+                    '"report-rejected" = "not-a-pair"',
+                ), encoding="utf-8",
+            ),
+            "setup for 'report-rejected' must be [label, path]",
+        ),
+        (
+            "summary-scalar",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text("123", encoding="utf-8"),
+            "must be an object or array of objects",
+        ),
+        (
+            "summary-trial-row",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"trials": [1]}', encoding="utf-8"
+            ),
+            "trials[0] must be an object",
+        ),
+        (
+            "summary-arm",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"arms": {"treatment": []}}', encoding="utf-8"
+            ),
+            "arms.treatment must be an object",
+        ),
+        (
+            "summary-nested-arm",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"arms": {"model": {"treatment": "bad"}}}', encoding="utf-8"
+            ),
+            "arms.model must be an arm object or nested arm group",
+        ),
+        (
+            "summary-track",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track1_by_arm": {"a": []}, "track2_by_arm": {}}', encoding="utf-8"
+            ),
+            "track1_by_arm.a must be an object",
+        ),
+        (
+            "summary-counts",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"counts": {"x": "bad"}}', encoding="utf-8"
+            ),
+            "counts.x must be a non-negative integer",
+        ),
+        (
+            "study-field",
+            lambda r: (
+                (r / "site" / "studies").mkdir(),
+                (r / "site" / "studies" / "bad.toml").write_text(
+                    'report = "report-zero"\ndecision = 123\n', encoding="utf-8"
+                ),
+            ),
+            "site/studies/bad.toml.decision must be a string",
+        ),
+    ]
+    for name, mutate, expected in malformed_cases:
+        broken = _fixture_upkeep_repo(tmp_path / name)
+        mutate(broken)
+        _commit_all(broken, f"malformed {name}", "2026-12-03T00:00:00Z")
+        _cli_failure(broken, expected)
 
-    broken = _fixture_upkeep_repo(tmp_path / "broken")
-    (broken / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text("{bad json", encoding="utf-8")
-    bad_json = subprocess.run(
-        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(broken)],
-        capture_output=True,
-        text=True,
+    # Field Notes references resolve at family scope; stale archive fragments fail closed.
+    fields_root = _fixture_upkeep_repo(tmp_path / "fields")
+    manifest_path = fields_root / "manifests" / "skill-decisions.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["skills"][0]["qualification"]["evidence"] = ["site/archive.toml#zero"]
+    manifest["skills"][1]["qualification"]["evidence"] = ["site/studies/featured.toml"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (fields_root / "site" / "studies").mkdir(parents=True)
+    (fields_root / "site" / "studies" / "featured.toml").write_text(
+        'title = "Featured"\ntopic = "Testing"\npublished = 2026-12-30\n'
+        'report = "report-mixed"\ndecision = "Study decision"\ndecision_detail = "Study detail"\n',
+        encoding="utf-8",
     )
-    assert bad_json.returncode == 2
-    assert "could not read" in bad_json.stderr
-    assert not bad_json.stdout.strip()
+    _commit_all(fields_root, "field notes links", "2026-12-03T00:00:00Z")
+    fields_report = build_benchmark_upkeep_report(fields_root)
+    families = {entry["id"]: entry for entry in fields_report["families"]}
+    reports = {entry["id"]: entry for entry in fields_report["reports"]}
+    zero_family = families["zero"]
+    assert "fixture-qualified" in zero_family["decisions"]["qualification_ids"]
+    assert zero_family["last_decision_informed"]["ids"] == ["fixture-qualified"]
+    assert zero_family["disposition"]["action"] == "keep_evidence"
+    assert reports["report-zero"]["decision"]["qualification_decisions"] == []
+    study_family = families["study/featured"]
+    assert "fixture-maintainer" in study_family["decisions"]["qualification_ids"]
+    assert study_family["last_decision_informed"]["ids"] == ["fixture-maintainer"]
+    assert study_family["disposition"]["action"] == "reassess_bounded"
 
-    bad_archive = _fixture_upkeep_repo(tmp_path / "bad-archive")
-    archive = (bad_archive / "site" / "archive.toml").read_text(encoding="utf-8")
-    (bad_archive / "site" / "archive.toml").write_text(
-        archive.replace("report-zero", "report-missing"), encoding="utf-8"
+    stale = _fixture_upkeep_repo(tmp_path / "stale-field-notes")
+    stale_manifest_path = stale / "manifests" / "skill-decisions.json"
+    stale_manifest = json.loads(stale_manifest_path.read_text(encoding="utf-8"))
+    stale_manifest["skills"][0]["qualification"]["evidence"] = ["site/archive.toml#missing-note"]
+    stale_manifest_path.write_text(json.dumps(stale_manifest), encoding="utf-8")
+    _commit_all(stale, "stale fragment", "2026-12-03T00:00:00Z")
+    _cli_failure(stale, "references missing Field Notes note")
+
+    # Shallow history is marked incomplete rather than presented as known upkeep.
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{root}", str(shallow)],
+        check=True,
     )
-    missing_report = subprocess.run(
-        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(bad_archive)],
-        capture_output=True,
-        text=True,
+    shallow_report = build_benchmark_upkeep_report(shallow)
+    shallow_zero = next(entry for entry in shallow_report["reports"] if entry["id"] == "report-zero")
+    assert shallow_zero["development_upkeep"]["recorded_changes"]["status"] == "unknown"
+    assert "shallow" in shallow_zero["development_upkeep"]["recorded_changes"]["basis"]
+    assert shallow_report["totals"]["development_upkeep"]["git_history_status"] == "incomplete"
+
+    # First-parent merge commits contribute their changed report files to the proxy.
+    merge_root = tmp_path / "merge-history"
+    (merge_root / "manifests").mkdir(parents=True)
+    manifest = _fixture_qualification_manifest()
+    (merge_root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (merge_root / "docs").mkdir()
+    (merge_root / "docs" / "SKILL_EVAL_LEDGER.md").write_text("# doc\n", encoding="utf-8")
+    merge_report = merge_root / "benchmarks" / "reports" / "merge-report"
+    merge_report.mkdir(parents=True)
+    (merge_report / "report.md").write_text("# merge report\n", encoding="utf-8")
+    _commit_all(merge_root, "initial", "2026-12-01T00:00:00Z", init=True)
+    subprocess.run(["git", "checkout", "-q", "-b", "feature"], cwd=merge_root, check=True)
+    with (merge_report / "report.md").open("a", encoding="utf-8") as handle:
+        handle.write("branch change\n")
+    _commit_all(merge_root, "branch", "2026-12-02T00:00:00Z")
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=merge_root, check=True)
+    merge_env = dict(os.environ, GIT_AUTHOR_DATE="2026-12-03T00:00:00Z", GIT_COMMITTER_DATE="2026-12-03T00:00:00Z")
+    subprocess.run(
+        ["git", "merge", "-q", "--no-ff", "feature", "-m", "merge feature"],
+        cwd=merge_root, check=True, env=merge_env,
     )
-    assert missing_report.returncode == 2
-    assert "references missing report" in missing_report.stderr
+    merged = build_benchmark_upkeep_report(merge_root)
+    merged_entry = next(entry for entry in merged["reports"] if entry["id"] == "merge-report")
+    assert merged_entry["development_upkeep"]["recorded_changes"]["status"] == "known"
+    assert merged_entry["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
+    assert merged_entry["development_upkeep"]["recorded_changes"]["post_publication_commits"] == 1
 
 
 def _tiny_upkeep_root(root: Path, summaries: dict[str, dict | None]) -> Path:
@@ -1857,10 +2013,11 @@ def _tiny_upkeep_root(root: Path, summaries: dict[str, dict | None]) -> Path:
         (directory / "report.md").write_text("# report\n", encoding="utf-8")
         if summary is not None:
             (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    _commit_all(root, "tiny evidence", init=True)
     return root
 
 
-def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp_path: Path):
+def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisions(tmp_path: Path):
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report, render_benchmark_upkeep_markdown
 
     partial = _tiny_upkeep_root(
@@ -1878,8 +2035,7 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
     assert inference["explicit_zero_cost_reports"] == []
     assert inference["partial_cost_reports"] == ["partial-zero"]
     assert inference["unknown_cost_reports"] == []
-    md = render_benchmark_upkeep_markdown(report)
-    assert "0 complete reports; 1 partial reports record $0.0000 subtotal" in md
+    assert "0 complete reports; 1 partial reports record $0.0000 subtotal" in render_benchmark_upkeep_markdown(report)
 
     all_unknown = _tiny_upkeep_root(tmp_path / "unknown-trials", {"only": {"model": "provider/m#high"}})
     report_unknown = build_benchmark_upkeep_report(all_unknown)
@@ -1893,6 +2049,41 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
     assert report_zero["families"][0]["inference"]["trials"] == 0
     assert report_zero["totals"]["inference"]["trials_where_recorded"] == 0
 
+    cost_cases = _tiny_upkeep_root(
+        tmp_path / "cost-cases",
+        {
+            "derived": {"arms": {"a": {"avg_cost_usd": 1.0, "scored": 2}}},
+            "declared": {"total_trials": 3, "trials": [{"billed_usd": 1.0}]},
+            "flagged": {"trials": [
+                {"billed_usd": 1.0, "unpriced_models": ["provider/model"]}, {"billed_usd": 2.0}
+            ]},
+            "flagged-summary": {
+                "grand_total_billed_usd": 1.0,
+                "integrity_errors": ["Unpriced model(s) ['provider/model'] in arm/task"],
+            },
+        },
+    )
+    cost_reports = {e["id"]: e for e in build_benchmark_upkeep_report(cost_cases)["reports"]}
+    derived = cost_reports["derived"]["inference"]
+    assert derived["status"] == "partial" and derived["estimated_usd"] == 2.0
+    assert any("derived from scored-only" in note for note in derived["notes"])
+    declared = cost_reports["declared"]["inference"]
+    assert declared["status"] == "partial" and declared["trials"] == 3
+    assert any("1 of 3 declared attempts" in note for note in declared["notes"])
+    flagged = cost_reports["flagged"]["inference"]
+    assert flagged["status"] == "partial" and flagged["estimated_usd"] == 2.0
+    assert any("no usable cost" in note for note in flagged["notes"])
+    flagged_summary = cost_reports["flagged-summary"]["inference"]
+    assert flagged_summary["status"] == "partial" and flagged_summary["estimated_usd"] == 1.0
+    assert any("integrity_errors" in note for note in flagged_summary["notes"])
+
+    unrecognized = _tiny_upkeep_root(
+        tmp_path / "unrecognized-regressions", {"unrecognized": {"mystery_key": True}}
+    )
+    unrecognized_report = build_benchmark_upkeep_report(unrecognized)
+    assert unrecognized_report["reports"][0]["regressions_caught"]["status"] == "unknown"
+    assert unrecognized_report["reports"][0]["regressions_caught"]["count"] is None
+
     same_day = tmp_path / "same-day"
     (same_day / "manifests").mkdir(parents=True)
     manifest = _fixture_qualification_manifest()
@@ -1902,9 +2093,9 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
         "alpha": {"timestamp": "2026-12-01T00:00:00Z", "arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}},
         "beta": {"arms": {"a": {"total_billed_usd": 2.0, "scored": 1}}},
     }
-    for name, entry in zip(("alpha", "beta"), manifest["skills"]):
-        entry["id"] = name
-        entry["qualification"]["evidence"] = [f"benchmarks/reports/{name}/report.md"]
+    for name, qualification in zip(("alpha", "beta"), manifest["skills"]):
+        qualification["id"] = name
+        qualification["qualification"]["evidence"] = [f"benchmarks/reports/{name}/report.md"]
         directory = same_day / "benchmarks" / "reports" / name
         directory.mkdir(parents=True)
         (directory / "report.md").write_text("# report\n", encoding="utf-8")
@@ -1918,26 +2109,48 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
         'runs = [["alpha", "Alpha"], ["beta", "Beta"]]\n',
         encoding="utf-8",
     )
+    _commit_all(same_day, "same day", init=True)
     same_report = build_benchmark_upkeep_report(same_day)
     family = same_report["families"][0]
     last = family["last_decision_informed"]
     assert last["status"] == "known" and last["date"] == "2026-12-30"
     assert last["ids"] == ["alpha", "beta"]
     assert last["states"] == ["maintainer_exception", "qualified"]
-    assert family["estimated_savings"]["latest_recorded_run_cost"] == {
-        "report": "alpha", "usd": 1.0, "status": "known"
-    }
     assert family["inference"]["known_estimated_usd"] == 3.0
     assert family["inference"]["partial_recorded_usd"] is None
-
-    nested = _tiny_upkeep_root(
-        tmp_path / "nested",
-        {"parent": {"model": "provider/m#high"}, "parent/child": None},
+    # In incomplete (shallow) history, beta has no timestamp and cannot outrank dated alpha for latest cost.
+    same_shallow = tmp_path / "same-shallow"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{same_day}", str(same_shallow)],
+        check=True,
     )
+    shallow_family = build_benchmark_upkeep_report(same_shallow)["families"][0]
+    assert shallow_family["estimated_savings"]["latest_recorded_run_cost"] == {
+        "report": "alpha", "usd": 1.0, "status": "known"
+    }
+
+    # Explicit suite-level evidence can report a freeze; capability rejection alone cannot.
+    frozen = _tiny_upkeep_root(tmp_path / "frozen", {"suite-frozen": {"model": "provider/m#high"}})
+    (frozen / "site").mkdir()
+    (frozen / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "frozen"\ntitle = "Frozen"\ntopic = "Test"\n'
+        'decision = "Explicit suite freeze"\ndecision_detail = "Explicit evidence"\n'
+        'suite_disposition = "freeze"\nruns = [["suite-frozen", "Frozen"]]\n',
+        encoding="utf-8",
+    )
+    _commit_all(frozen, "explicit freeze", "2026-12-02T00:00:00Z")
+    frozen_report = build_benchmark_upkeep_report(frozen)
+    assert frozen_report["families"][0]["disposition"]["action"] == "freeze_evidence"
+    assert frozen_report["families"][0]["disposition"]["advisory"] is True
+    assert "explicit suite-level evidence" in frozen_report["families"][0]["disposition"]["basis"][0]
+    assert frozen_report["reports"][0]["disposition"]["action"] == "freeze_evidence"
+
+    nested = _tiny_upkeep_root(tmp_path / "nested", {"parent": {"model": "provider/m#high"}, "parent/child": None})
     nested_report = build_benchmark_upkeep_report(nested)
-    by_id = {entry["id"]: entry for entry in nested_report["reports"]}
-    assert by_id["parent/child"]["family"] == "parent"
-    assert by_id["parent/child"]["decision"]["field_notes"] is None
+    nested_by_id = {entry["id"]: entry for entry in nested_report["reports"]}
+    assert nested_by_id["parent/child"]["family"] == "parent"
+    assert nested_by_id["parent/child"]["decision"]["field_notes"] is None
     assert nested_report["families"][0]["runs"] == ["parent", "parent/child"]
     assert nested_report["families"][0]["disposition"]["action"] == "needs_decision_link"
 
@@ -1951,13 +2164,16 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
                 "track2_by_arm": {"a": {"total_combined_usd": 0.0, "valid_n": 1}},
                 "unpriced_trigger_attempts": [{"task": "T1"}],
             },
-            "arms": {"arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}, "unpriced_trigger_attempts": [{"task": "T1"}]},
+            "arms": {
+                "arms": {"a": {"total_billed_usd": 1.0, "scored": 1}},
+                "unpriced_trigger_attempts": [{"task": "T1"}],
+            },
         },
     )
     unpriced_report = build_benchmark_upkeep_report(unpriced)
-    for entry in unpriced_report["reports"]:
-        assert entry["inference"]["status"] == "partial"
-        assert any("unpriced" in note for note in entry["inference"]["notes"])
+    for item in unpriced_report["reports"]:
+        assert item["inference"]["status"] == "partial"
+        assert any("unpriced" in note for note in item["inference"]["notes"])
     assert unpriced_report["totals"]["inference"]["explicit_zero_cost_reports"] == []
     assert set(unpriced_report["totals"]["inference"]["partial_cost_reports"]) == {
         "grand", "trials", "track", "arms"
@@ -1968,12 +2184,23 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
         tmp_path / "incomplete-arms",
         {"arms-gap": {"arms": {"control": {"total_billed_usd": 0, "scored": 1}, "treatment": {}}}},
     )
-    incomplete_report = build_benchmark_upkeep_report(incomplete)
-    gap = incomplete_report["reports"][0]
+    gap = build_benchmark_upkeep_report(incomplete)["reports"][0]
     assert gap["inference"]["status"] == "partial"
     assert gap["inference"]["estimated_usd"] == 0.0
     assert any("arms have no total cost" in note for note in gap["inference"]["notes"])
-    assert incomplete_report["totals"]["inference"]["explicit_zero_cost_reports"] == []
+
+    partial_signal = _tiny_upkeep_root(
+        tmp_path / "partial-signal", {"partial-signal": {"unknown_shape": True}}
+    )
+    manifest_path = partial_signal / "manifests" / "skill-decisions.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["agents"][1]["qualification"]["evidence"] = ["benchmarks/reports/partial-signal/report.md"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _commit_all(partial_signal, "linked partial signal", "2026-12-02T00:00:00Z")
+    partial_signal_report = build_benchmark_upkeep_report(partial_signal)
+    assert partial_signal_report["reports"][0]["regressions_caught"]["status"] == "partial"
+    assert partial_signal_report["families"][0]["regressions_caught"]["status"] == "partial"
+    assert "1 partial" in render_benchmark_upkeep_markdown(partial_signal_report)
 
     mixed_family = _tiny_upkeep_root(
         tmp_path / "mixed-family",
@@ -1990,11 +2217,12 @@ def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp
         'runs = [["known-cost", "Known"], ["unknown-cost", "Unknown"]]\n',
         encoding="utf-8",
     )
+    _commit_all(mixed_family, "add archive", "2026-12-02T00:00:00Z")
     mixed_report = build_benchmark_upkeep_report(mixed_family)
-    mixed_family_entry = mixed_report["families"][0]
-    assert mixed_family_entry["inference"]["status"] == "partial"
-    assert mixed_family_entry["inference"]["known_estimated_usd"] == 1.0
-    assert mixed_family_entry["inference"]["partial_recorded_usd"] is None
+    mixed_entry = mixed_report["families"][0]
+    assert mixed_entry["inference"]["status"] == "partial"
+    assert mixed_entry["inference"]["known_estimated_usd"] == 1.0
+    assert mixed_entry["inference"]["partial_recorded_usd"] is None
     assert "$1.0000 (partial; 1 unknown report)" in render_benchmark_upkeep_markdown(mixed_report)
 
 
@@ -2005,19 +2233,21 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
     assert report["schema_version"] == 1
     assert report["scope"]["live_calls"] == "none"
     assert report["scope"]["manual_entry_required"] is False
+    assert report["scope"]["recommendations_advisory"] is True
+    assert report["scope"]["revision"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+    ).strip()
     assert report["totals"]["reports"] > 60
     assert report["totals"]["families"] >= 18
     reports = {entry["id"]: entry for entry in report["reports"]}
     families = {entry["id"]: entry for entry in report["families"]}
 
-    # Existing qualification evidence is reused rather than rewritten.
     reviewer = reports["reviewer-unbounded-eval"]
     assert reviewer["inference"]["status"] == "known"
     assert reviewer["inference"]["estimated_usd"] > 0
     assert reviewer["inference"]["trials"] == 60
     assert {item["id"] for item in reviewer["decision"]["qualification_decisions"]} == {
-        "reviewer",
-        "security-reviewer",
+        "reviewer", "security-reviewer",
     }
     assert reviewer["disposition"]["action"] == "keep_evidence"
     assert reviewer["regressions_caught"]["status"] == "known"
@@ -2025,6 +2255,7 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
 
     ui = reports["ui-clarity"]
     assert ui["inference"]["status"] == "unknown" and ui["inference"]["estimated_usd"] is None
+    assert ui["inference"]["models"] == ["openai/gpt-6-luna#high", "openai/gpt-6.2-sol#high"]
     assert ui["disposition"]["action"] == "reassess_bounded"
     assert ui["decision"]["qualification_decisions"][0]["state"] == "maintainer_exception"
     ui_copy = reports["ui-clarity/copy-pass-study"]
@@ -2042,15 +2273,61 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
     assert issue44["regressions_caught"]["status"] == "unknown"
     assert issue44["regressions_caught"]["count"] is None
 
-    # Evidence-based dispositions used by the backlog/runbook.
-    assert families["lean-delegation"]["disposition"]["action"] == "freeze_evidence"
-    assert families["research-skills"]["disposition"]["action"] == "freeze_evidence"
+    # Leadership cost coverage and explicit failure flags are decoded.
+    lead_six = reports["lead-six-arm"]
+    assert lead_six["inference"]["status"] == "partial"
+    assert lead_six["inference"]["trials"] == 388
+    assert any("216 of 388 declared attempts" in note for note in lead_six["inference"]["notes"])
+    assert any(
+        item.get("signal") == "qualification_gate_failed" and item.get("field") == "compact_qualifies"
+        for item in lead_six["regressions_caught"]["items"]
+    )
+    lead_confirm = reports["lead-confirmation"]
+    assert lead_confirm["inference"]["status"] == "partial"
+    assert lead_confirm["inference"]["trials"] == 328
+    assert any("156 of 328 declared attempts" in note for note in lead_confirm["inference"]["notes"])
+    assert any(note.endswith("unpriced") for note in lead_confirm["inference"]["notes"])
+    assert any(
+        item.get("signal") == "infrastructure_errors" and item.get("field") == "infra" and item.get("count") == 1
+        for item in lead_confirm["regressions_caught"]["items"]
+    )
+    assert any(
+        item.get("signal") == "qualification_gate_failed"
+        for item in lead_confirm["regressions_caught"]["items"]
+    )
+
+    # Recorded model routes survive map-shaped summary fields.
+    assert reports["track-a-full-25"]["inference"]["models"] == [
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.1-terra#medium",
+        "github-copilot/gpt-6.2-sol#high",
+    ]
+    assert reports["track-b-complete"]["inference"]["models"] == [
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.1-terra#medium",
+        "github-copilot/gpt-6.2-sol#high", "github-copilot/gpt-6.2-sol#xhigh",
+    ]
+    assert reports["path-a-verify-bounded"]["inference"]["models"] == [
+        "github-copilot/claude-opus-5.5#medium", "github-copilot/gpt-6.2-sol#high",
+    ]
+    assert reports["lead-six-arm"]["inference"]["models"] == [
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.2-sol#high",
+        "openai/gpt-6-luna#high", "openai/gpt-6.2-sol#high",
+    ]
+    assert reports["hosted-review-policy-eval"]["inference"]["models"] == [
+        "github-copilot/claude-opus-5.5#medium", "github-copilot/claude-sonnet-5.5#high",
+        "github-copilot/gpt-6-luna#high", "github-copilot/gpt-6.2-sol#high",
+    ]
+
+    # Advisory recommendations require explicit suite-level freeze evidence.
+    assert families["lean-delegation"]["disposition"]["action"] == "assess_suite"
+    assert families["research-skills"]["disposition"]["action"] == "assess_suite"
     assert families["explicit-leadership"]["disposition"]["action"] == "reassess_bounded"
     assert families["ui-clarity"]["disposition"]["action"] == "reassess_bounded"
     assert families["documentation-tool-overhead"]["disposition"]["action"] == "reassess_bounded"
     assert families["study/docs-access"]["disposition"]["action"] == "reassess_bounded"
     assert families["study/review-checklist"]["disposition"]["action"] == "keep_evidence"
     assert families["milestone-handoff"]["disposition"]["action"] == "keep_evidence"
+    assert all(family["disposition"]["advisory"] is True for family in report["families"])
+    assert all(family["disposition"]["action"] != "freeze_evidence" for family in report["families"])
 
     totals = report["totals"]
     assert totals["inference"]["known_estimated_usd"] is not None
@@ -2071,17 +2348,14 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
     cli = REPO_ROOT / "bin" / "toolkit"
     proc = subprocess.run(
         [sys.executable, str(cli), "benchmark-upkeep"],
-        capture_output=True,
-        text=True,
-        check=True,
+        capture_output=True, text=True, check=True,
     )
     assert json.loads(proc.stdout)["schema_version"] == 1
     md = subprocess.run(
         [sys.executable, str(cli), "benchmark-upkeep", "--format", "markdown"],
-        capture_output=True,
-        text=True,
-        check=True,
+        capture_output=True, text=True, check=True,
     )
     assert "Benchmark upkeep summary" in md.stdout
     assert "Estimated savings:" in md.stdout and "unknown (not zero)" in md.stdout
-    assert "freeze_evidence" in md.stdout
+    assert "Recommendation meanings (advisory)" in md.stdout
+    assert "freeze_evidence" in md.stdout and "assess_suite" in md.stdout
