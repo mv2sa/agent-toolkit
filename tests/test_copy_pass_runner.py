@@ -64,6 +64,14 @@ if mode == "leak":
     text = '{"explanation1":"Edit the copy on this existing screen"}'
 elif mode == "guard-echo":
     text = '{"explanation1":"State and fact rows are locked."}'
+elif mode == "short-task-echo":
+    text = '{"explanation1":"Keep the layout and action labels."}'
+elif mode == "inline-spaces":
+    text = json.dumps({"explanation1": "Display 10\\u00a0MB or 10\\u202fMB."})
+elif mode == "line-break":
+    text = json.dumps({"explanation1": "First line.\\nSecond line."})
+elif mode == "control-character":
+    text = json.dumps({"explanation1": "Unexpected\\u202e control."})
 elif mode == "unknown":
     text = '{"unexpected":"Synthetic text"}'
 elif mode == "duplicate-key":
@@ -204,6 +212,9 @@ def test_runner_freezes_matched_pairs_and_writes_blinded_packets(copy_run):
         ("bad-usage", "usage"),
         ("leak", "instruction-leak"),
         ("guard-echo", "instruction-leak"),
+        ("short-task-echo", "instruction-leak"),
+        ("line-break", "copy-text"),
+        ("control-character", "copy-text"),
         ("unknown", "response-schema"),
         ("duplicate-key", "duplicate-json-keys"),
         ("worker-error", "worker-exit"),
@@ -222,6 +233,36 @@ def test_invalid_evidence_stops_before_second_slot_and_cannot_be_retried(copy_ru
     assert invoke("run-pair", pair=1).returncode == 1
     assert invoke("run-pair", pair=2).returncode == 1
     assert len(calls.read_text().splitlines()) == 1
+
+
+def test_short_task_sentence_already_present_in_screen_is_not_a_leak(copy_run):
+    invoke, spec, manifest, run_dir, _, _, _ = copy_run
+    original = "Keep the layout and action labels."
+    spec["cases"][0]["facts"] = [original]
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
+    assert invoke("freeze").returncode == 0
+    result = invoke("run-pair", pair=1, mode="short-task-echo")
+    assert result.returncode == 0, result.stderr
+    packet = read_json(run_dir / "pair-001/blind.json")
+    assert packet["left"]["rows"]["explanation1"]["text"] == original
+    assert packet["right"]["rows"]["explanation1"]["text"] == original
+
+
+def test_nonbreaking_spaces_survive_in_manifest_and_proposed_copy(copy_run):
+    invoke, spec, manifest, run_dir, _, _, calls = copy_run
+    fact = "Reserve 10\u00a0MB of space."
+    replacement = "Display 10\u00a0MB or 10\u202fMB."
+    spec["cases"][0]["facts"] = [fact]
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
+    assert invoke("freeze").returncode == 0
+    result = invoke("run-pair", pair=1, mode="inline-spaces")
+    assert result.returncode == 0, result.stderr
+    packet = read_json(run_dir / "pair-001/blind.json")
+    assert packet["baseline"]["fact1"]["text"] == fact
+    for side in ("left", "right"):
+        assert packet[side]["rows"]["explanation1"]["text"] == replacement
+    for call in calls.read_text().splitlines():
+        assert json.loads(json.loads(call)["messages"][1]["content"])["fact1"]["text"] == fact
 
 
 @pytest.mark.parametrize(("mode", "locked_arm"), [("task-fail", "B"), ("ordinary-action-edit", "A")])

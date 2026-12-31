@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 from benchmark_preflight import check_scratch
 
@@ -141,8 +142,15 @@ def write_once(directory_fd, name, obj):
 
 
 def single_line(text, *, empty=False):
-    return isinstance(text, str) and (
-        (empty and text == "") or (0 < len(text) <= 512 and text.isprintable() and text == " ".join(text.split()))
+    if not isinstance(text, str):
+        return False
+    if empty and not text:
+        return True
+    # Space separators such as NBSP affect wrapping and must reach the auditor unchanged.
+    return (
+        0 < len(text) <= 512
+        and bool(text.strip())
+        and all(char.isprintable() or unicodedata.category(char) == "Zs" for char in text)
     )
 
 
@@ -155,6 +163,10 @@ def leak_signatures(markers):
     for instruction in (TASK, GUARD):
         words = normalize(instruction).split()
         phrases.update(" ".join(words[i:i + 7]) for i in range(len(words) - 6))
+        for sentence in re.split(r"[.!?;]+", instruction):
+            short = normalize(sentence).split()
+            if 4 <= len(short) < 7:
+                phrases.add(" ".join(short))
     return phrases
 
 
