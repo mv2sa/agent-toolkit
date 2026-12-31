@@ -343,13 +343,13 @@ def run_pair(args, route, cases, signatures, freeze):
             artifacts[name] = write_once(directory / name, {k: v for k, v in receipt.items() if k != "text"})
             rows, contract = apply(baseline, arm, output, signatures)
             views = audit(args.auditor, directory, baseline, rows)
-            sides.append((arm, {"rows": rows, "contract": contract, "views": views}))
+            sides.append(({"rows": rows, "views": views}, {"arm": arm, "contract": contract}))
         secrets.SystemRandom().shuffle(sides)
-        (left_arm, left), (right_arm, right) = sides
+        (left, left_key), (right, right_key) = sides
         artifacts["blind.json"] = write_once(directory / "blind.json", {
             "case": case["id"], "baseline": baseline, "unique_detail": case["keep"], "left": left, "right": right,
         })
-        artifacts["key.json"] = write_once(directory / "key.json", {"left": left_arm, "right": right_arm})
+        artifacts["key.json"] = write_once(directory / "key.json", {"left": left_key, "right": right_key})
         status = "complete"
     finally:
         write_once(directory / "status.json", {

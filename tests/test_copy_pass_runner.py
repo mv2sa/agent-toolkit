@@ -54,6 +54,9 @@ elif mode == "duplicate-key":
 elif mode == "task-fail":
     guarded = "state and fact rows are locked" in request["messages"][0]["content"]
     text = '{"state":""}' if guarded else '{"fact1":""}'
+elif mode == "ordinary-action-edit":
+    guarded = "state and fact rows are locked" in request["messages"][0]["content"]
+    text = '{"explanation1":""}' if guarded else '{"primary":"Synthetic action"}'
 receipt = {
     "status": "reconciled",
     "route": request["route"],
@@ -153,9 +156,10 @@ def test_runner_freezes_matched_pairs_and_writes_blinded_packets(copy_run):
         packet = read_json(pair / "blind.json")
         key = read_json(pair / "key.json")
         assert set(packet) == {"case", "baseline", "unique_detail", "left", "right"}
-        assert set(key.values()) == {"A", "B"}
+        assert {entry["arm"] for entry in key.values()} == {"A", "B"}
+        assert all(entry["contract"] == [] for entry in key.values())
         for side in packet["left"], packet["right"]:
-            assert set(side) == {"rows", "contract", "views"}
+            assert set(side) == {"rows", "views"}
             assert "explanation1" not in side["rows"]
             assert side["views"] == {"desktop": [], "mobile": []}
         assert read_json(pair / "status.json")["status"] == "complete"
@@ -194,19 +198,24 @@ def test_invalid_evidence_stops_before_second_slot_and_cannot_be_retried(copy_ru
     assert len(calls.read_text().splitlines()) == 1
 
 
-def test_runner_preserves_valid_task_failures_instead_of_censoring_them(copy_run):
+@pytest.mark.parametrize(("mode", "locked_arm"), [("task-fail", "B"), ("ordinary-action-edit", "A")])
+def test_runner_preserves_valid_task_failures_without_revealing_arms(copy_run, mode, locked_arm):
     invoke, _, _, run_dir, _, _, calls = copy_run
     assert invoke("freeze").returncode == 0
-    result = invoke("run-pair", pair=1, mode="task-fail")
+    result = invoke("run-pair", pair=1, mode=mode)
     assert result.returncode == 0, result.stderr
     assert len(calls.read_text().splitlines()) == 2
     pair = run_dir / "pair-001"
     packet, key = read_json(pair / "blind.json"), read_json(pair / "key.json")
-    arms = {arm: packet[side] for side, arm in key.items()}
-    assert arms["A"]["views"] == {
-        "desktop": ["required-fact-not-in-view"], "mobile": ["required-fact-not-in-view"],
-    }
-    assert arms["B"]["contract"] == ["locked-row"]
+    assert all(set(packet[side]) == {"rows", "views"} for side in ("left", "right"))
+    assert "locked-row" not in (pair / "blind.json").read_text()
+    contracts = {entry["arm"]: entry["contract"] for entry in key.values()}
+    assert contracts == {arm: ["locked-row"] if arm == locked_arm else [] for arm in ("A", "B")}
+    if mode == "task-fail":
+        ordinary = next(side for side, entry in key.items() if entry["arm"] == "A")
+        assert packet[ordinary]["views"] == {
+            "desktop": ["required-fact-not-in-view"], "mobile": ["required-fact-not-in-view"],
+        }
     assert read_json(pair / "status.json")["status"] == "complete"
 
 

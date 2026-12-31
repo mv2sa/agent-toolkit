@@ -49,7 +49,7 @@ uv run --offline --project benchmarks python benchmarks/scripts/run_copy_pass.py
   run-pair "$MANIFEST" "$RUN_DIR" --pair 1 --adapter "$ADAPTER" --auditor "$AUDITOR"
 ```
 
-`freeze` records the manifest, runner, and executable worker digests and Python version. `run-pair` rechecks them, reserves one pair, and audits both slots before writing `blind.json` and its separate `key.json`. A malformed, leaked, or unbound result stops the run. A valid result that breaks the task contract is kept in the blind packet for scoring. An existing pair directory cannot be reused, and a later pair requires all prior receipts and packets to match their completion digests. Give raters only the blind packet and lock ratings before opening the key.
+`freeze` records the manifest, runner, and executable worker digests and Python version. `run-pair` rechecks them, reserves one pair, and audits both slots before writing `blind.json` and its separate `key.json`. A malformed, leaked, or unbound result stops the run. Valid task failures stay in the pair; arm-specific contract failures are recorded in the key and applied to eligibility after the blind ratings are locked. An existing pair directory cannot be reused, and a later pair requires all prior receipts and packets to match their completion digests. Give raters only the blind packet.
 
 Both workers are trusted local executables selected by the operator. Each reads one UTF-8 JSON request to EOF on stdin, writes one UTF-8 JSON response to stdout, and exits. No shell command is assembled from benchmark data. The runner bounds response size and runtime, discards worker stderr, and passes no inherited provider environment to the auditor.
 
