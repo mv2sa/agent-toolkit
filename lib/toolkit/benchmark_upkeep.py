@@ -827,7 +827,7 @@ def build_benchmark_upkeep_report(root: Path | None = None) -> dict[str, Any]:
         e["id"] for e in reports
         if e["inference"]["status"] == "unknown" or e["inference"]["estimated_usd"] is None
     ]
-    zeros = [e["id"] for e in known_cost if e["inference"]["estimated_usd"] == 0.0]
+    zeros = [e["id"] for e in known_cost if _is_zero(e["inference"]["estimated_usd"])]
     with_trials = [e for e in reports if e["inference"]["trials"] is not None]
     savings_known = [e for e in reports if e["estimated_savings"]["status"] == "known"]
     reg_unknown = [e["id"] for e in reports if e["regressions_caught"]["status"] == "unknown"]
@@ -875,7 +875,7 @@ def build_benchmark_upkeep_report(root: Path | None = None) -> dict[str, Any]:
             "known_reports": len(savings_known),
             "unknown_reports": len(reports) - len(savings_known),
             "recorded_usd": sum(e["estimated_savings"]["usd"] for e in savings_known) if savings_known else None,
-            "explicit_zero_savings_reports": [e["id"] for e in savings_known if e["estimated_savings"]["usd"] == 0.0],
+            "explicit_zero_savings_reports": [e["id"] for e in savings_known if _is_zero(e["estimated_savings"]["usd"])],
         },
         "report_dispositions": report_dispositions,
         "family_dispositions": family_dispositions,
@@ -898,10 +898,14 @@ def build_benchmark_upkeep_report(root: Path | None = None) -> dict[str, Any]:
     }
 
 
+def _is_zero(value: float) -> bool:
+    return not value
+
+
 def _fmt_usd(value: float | None) -> str:
     if value is None:
         return "unknown"
-    if value == 0.0:
+    if _is_zero(value):
         return "$0.0000"
     if abs(value) < 0.0001:
         return f"${value:.6f}"
