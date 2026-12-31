@@ -2445,3 +2445,828 @@ def test_cli_version_flag_and_metadata_sync():
 
 
 
+
+
+def _commit_all(root: Path, message: str, date: str = "2026-12-01T00:00:00Z", *, init: bool = False) -> None:
+    env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+    if init:
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env)
+        subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True, env=env)
+
+
+def _cli_failure(root: Path, expected: str) -> None:
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root)],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
+    assert expected in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert not proc.stdout.strip()
+
+
+def _commit_all(root: Path, message: str, date: str = "2026-12-01T00:00:00Z", *, init: bool = False) -> None:
+    env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+    if init:
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env)
+        subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", message], cwd=root, check=True, env=env)
+
+
+def _cli_failure(root: Path, expected: str) -> None:
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root)],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
+    assert expected in proc.stderr, proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert not proc.stdout.strip()
+
+
+def _fixture_upkeep_repo(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    manifest = _fixture_qualification_manifest()
+    evidence = {
+        ("skills", "fixture-qualified"): ["benchmarks/reports/report-zero/summary.json"],
+        ("agents", "fixture-experimental"): ["benchmarks/reports/report-unknown/summary.json"],
+        ("skills", "fixture-maintainer"): ["benchmarks/reports/report-maintainer/summary.json"],
+        ("agents", "fixture-rejected"): ["benchmarks/reports/report-rejected/report.md"],
+        ("mcp_servers", "fixture-retired"): ["benchmarks/reports/report-rejected/report.md"],
+    }
+    ids = {
+        ("skills", 0): "fixture-qualified",
+        ("agents", 0): "fixture-experimental",
+        ("skills", 1): "fixture-maintainer",
+        ("agents", 1): "fixture-rejected",
+        ("mcp_servers", 0): "fixture-retired",
+    }
+    for (collection, index), entry_id in ids.items():
+        entry = manifest[collection][index]
+        entry["id"] = entry_id
+        entry["qualification"]["evidence"] = evidence[(collection, entry_id)]
+        if entry["qualification"]["state"] == "rejected":
+            entry["rejected_at"] = entry["qualification"]["decided_at"]
+    (root / "manifests").mkdir(parents=True, exist_ok=True)
+    (root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    reports = root / "benchmarks" / "reports"
+    report_zero = reports / "report-zero"
+    report_zero.mkdir(parents=True)
+    (report_zero / "report.md").write_text("# zero\n", encoding="utf-8")
+    (report_zero / "summary.json").write_text(
+        json.dumps({
+            "timestamp": "2026-12-01T00:00:00Z", "total_trials": 2,
+            "integrity_ok": True, "integrity_errors": [],
+            "grand_total_billed_usd": 0.0, "estimated_savings_usd": 0.0,
+            "trials": [{"billed_usd": 0.0, "outcome": "pass"}, {"billed_usd": 0.0, "outcome": "fail"}],
+        }),
+        encoding="utf-8",
+    )
+    report_unknown = reports / "report-unknown"
+    report_unknown.mkdir(parents=True)
+    (report_unknown / "report.md").write_text("# unknown\n", encoding="utf-8")
+    (report_unknown / "summary.json").write_text(
+        json.dumps({
+            "timestamp": "2026-12-01T12:00:00Z", "model": "provider/fixture#high",
+            "trials": [{"outcome": "pass"}],
+        }),
+        encoding="utf-8",
+    )
+    report_maintainer = reports / "report-maintainer"
+    report_maintainer.mkdir(parents=True)
+    (report_maintainer / "report.md").write_text("# maintainer\n", encoding="utf-8")
+    (report_maintainer / "summary.json").write_text(
+        json.dumps({
+            "timestamp": "2026-12-01T18:00:00Z", "estimated_savings_usd": 0.00002,
+            "arms": {"treatment": {"total_billed_usd": 0.00001, "scored": 2, "passes": 2}},
+        }),
+        encoding="utf-8",
+    )
+    report_mixed = reports / "report-mixed"
+    report_mixed.mkdir(parents=True)
+    (report_mixed / "report.md").write_text("# mixed\n", encoding="utf-8")
+    (report_mixed / "summary.json").write_text(
+        json.dumps({
+            "timestamp": "2026-12-01T20:00:00Z",
+            "integrity_ok": True, "integrity_errors": [],
+            "trials": [{"billed_usd": 0.25, "outcome": "pass"}, {"outcome": "pass"}],
+            "arms": {"treatment": {"total_billed_usd": 5.0, "scored": 2, "passes": 2}},
+        }),
+        encoding="utf-8",
+    )
+    for name in ("report-rejected", "report-unlinked"):
+        directory = reports / name
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text(f"# {name}\n", encoding="utf-8")
+    (root / "configs").mkdir()
+    (root / "configs" / "shared-runner.txt").write_text("# shared runner outside benchmarks\n", encoding="utf-8")
+    (root / "site").mkdir(parents=True, exist_ok=True)
+    archive = """published = 2026-12-30
+revision = "0000000000000000000000000000000000000000"
+
+[setups]
+"report-rejected" = ["Shared runner", "configs/shared-runner.txt"]
+
+[[notes]]
+number = 1
+slug = "zero"
+title = "Zero cost"
+topic = "Testing"
+decision = "Keep zero explicit"
+decision_detail = "Explicit zero stays zero"
+runs = [["report-zero", "Zero"]]
+
+[[notes]]
+number = 2
+slug = "unknown"
+title = "Unknown cost"
+topic = "Testing"
+decision = "Keep unknown explicit"
+decision_detail = "Missing cost stays null"
+runs = [["report-unknown", "Unknown"]]
+
+[[notes]]
+number = 3
+slug = "maintainer"
+title = "Maintainer exception"
+topic = "Testing"
+decision = "Reassess bounded"
+decision_detail = "Maintainer exception"
+runs = [["report-maintainer", "Maintainer"]]
+
+[[notes]]
+number = 4
+slug = "rejected"
+title = "Rejected capability"
+topic = "Testing"
+decision = "Assess suite"
+decision_detail = "Capability rejection alone is advisory"
+runs = [["report-rejected", "Rejected"]]
+"""
+    (root / "site" / "archive.toml").write_text(archive, encoding="utf-8")
+    (report_rejected := reports / "report-rejected").mkdir(exist_ok=True)
+    (report_rejected / "protocol.md").write_text("# protocol not a report file\n", encoding="utf-8")
+    _commit_all(root, "initial evidence", "2026-11-30T00:00:00Z", init=True)
+    with (report_zero / "report.md").open("a", encoding="utf-8") as handle:
+        handle.write("\npost-publication clarification\n")
+    _commit_all(root, "clarify zero report", "2026-12-02T00:00:00Z")
+    return root
+
+
+def _tiny_upkeep_root(root: Path, reports: dict[str, dict | None]) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "manifests").mkdir()
+    manifest = _fixture_qualification_manifest()
+    for collection in ("skills", "agents", "mcp_servers"):
+        for entry in manifest[collection]:
+            entry["qualification"]["evidence"] = ["docs/SKILL_EVAL_LEDGER.md"]
+    (root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "docs").mkdir()
+    (root / "docs" / "SKILL_EVAL_LEDGER.md").write_text("# doc\n", encoding="utf-8")
+    for name, summary in reports.items():
+        directory = root / "benchmarks" / "reports" / name
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text("# report\n", encoding="utf-8")
+        if summary is not None:
+            (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    _commit_all(root, "tiny evidence", init=True)
+    return root
+
+
+def test_benchmark_upkeep_inventory_and_decision_metadata(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report, render_benchmark_upkeep_markdown
+
+    root = _fixture_upkeep_repo(tmp_path / "inventory")
+    report = build_benchmark_upkeep_report(root)
+    assert report["schema_version"] == 1
+    assert report["read_only"] is True
+    assert report["scope"]["live_calls"] == "none"
+    assert report["scope"]["manual_entry_required"] is False
+    assert report["scope"]["unknowns_are_null_not_zero"] is True
+    assert "follow-up" in report["scope"]["follow_up_scope"]
+    assert report["scope"]["revision"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
+    assert report["totals"]["reports"] == 6
+    assert report["totals"]["families"] == 6
+    assert report["totals"]["frequency"]["recorded_runs"] == 6
+    assert report["totals"]["development_upkeep"]["active_agent_effort_recorded"] is False
+    assert report["totals"]["decisions"]["reports_with_qualification_links"] == 4
+    assert report["totals"]["decisions"]["reports_without_recorded_decision_link"] == 2
+
+    by_id = {entry["id"]: entry for entry in report["reports"]}
+    zero = by_id["report-zero"]
+    assert zero["paths"] == {
+        "report": "benchmarks/reports/report-zero/report.md",
+        "summary": "benchmarks/reports/report-zero/summary.json",
+    }
+    assert zero["recorded_at"] == {
+        "status": "known", "date": "2026-12-01", "source": "summary.timestamp"
+    }
+    assert zero["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
+    assert zero["development_upkeep"]["recorded_changes"]["status"] == "known"
+    assert zero["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
+    assert zero["development_upkeep"]["recorded_changes"]["post_publication_commits"] == 1
+    assert zero["decision"]["qualification_decisions"][0]["id"] == "fixture-qualified"
+    assert zero["last_decision_informed"]["status"] == "known"
+    rejected = by_id["report-rejected"]
+    assert rejected["recorded_at"] == {
+        "status": "known", "date": "2026-11-30", "source": "git.first_report_change_date"
+    }
+    assert rejected["runner"]["path"] == "configs/shared-runner.txt"
+    assert rejected["development_upkeep"]["recorded_changes"]["first_change_date"] == "2026-11-30"
+    assert rejected["decision"]["qualification_decisions"][0]["state"] == "rejected"
+    unlinked = by_id["report-unlinked"]
+    assert unlinked["decision"]["field_notes"] is None
+    assert unlinked["last_decision_informed"]["status"] == "unknown"
+    for entry in report["reports"]:
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in entry
+        for relative in entry["paths"].values():
+            if relative:
+                assert (root / relative).is_file()
+    for family in report["families"]:
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in family
+        assert family["frequency"]["recorded_runs"] >= 1
+        assert family["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
+    family_runs = [run for family in report["families"] for run in family["runs"]]
+    assert len(family_runs) == len(report["reports"])
+    assert set(family_runs) == set(by_id)
+    families = {entry["id"]: entry for entry in report["families"]}
+    assert families["zero"]["last_decision_informed"]["ids"] == ["fixture-qualified"]
+    assert families["rejected"]["suite_disposition"] is None
+
+    markdown = render_benchmark_upkeep_markdown(report)
+    assert "Benchmark upkeep inventory" in markdown
+    assert "Advisory read-only" in markdown and "No live calls" in markdown
+    assert "| zero | 1 |" in markdown
+    assert "dependent follow-up PR" in markdown
+    assert "Estimated savings" not in markdown and "freeze_evidence" not in markdown
+
+    cli = REPO_ROOT / "bin" / "toolkit"
+    js = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root)],
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(js.stdout)["totals"] == report["totals"]
+    md = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root), "--format", "markdown"],
+        capture_output=True, text=True, check=True,
+    )
+    assert md.stdout == markdown
+
+
+def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    root = _fixture_upkeep_repo(tmp_path / "snapshot")
+    clean = build_benchmark_upkeep_report(root)
+    other = _fixture_upkeep_repo(tmp_path / "other-repo")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(other / ".git" / "objects"))
+    assert build_benchmark_upkeep_report(root) == clean
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    monkeypatch.delenv("GIT_OBJECT_DIRECTORY")
+
+    replace_root = _fixture_upkeep_repo(tmp_path / "replace-repo")
+    clean_replace = build_benchmark_upkeep_report(replace_root)
+    original_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=replace_root, text=True).strip()
+    subprocess.run(["git", "checkout", "-q", "-b", "replacement"], cwd=replace_root, check=True)
+    (replace_root / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+        json.dumps({"grand_total_billed_usd": 7777.0, "total_trials": 1}), encoding="utf-8"
+    )
+    _commit_all(replace_root, "replacement content", "2026-12-03T00:00:00Z")
+    replacement = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=replace_root, text=True).strip()
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=replace_root, check=True)
+    subprocess.run(["git", "replace", original_head, replacement], cwd=replace_root, check=True)
+    assert build_benchmark_upkeep_report(replace_root) == clean_replace
+
+    zero_summary = root / "benchmarks" / "reports" / "report-zero" / "summary.json"
+    zero_summary.write_text(json.dumps({"grand_total_billed_usd": 9999, "total_trials": 99}), encoding="utf-8")
+    untracked = root / "benchmarks" / "reports" / "untracked-report"
+    untracked.mkdir()
+    (untracked / "report.md").write_text("# untracked\n", encoding="utf-8")
+    external = tmp_path / "external.md"
+    external.write_text("# external\n", encoding="utf-8")
+    unknown_report = root / "benchmarks" / "reports" / "report-unknown" / "report.md"
+    unknown_report.unlink()
+    os.symlink(str(external), unknown_report)
+    assert build_benchmark_upkeep_report(root) == clean
+    initial = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=root, text=True).strip()
+    prior = build_benchmark_upkeep_report(root, rev=initial)
+    assert prior["scope"]["revision"] == initial
+    assert prior["scope"]["revision_ref"] == initial
+
+    _cli_failure(tmp_path / "missing", "repository path is not a directory")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _cli_failure(plain, "git rev-parse --show-toplevel failed")
+    nested_dir = root / "subdir"
+    nested_dir.mkdir()
+    _cli_failure(nested_dir, "must be the Git checkout root")
+
+    symlink_root = _fixture_upkeep_repo(tmp_path / "committed-symlink")
+    target = symlink_root / "benchmarks" / "reports" / "report-zero" / "summary.json"
+    target.unlink()
+    os.symlink(str(external), target)
+    _commit_all(symlink_root, "commit symlink", "2026-12-03T00:00:00Z")
+    _cli_failure(symlink_root, "must be a regular committed file")
+
+    for label, bad_evidence, expected in (
+        ("missing-dir", "benchmarks/reports/missing-report/report.md", "references missing evidence file"),
+        ("missing-file", "benchmarks/reports/report-zero/missing.md", "references missing evidence file"),
+        ("out-of-tree", "../outside-evidence.md", "references invalid evidence path"),
+    ):
+        broken = _fixture_upkeep_repo(tmp_path / label)
+        manifest_path = broken / "manifests" / "skill-decisions.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["skills"][0]["qualification"]["evidence"] = [bad_evidence]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        _commit_all(broken, "bad evidence ref", "2026-12-03T00:00:00Z")
+        with pytest.raises(ValueError, match=expected):
+            build_benchmark_upkeep_report(broken)
+
+    malformed_cases = [
+        ("archive-note", lambda r: (r / "site" / "archive.toml").write_text("notes = [1]\n", encoding="utf-8"), "notes[0] must be a table"),
+        (
+            "archive-number",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    "number = 1\n", "number = 2026-12-30\n", 1
+                ), encoding="utf-8",
+            ),
+            "site/archive.toml#zero.number must be an integer",
+        ),
+        (
+            "archive-published-list",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    "published = 2026-12-30\n", "published = [2026-12-30]\n", 1
+                ), encoding="utf-8",
+            ),
+            "site/archive.toml.published must be a date or string",
+        ),
+        (
+            "family-collision",
+            lambda r: (
+                (r / "benchmarks" / "reports" / "zero").mkdir(),
+                (r / "benchmarks" / "reports" / "zero" / "report.md").write_text("# collision\n", encoding="utf-8"),
+            ),
+            "family id collision for report 'zero'",
+        ),
+        (
+            "archive-run",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    '[["report-zero", "Zero"]]', '[["report-zero", "Zero"], ["bad-row"]]'
+                ), encoding="utf-8",
+            ),
+            "runs[1] must be [report_id, label]",
+        ),
+        (
+            "archive-duplicate-run",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    'runs = [["report-zero", "Zero"]]',
+                    'runs = [["report-zero", "Zero"], ["report-zero", "Again"]]',
+                ), encoding="utf-8",
+            ),
+            "site/archive.toml#zero repeats report 'report-zero'",
+        ),
+        (
+            "archive-duplicate-slug",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    'slug = "unknown"', 'slug = "zero"'
+                ), encoding="utf-8",
+            ),
+            "duplicate note slug",
+        ),
+        (
+            "archive-setup",
+            lambda r: (r / "site" / "archive.toml").write_text(
+                (r / "site" / "archive.toml").read_text(encoding="utf-8").replace(
+                    '"report-rejected" = ["Shared runner", "configs/shared-runner.txt"]',
+                    '"report-rejected" = "not-a-pair"',
+                ), encoding="utf-8",
+            ),
+            "setup for 'report-rejected' must be [label, path]",
+        ),
+        (
+            "summary-scalar",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text("123", encoding="utf-8"),
+            "must be an object or array of objects",
+        ),
+        (
+            "summary-trial-row",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"trials": [1]}', encoding="utf-8"
+            ),
+            "trials[0] must be an object",
+        ),
+        (
+            "summary-track2-row",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track2_trials": [1]}', encoding="utf-8"
+            ),
+            "track2_trials[0] must be an object",
+        ),
+        (
+            "summary-track2-array-outcome",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track2_trials": [{"outcome": ["pass"]}]}', encoding="utf-8"
+            ),
+            "track2_trials[0].outcome must be a string",
+        ),
+        (
+            "summary-outcome-array",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"trials": [{"outcome": ["pass"]}]}', encoding="utf-8"
+            ),
+            "trials[0].outcome must be a string",
+        ),
+        (
+            "summary-track-float-count",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track1_by_arm": {"a": {"valid_n": 1e308}}, "track2_by_arm": {}}', encoding="utf-8"
+            ),
+            "track1_by_arm.a.valid_n must be a non-negative integer",
+        ),
+        (
+            "summary-arm-float-count",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"arms": {"a": {"scored": 1.5, "total_billed_usd": 1}}}', encoding="utf-8"
+            ),
+            "arms.a.scored must be a non-negative integer",
+        ),
+        (
+            "summary-arm",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"arms": {"treatment": []}}', encoding="utf-8"
+            ),
+            "arms.treatment must be an object",
+        ),
+        (
+            "summary-nested-arm",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"arms": {"model": {"treatment": "bad"}}}', encoding="utf-8"
+            ),
+            "arms.model must be an arm object or nested arm group",
+        ),
+        (
+            "summary-track",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track1_by_arm": {"a": []}, "track2_by_arm": {}}', encoding="utf-8"
+            ),
+            "track1_by_arm.a must be an object",
+        ),
+        (
+            "summary-counts",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"counts": {"x": "bad"}}', encoding="utf-8"
+            ),
+            "counts.x must be a non-negative integer",
+        ),
+        (
+            "summary-overflow",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                json.dumps({"grand_total_billed_usd": 10**400}), encoding="utf-8"
+            ),
+            "grand_total_billed_usd must be a non-negative number",
+        ),
+        (
+            "summary-positive-n-negative",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"positive_n": -1}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.positive_n must be a non-negative integer",
+        ),
+        (
+            "summary-positive-n-float",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"positive_n": 1.5}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.positive_n must be a non-negative integer",
+        ),
+        (
+            "summary-timestamp-invalid",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"timestamp": "2026-99-99T00:00:00Z"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.timestamp must be a valid ISO date or timestamp",
+        ),
+        (
+            "summary-timestamp-impossible",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"timestamp_utc": "2026-02-30T00:00:00Z"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.timestamp_utc must be a valid ISO date or timestamp",
+        ),
+        (
+            "summary-timestamp-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"timestamp": 123}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.timestamp must be a valid ISO date or timestamp",
+        ),
+        (
+            "summary-trial-name",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"trials": [{"trial_name": 123}]}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.trials[0].trial_name must be a string",
+        ),
+        (
+            "study-field",
+            lambda r: (
+                (r / "site" / "studies").mkdir(),
+                (r / "site" / "studies" / "bad.toml").write_text(
+                    'report = "report-zero"\ndecision = 123\n', encoding="utf-8"
+                ),
+            ),
+            "site/studies/bad.toml.decision must be a string",
+        ),
+        (
+            "study-date",
+            lambda r: (
+                (r / "site" / "studies").mkdir(),
+                (r / "site" / "studies" / "bad-date.toml").write_text(
+                    'report = "report-zero"\npublished = [2026-12-30]\n', encoding="utf-8"
+                ),
+            ),
+            "site/studies/bad-date.toml.published must be a date or string",
+        ),
+    ]
+    for name, mutate, expected in malformed_cases:
+        broken = _fixture_upkeep_repo(tmp_path / name)
+        mutate(broken)
+        _commit_all(broken, f"malformed {name}", "2026-12-03T00:00:00Z")
+        _cli_failure(broken, expected)
+
+    # Huge integer counts are accepted without float conversion or overflow crashes.
+    huge_counts = _tiny_upkeep_root(
+        tmp_path / "huge-counts",
+        {"huge": {"track1_by_arm": {"a": {"valid_n": 10**400}}}},
+    )
+    huge_report = build_benchmark_upkeep_report(huge_counts)
+    assert huge_report["reports"][0]["id"] == "huge"
+
+    valid_meta = _tiny_upkeep_root(
+        tmp_path / "valid-meta",
+        {
+            "valid-date-time": {
+                "timestamp": "2024-02-29T23:59:59Z", "positive_n": 3, "negative_n": 2,
+                "trials": [{"trial_name": "case-1", "outcome": "pass"}],
+            },
+            "valid-date-only": {"timestamp_utc": "2026-02-28"},
+        },
+    )
+    valid_report = {e["id"]: e for e in build_benchmark_upkeep_report(valid_meta)["reports"]}
+    assert valid_report["valid-date-time"]["recorded_at"] == {
+        "status": "known", "date": "2024-02-29", "source": "summary.timestamp"
+    }
+    assert valid_report["valid-date-time"]["runner"]["path"] == "benchmarks/scripts/run_trigger_eval.py"
+    assert valid_report["valid-date-only"]["recorded_at"] == {
+        "status": "known", "date": "2026-02-28", "source": "summary.timestamp_utc"
+    }
+
+    two_run_freeze = _tiny_upkeep_root(
+        tmp_path / "two-run-freeze", {"run-one": None, "run-two": None}
+    )
+    (two_run_freeze / "site").mkdir()
+    (two_run_freeze / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "paired"\ntitle = "Paired"\ntopic = "Test"\n'
+        'decision = "Archive decision"\ndecision_detail = "Two archived runs"\n'
+        'runs = [["run-one", "One"], ["run-two", "Two"]]\n',
+        encoding="utf-8",
+    )
+    (two_run_freeze / "site" / "studies").mkdir()
+    (two_run_freeze / "site" / "studies" / "freeze.toml").write_text(
+        'report = "run-one"\nsuite_disposition = "freeze"\n', encoding="utf-8"
+    )
+    _commit_all(two_run_freeze, "two-run freeze study", "2026-12-02T00:00:00Z")
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(two_run_freeze)],
+        capture_output=True, text=True, check=True,
+    )
+    two_run_json = json.loads(proc.stdout)
+    paired_family = next(f for f in two_run_json["families"] if f["id"] == "paired")
+    expected_meta = {"value": "freeze", "source": "site/studies/freeze.toml"}
+    assert paired_family["suite_disposition"] == expected_meta
+    by_id = {entry["id"]: entry for entry in two_run_json["reports"]}
+    for sibling in ("run-one", "run-two"):
+        assert by_id[sibling]["decision"]["suite_disposition"] == expected_meta
+
+    # Field Notes links resolve at family scope; nested studies ignored; stale fragments fail.
+    fields_root = _fixture_upkeep_repo(tmp_path / "fields")
+    manifest_path = fields_root / "manifests" / "skill-decisions.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["skills"][0]["qualification"]["evidence"] = ["site/archive.toml#zero"]
+    manifest["skills"][1]["qualification"]["evidence"] = ["site/studies/featured.toml"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (fields_root / "site" / "studies" / "nested").mkdir(parents=True)
+    (fields_root / "site" / "studies" / "featured.toml").write_text(
+        'title = "Featured"\ntopic = "Testing"\npublished = 2026-12-30\n'
+        'report = "report-mixed"\ndecision = "Study decision"\ndecision_detail = "Study detail"\n',
+        encoding="utf-8",
+    )
+    (fields_root / "site" / "studies" / "nested" / "featured.toml").write_text(
+        'report = "report-zero"\ndecision = "Nested study must be ignored"\n',
+        encoding="utf-8",
+    )
+    _commit_all(fields_root, "field notes links", "2026-12-03T00:00:00Z")
+    fields_report = build_benchmark_upkeep_report(fields_root)
+    families = {entry["id"]: entry for entry in fields_report["families"]}
+    reports = {entry["id"]: entry for entry in fields_report["reports"]}
+    assert "fixture-qualified" in families["zero"]["decisions"]["qualification_ids"]
+    assert families["zero"]["last_decision_informed"]["ids"] == ["fixture-qualified"]
+    assert reports["report-zero"]["decision"]["qualification_decisions"] == []
+    assert families["study/featured"]["runs"] == ["report-mixed"]
+    assert families["study/featured"]["last_decision_informed"]["ids"] == ["fixture-maintainer"]
+    assert reports["report-mixed"]["decision"]["field_notes"]["source"] == "site/studies/featured.toml"
+
+    stale = _fixture_upkeep_repo(tmp_path / "stale-field-notes")
+    stale_manifest_path = stale / "manifests" / "skill-decisions.json"
+    stale_manifest = json.loads(stale_manifest_path.read_text(encoding="utf-8"))
+    stale_manifest["skills"][0]["qualification"]["evidence"] = ["site/archive.toml#missing-note"]
+    stale_manifest_path.write_text(json.dumps(stale_manifest), encoding="utf-8")
+    _commit_all(stale, "stale fragment", "2026-12-03T00:00:00Z")
+    _cli_failure(stale, "references missing Field Notes note")
+
+    stale_study = _fixture_upkeep_repo(tmp_path / "stale-study-fragment")
+    (stale_study / "site" / "studies").mkdir(parents=True)
+    (stale_study / "site" / "studies" / "featured.toml").write_text(
+        'report = "report-zero"\ndecision = "Study"\n', encoding="utf-8"
+    )
+    stale_study_manifest_path = stale_study / "manifests" / "skill-decisions.json"
+    stale_study_manifest = json.loads(stale_study_manifest_path.read_text(encoding="utf-8"))
+    stale_study_manifest["skills"][0]["qualification"]["evidence"] = [
+        "site/studies/featured.toml#missing-fragment"
+    ]
+    stale_study_manifest_path.write_text(json.dumps(stale_study_manifest), encoding="utf-8")
+    _commit_all(stale_study, "stale study fragment", "2026-12-03T00:00:00Z")
+    _cli_failure(stale_study, "unsupported Field Notes study fragment")
+
+    freeze_existing = _fixture_upkeep_repo(tmp_path / "freeze-existing")
+    (freeze_existing / "site" / "studies").mkdir(parents=True)
+    (freeze_existing / "site" / "studies" / "freeze-existing.toml").write_text(
+        'report = "report-zero"\nsuite_disposition = "freeze"\n', encoding="utf-8"
+    )
+    _commit_all(freeze_existing, "study suite metadata", "2026-12-03T00:00:00Z")
+    frozen_existing = build_benchmark_upkeep_report(freeze_existing)
+    frozen_families = {entry["id"]: entry for entry in frozen_existing["families"]}
+    assert frozen_families["zero"]["suite_disposition"] == {
+        "value": "freeze", "source": "site/studies/freeze-existing.toml"
+    }
+
+    shallow = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth", "1", f"file://{root}", str(shallow)],
+        check=True,
+    )
+    shallow_zero = next(
+        entry for entry in build_benchmark_upkeep_report(shallow)["reports"]
+        if entry["id"] == "report-zero"
+    )
+    assert shallow_zero["development_upkeep"]["recorded_changes"]["status"] == "unknown"
+    assert "shallow" in shallow_zero["development_upkeep"]["recorded_changes"]["basis"]
+
+    merge_root = tmp_path / "merge-history"
+    (merge_root / "manifests").mkdir(parents=True)
+    manifest = _fixture_qualification_manifest()
+    (merge_root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (merge_root / "docs").mkdir()
+    (merge_root / "docs" / "SKILL_EVAL_LEDGER.md").write_text("# doc\n", encoding="utf-8")
+    merge_report = merge_root / "benchmarks" / "reports" / "merge-report"
+    merge_report.mkdir(parents=True)
+    (merge_report / "report.md").write_text("# merge report\n", encoding="utf-8")
+    _commit_all(merge_root, "initial", "2026-12-01T00:00:00Z", init=True)
+    subprocess.run(["git", "checkout", "-q", "-b", "feature"], cwd=merge_root, check=True)
+    with (merge_report / "report.md").open("a", encoding="utf-8") as handle:
+        handle.write("branch change\n")
+    _commit_all(merge_root, "branch", "2026-12-02T00:00:00Z")
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=merge_root, check=True)
+    merge_env = dict(os.environ, GIT_AUTHOR_DATE="2026-12-03T00:00:00Z", GIT_COMMITTER_DATE="2026-12-03T00:00:00Z")
+    subprocess.run(
+        ["git", "merge", "-q", "--no-ff", "feature", "-m", "merge feature"],
+        cwd=merge_root, check=True, env=merge_env,
+    )
+    merged = build_benchmark_upkeep_report(merge_root)
+    merged_entry = next(entry for entry in merged["reports"] if entry["id"] == "merge-report")
+    assert merged_entry["development_upkeep"]["recorded_changes"]["status"] == "known"
+    assert merged_entry["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
+    assert merged_entry["development_upkeep"]["recorded_changes"]["post_publication_commits"] == 1
+
+    unicode_root = tmp_path / "unicode-history"
+    (unicode_root / "configs").mkdir(parents=True)
+    (unicode_root / "configs" / "runner-café.txt").write_text("# runner\n", encoding="utf-8")
+    _commit_all(unicode_root, "unicode setup", "2026-11-30T00:00:00Z", init=True)
+    (unicode_root / "manifests").mkdir()
+    (unicode_root / "docs").mkdir()
+    manifest = _fixture_qualification_manifest()
+    (unicode_root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (unicode_root / "docs" / "SKILL_EVAL_LEDGER.md").write_text("# doc\n", encoding="utf-8")
+    unicode_report = unicode_root / "benchmarks" / "reports" / "café-report"
+    unicode_report.mkdir(parents=True)
+    (unicode_report / "report.md").write_text("# unicode\n", encoding="utf-8")
+    (unicode_root / "site").mkdir()
+    (unicode_root / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[setups]\n"café-report" = ["Runner", "configs/runner-café.txt"]\n'
+        '[[notes]]\nnumber = 1\nslug = "unicode"\ntitle = "Unicode"\ntopic = "Test"\n'
+        'decision = "Read NUL history"\ndecision_detail = "Non-ASCII paths"\n'
+        'runs = [["café-report", "Café"]]\n',
+        encoding="utf-8",
+    )
+    _commit_all(unicode_root, "unicode evidence", "2026-12-01T00:00:00Z")
+    unicode_entry = build_benchmark_upkeep_report(unicode_root)["reports"][0]
+    assert unicode_entry["recorded_at"] == {
+        "status": "known", "date": "2026-12-01", "source": "git.first_report_change_date"
+    }
+    assert unicode_entry["development_upkeep"]["recorded_changes"]["first_change_date"] == "2026-11-30"
+    assert unicode_entry["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
+
+
+def test_benchmark_upkeep_real_repository_inventory():
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report, render_benchmark_upkeep_markdown
+
+    report = build_benchmark_upkeep_report(REPO_ROOT)
+    assert report["schema_version"] == 1
+    assert report["scope"]["live_calls"] == "none"
+    assert report["scope"]["manual_entry_required"] is False
+    assert report["scope"]["revision"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+    ).strip()
+    assert report["totals"]["reports"] > 60
+    assert report["totals"]["families"] >= 18
+    reports = {entry["id"]: entry for entry in report["reports"]}
+    families = {entry["id"]: entry for entry in report["families"]}
+    assert {
+        item["id"] for item in reports["reviewer-unbounded-eval"]["decision"]["qualification_decisions"]
+    } == {"reviewer", "security-reviewer"}
+    assert reports["ui-clarity"]["decision"]["qualification_decisions"][0]["state"] == "maintainer_exception"
+    assert reports["issue-44-scope-guidance"]["last_decision_informed"]["status"] == "unknown"
+    assert families["lean-delegation"]["last_decision_informed"]["states"] == ["rejected"]
+    assert families["study/review-checklist"]["last_decision_informed"]["status"] == "text_only"
+    family_runs = [run for family in report["families"] for run in family["runs"]]
+    assert len(family_runs) == len(report["reports"])
+    assert set(family_runs) == set(reports)
+    for family in report["families"]:
+        assert family["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in family
+    for entry in report["reports"]:
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in entry
+        for relative in entry["paths"].values():
+            if relative:
+                assert (REPO_ROOT / relative).is_file()
+    markdown = render_benchmark_upkeep_markdown(report)
+    assert "Benchmark upkeep inventory" in markdown
+    assert "dependent follow-up PR" in markdown
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep"],
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(proc.stdout)["schema_version"] == 1
+
+
+def test_benchmark_upkeep_cli_is_lazy_imported_on_older_python(tmp_path: Path):
+    blocker = tmp_path / "no-tomllib"
+    blocker.mkdir()
+    (blocker / "tomllib.py").write_text(
+        'raise ModuleNotFoundError("No module named \'tomllib\'", name="tomllib")\n',
+        encoding="utf-8",
+    )
+    env = dict(os.environ, PYTHONPATH=str(blocker))
+    cli = REPO_ROOT / "bin" / "toolkit"
+    version = subprocess.run(
+        [sys.executable, str(cli), "--version"],
+        capture_output=True, text=True, env=env,
+    )
+    assert version.returncode == 0
+    assert version.stdout.startswith("toolkit ")
+    upkeep = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(REPO_ROOT)],
+        capture_output=True, text=True, env=env,
+    )
+    assert upkeep.returncode == 2
+    assert "requires Python 3.11 or newer" in upkeep.stderr
+    assert "Traceback" not in upkeep.stderr
+    assert not upkeep.stdout.strip()

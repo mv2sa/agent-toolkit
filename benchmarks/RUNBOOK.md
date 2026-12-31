@@ -78,3 +78,7 @@ For the next provider failure, start from the recorded stage. Fix setup offline 
 ## 5. Close and preserve the run
 
 Lock semantic ratings from anonymous pair packets before unblinding. Verify receipt digests, compare arms, and clear temporary credentials. Record the final decision, stop reason, measured counts, unverified costs, limits and exact commands. Keep raw payloads and private receipts out of Git. Publish only sanitized results and the evaluation method. Separate conclusions about the runner from conclusions about the treatment: a transport stop establishes neither a benchmark win nor a loss.
+
+## 6. Track upkeep and retire evidence suites
+
+Before proposing another run, inspect the derived inventory with `./bin/toolkit benchmark-upkeep --format markdown` (see [`docs/BENCHMARK_UPKEEP.md`](../docs/BENCHMARK_UPKEEP.md)). This Scope A view reuses committed reports, Field Notes and the qualification manifest from one Git revision with safe committed-evidence decoding; it is not a dashboard or manual ledger and makes no live calls. It reports inventory, frequency, development/upkeep change proxies, decisions and suite disposition metadata without accounting or recommendation interpretation. Inference accounting, regression interpretation and advisory recommendations are scoped to a dependent follow-up PR under item 6.3; no new paid runs are authorized here. Active agent effort stays explicit unknown, never zero; incomplete Git history is marked explicitly.

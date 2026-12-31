@@ -2230,3 +2230,77 @@ def test_check_delivery_state_security_and_edge_cases(tmp_path: Path, monkeypatc
     missing_res = check_delivery_state.inspect_delivery_state(tmp_path / "does-not-exist")
     assert missing_res["ok"] is False
     assert any("not a directory" in e for e in missing_res["errors"])
+
+
+def test_benchmark_upkeep_scope_a_inventory_docs_and_split_mapping():
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    doc = (REPO_ROOT / "docs" / "BENCHMARK_UPKEEP.md").read_text(encoding="utf-8")
+    for required in (
+        "benchmark-upkeep",
+        "inventory and safe decoding",
+        "Development and upkeep",
+        "Frequency",
+        "Last decision informed",
+        "Suite disposition metadata",
+        "Delivery split",
+        "Scope A",
+        "Scope B",
+        "Outstanding review-finding mapping",
+        "positive_n",
+        "calendar-valid",
+        "Gaia",
+        "regression",
+        "Python 3.11",
+        "shallow",
+        "unknown",
+        "dashboard",
+        "manual ledger",
+    ):
+        assert required.lower() in doc.lower(), f"docs/BENCHMARK_UPKEEP.md missing {required!r}"
+
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    ledger = (REPO_ROOT / "docs" / "SKILL_EVAL_LEDGER.md").read_text(encoding="utf-8")
+    backlog = (REPO_ROOT / "docs" / "BENCHMARK_BACKLOG.md").read_text(encoding="utf-8")
+    runbook = (REPO_ROOT / "benchmarks" / "RUNBOOK.md").read_text(encoding="utf-8")
+    for text in (readme, ledger, backlog, runbook):
+        assert "toolkit benchmark-upkeep" in text
+    assert "BENCHMARK_UPKEEP.md" in readme
+    assert "BENCHMARK_UPKEEP.md" in ledger and "BENCHMARK_UPKEEP.md" in backlog and "BENCHMARK_UPKEEP.md" in runbook
+
+    report = build_benchmark_upkeep_report(REPO_ROOT)
+    assert report["scope"]["live_calls"] == "none"
+    assert report["scope"]["manual_entry_required"] is False
+    assert report["scope"]["unknowns_are_null_not_zero"] is True
+    assert "follow-up" in report["scope"]["follow_up_scope"]
+    assert report["scope"]["revision"] == subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+    ).strip()
+    assert report["totals"]["reports"] == len(report["reports"])
+    assert report["totals"]["families"] == len(report["families"])
+    families = {entry["id"]: entry for entry in report["families"]}
+    reports = {entry["id"]: entry for entry in report["reports"]}
+    for entry in report["families"]:
+        for field in ("frequency", "development_upkeep", "decisions", "last_decision_informed", "suite_disposition"):
+            assert field in entry, f"family {entry['id']} missing {field}"
+        assert entry["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
+        assert entry["development_upkeep"]["active_agent_effort"]["minutes"] is None
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in entry
+    for entry in report["reports"]:
+        for relative in entry["paths"].values():
+            if relative:
+                assert (REPO_ROOT / relative).is_file()
+        linked = entry["decision"]["qualification_decisions"]
+        for item in linked:
+            assert item["state"] in {"qualified", "experimental", "maintainer_exception", "rejected", "retired"}
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in entry
+    family_runs = [run for family in report["families"] for run in family["runs"]]
+    assert len(family_runs) == len(report["reports"])
+    assert set(family_runs) == set(reports)
+    assert families["lean-delegation"]["last_decision_informed"]["states"] == ["rejected"]
+    assert families["research-skills"]["last_decision_informed"]["states"] == ["rejected"]
+    assert reports["reviewer-unbounded-eval"]["decision"]["qualification_decisions"]
+    assert reports["issue-44-scope-guidance"]["last_decision_informed"]["status"] == "unknown"
+    assert "accounting" in doc.lower() and "recommendation" in doc.lower()

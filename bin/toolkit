@@ -116,6 +116,14 @@ def main(argv: list[str] | None = None) -> int:
     p_qshow.add_argument("identifier")
     p_qual.set_defaults(qual_cmd=None, state=None, kind=None)
 
+    p_upkeep = sub.add_parser(
+        "benchmark-upkeep",
+        help="Derive benchmark upkeep, costs, frequency, decisions, regressions and savings from committed evidence",
+    )
+    p_upkeep.add_argument("--format", choices=("json", "markdown"), default="json")
+    p_upkeep.add_argument("--repo", type=Path, default=REPO_ROOT, help="Repository checkout containing benchmark evidence")
+    p_upkeep.add_argument("--rev", default="HEAD", help="Committed Git revision to inspect (default: HEAD)")
+
     p_prov = sub.add_parser(
         "provenance",
         help="Collect, validate, or locally record PR model & internal-review provenance (pr-provenance:v1)",
@@ -262,6 +270,24 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error(f"Unknown qualification subcommand {args.qual_cmd}")
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
+    elif args.cmd == "benchmark-upkeep":
+        try:
+            from lib.toolkit.benchmark_upkeep import (
+                build_benchmark_upkeep_report,
+                render_benchmark_upkeep_markdown,
+            )
+        except ModuleNotFoundError as exc:
+            if exc.name == "tomllib":
+                parser.error("benchmark-upkeep requires Python 3.11 or newer (missing tomllib)")
+            parser.error(f"benchmark-upkeep is unavailable: {exc}")
+        try:
+            upkeep = build_benchmark_upkeep_report(args.repo, rev=args.rev)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        if args.format == "markdown":
+            sys.stdout.write(render_benchmark_upkeep_markdown(upkeep))
+            return 0
+        res = upkeep
     elif args.cmd == "provenance":
         try:
             if args.prov_cmd == "validate":
