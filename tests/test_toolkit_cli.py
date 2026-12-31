@@ -719,6 +719,49 @@ def test_uninstall_preserves_a_retargeted_current_link(tmp_path: Path):
     assert (paths.opencode_config_dir / "skills/agent-maintainer").is_symlink()
 
 
+@pytest.mark.parametrize("operation", ["rollback", "install", "preview"])
+@pytest.mark.parametrize("destination", ["current", "opencode.json"])
+@pytest.mark.parametrize("replacement_kind", ["directory", "symlink"])
+def test_release_change_preserves_unexpected_replacements(
+    tmp_path: Path, operation: str, destination: str, replacement_kind: str,
+):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    initial = install_toolkit(src, paths)
+    config = paths.opencode_config_dir / "opencode.json"
+    state_before = paths.state_file.read_bytes()
+    managed_before = json.loads(state_before)["managed_links"]
+    current_before = os.readlink(paths.current_link)
+    config_before = config.read_bytes()
+    target = paths.current_link if destination == "current" else config
+    target.unlink()
+    replacement = target if replacement_kind == "directory" else tmp_path / "user-files"
+    replacement.mkdir()
+    user_file = replacement / "important.txt"
+    user_file.write_text("Keep this file.\n", encoding="utf-8")
+    if replacement_kind == "symlink":
+        target.symlink_to(replacement)
+
+    message = "ownership drift" if destination == "current" else "Unexpected replacement at the rendered config path"
+    with pytest.raises(RuntimeError, match=message):
+        if operation == "rollback":
+            rollback_toolkit(paths, initial["backup_id"])
+        else:
+            install_toolkit(src, paths, dry_run=operation == "preview", force=True)
+
+    assert user_file.read_text(encoding="utf-8") == "Keep this file.\n"
+    if replacement_kind == "symlink":
+        assert os.readlink(target) == str(replacement)
+    else:
+        assert target.is_dir() and not target.is_symlink()
+    assert paths.state_file.read_bytes() == state_before
+    assert {rel: os.readlink(paths.opencode_config_dir / rel) for rel in managed_before} == managed_before
+    if destination == "current":
+        assert config.read_bytes() == config_before
+    else:
+        assert os.readlink(paths.current_link) == current_before
+
+
 @pytest.mark.parametrize("installation_enabled", [True, False])
 def test_rollback_refuses_to_strand_a_checkout_skill_added_by_upgrade(
     tmp_path: Path, installation_enabled: bool,
