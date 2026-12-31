@@ -871,6 +871,12 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         )
     row_costs = [_trial_cost(row) for row in rows]
     row_known = [value for value in row_costs if value is not None]
+    if row_known:
+        row_priced_count: int | None = len(row_known)
+    elif rows and all(not _row_pricing_complete(row) for row in rows):
+        row_priced_count = 0
+    else:
+        row_priced_count = None
     rows_valid: int | None = None
     if rows:
         rows_valid = _trial_rows_valid(rows)
@@ -894,7 +900,11 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         arm_costs.append(value)
     arm_known = [value for value in arm_costs if value is not None]
     arm_priced: int | None = None
-    if arms_leaves and all(attempt is not None for attempt in arm_attempts):
+    if (
+        arms_leaves
+        and arm_known
+        and all(attempt is not None for attempt in arm_attempts)
+    ):
         arm_priced = sum(
             attempt for leaf, attempt, value in zip(arms_leaves, arm_attempts, arm_costs)
             if attempt is not None and value is not None and _row_pricing_complete(leaf)
@@ -1083,7 +1093,11 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             None if track2_unmatched_priced_row else
             len(author_known) if track2_scope is not None or author_known else 0
         )
-        if t1_covered is not None and t2_covered is not None:
+        if (
+            (t1_known or author_known)
+            and t1_covered is not None
+            and t2_covered is not None
+        ):
             track_priced_total = min(t1_covered + t2_covered, track_total_attempts) if track_total_attempts is not None else t1_covered + t2_covered
         if t1_known or author_known:
             complete = t1_complete and author_complete
@@ -1301,11 +1315,12 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                     break
             if (
                 priced is None
+                and row_priced_count is not None
                 and rows_scope is not None
                 and rows_scope == attempted
                 and rows_scope == grand_scope
             ):
-                priced = len(row_known)
+                priced = row_priced_count
         else:
             complete_row_pricing = rows and len(row_known) == len(rows)
             for value, scope in (

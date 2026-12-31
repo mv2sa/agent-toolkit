@@ -3577,12 +3577,59 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
                     {"outcome": "pass", "cost_usd": 1.0},
                     {"outcome": "pass", "telemetry_ok": False},
                 ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
             },
             "grand-total-zero-priced-rows": {
                 "grand_total_billed_usd": 0.0,
                 "trials": [
                     {"outcome": "pass", "telemetry_ok": False},
                     {"outcome": "fail", "unpriced_models": ["provider/model"]},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-full-priced-rows-costless-arm": {
+                "grand_total_billed_usd": 9.0,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 0.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-costless-arm-no-rows": {
+                "grand_total_billed_usd": 9.0,
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
+            "grand-total-genuine-zero-arm-pricing": {
+                "grand_total_billed_usd": 9.0,
+                "arms": {
+                    "treatment": {
+                        "total_attempts": 2, "scored": 2, "total_billed_usd": 0.0,
+                    },
+                },
+            },
+            "grand-total-missing-row-pricing": {
+                "grand_total_billed_usd": 9.0,
+                "trials": [
+                    {"outcome": "pass"},
+                    {"outcome": "fail"},
+                ],
+            },
+            "grand-total-track1-costless-arm": {
+                "grand_total_billed_usd": 9.0,
+                "track1_by_arm": {"a": {"total_attempts": 2, "valid_n": 2}},
+                "track2_by_arm": {},
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
+                ],
+            },
+            "grand-total-track2-costless-arm": {
+                "grand_total_billed_usd": 9.0,
+                "track1_by_arm": {},
+                "track2_by_arm": {"a": {"total_attempts": 2, "valid_n": 2}},
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "fail", "cost_usd": 2.0},
                 ],
             },
             "grand-total-row-scope-mismatch": {
@@ -3592,6 +3639,7 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
                     {"outcome": "pass", "cost_usd": 3.0},
                     {"outcome": "fail", "cost_usd": 5.0},
                 ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
             },
             "grand-total-missing-row-scope": {
                 "grand_total_billed_usd": 8.0,
@@ -3645,18 +3693,68 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     assert grand_mixed_pricing["counts"] == {
         "declared": None, "attempted": 2, "valid": 2, "priced": 1,
     }
+    assert grand_mixed_pricing["estimated_usd"] == 4.0
+    assert grand_mixed_pricing["basis"] == "summary.grand_total_billed_usd"
     grand_zero_pricing = counts_reports["grand-total-zero-priced-rows"]["inference"]
     assert grand_zero_pricing["counts"] == {
         "declared": None, "attempted": 2, "valid": 2, "priced": 0,
     }
+    assert grand_zero_pricing["estimated_usd"] == 0.0
+    assert grand_zero_pricing["basis"] == "summary.grand_total_billed_usd"
+    grand_full_costless_arm = counts_reports[
+        "grand-total-full-priced-rows-costless-arm"
+    ]["inference"]
+    assert grand_full_costless_arm["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 2,
+    }
+    assert grand_full_costless_arm["estimated_usd"] == 9.0
+    assert grand_full_costless_arm["basis"] == "summary.grand_total_billed_usd"
+    costless_arm_without_rows = counts_reports[
+        "grand-total-costless-arm-no-rows"
+    ]["inference"]
+    assert costless_arm_without_rows["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": None,
+    }
+    assert costless_arm_without_rows["estimated_usd"] == 9.0
+    assert costless_arm_without_rows["basis"] == "summary.grand_total_billed_usd"
+    genuine_zero_arm = counts_reports[
+        "grand-total-genuine-zero-arm-pricing"
+    ]["inference"]
+    assert genuine_zero_arm["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 2,
+    }
+    assert genuine_zero_arm["estimated_usd"] == 9.0
+    assert genuine_zero_arm["basis"] == "summary.grand_total_billed_usd"
+    missing_row_pricing = counts_reports[
+        "grand-total-missing-row-pricing"
+    ]["inference"]
+    assert missing_row_pricing["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": None,
+    }
+    assert missing_row_pricing["estimated_usd"] == 9.0
+    assert missing_row_pricing["basis"] == "summary.grand_total_billed_usd"
+    for track_id in (
+        "grand-total-track1-costless-arm",
+        "grand-total-track2-costless-arm",
+    ):
+        track_count_conflict = counts_reports[track_id]["inference"]
+        assert track_count_conflict["counts"] == {
+            "declared": None, "attempted": 2, "valid": 2, "priced": 2,
+        }
+        assert track_count_conflict["estimated_usd"] == 9.0
+        assert track_count_conflict["basis"] == "summary.grand_total_billed_usd"
     mismatched_grand_scope = counts_reports["grand-total-row-scope-mismatch"]["inference"]
     assert mismatched_grand_scope["counts"] == {
         "declared": 3, "attempted": 2, "valid": 2, "priced": None,
     }
+    assert mismatched_grand_scope["estimated_usd"] == 8.0
+    assert mismatched_grand_scope["basis"] == "summary.grand_total_billed_usd"
     missing_grand_scope = counts_reports["grand-total-missing-row-scope"]["inference"]
     assert missing_grand_scope["counts"] == {
         "declared": None, "attempted": None, "valid": None, "priced": None,
     }
+    assert missing_grand_scope["estimated_usd"] == 8.0
+    assert missing_grand_scope["basis"] == "summary.grand_total_billed_usd"
 
     nested = _tiny_upkeep_root(tmp_path / "nested", {"parent": {"model": "provider/m#high"}, "parent/child": None})
     nested_report = build_benchmark_upkeep_report(nested)
