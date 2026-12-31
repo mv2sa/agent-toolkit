@@ -1561,7 +1561,21 @@ def _fixture_upkeep_repo(root: Path, *, with_git: bool = True) -> Path:
         json.dumps(
             {
                 "timestamp": "2026-12-01T18:00:00Z",
-                "arms": {"treatment": {"total_billed_usd": 1.5, "scored": 2, "passes": 2}},
+                "estimated_savings_usd": 0.00002,
+                "arms": {"treatment": {"total_billed_usd": 0.00001, "scored": 2, "passes": 2}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    report_mixed = reports / "report-mixed"
+    report_mixed.mkdir(parents=True)
+    (report_mixed / "report.md").write_text("# mixed\n", encoding="utf-8")
+    (report_mixed / "summary.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-01T20:00:00Z",
+                "trials": [{"billed_usd": 0.25}, {"outcome": "pass"}],
+                "arms": {"treatment": {"total_billed_usd": 5.0, "scored": 2, "passes": 2}},
             }
         ),
         encoding="utf-8",
@@ -1570,12 +1584,15 @@ def _fixture_upkeep_repo(root: Path, *, with_git: bool = True) -> Path:
         directory = reports / name
         directory.mkdir(parents=True)
         (directory / "report.md").write_text(f"# {name}\n", encoding="utf-8")
+    (root / "benchmarks" / "scripts").mkdir(parents=True)
+    (root / "benchmarks" / "scripts" / "shared.py").write_text("# shared runner\n", encoding="utf-8")
 
     (root / "site").mkdir(parents=True, exist_ok=True)
     archive = """published = 2026-12-30
 revision = "0000000000000000000000000000000000000000"
 
 [setups]
+"report-rejected" = ["Shared runner", "benchmarks/scripts/shared.py"]
 
 [[notes]]
 number = 1
@@ -1616,11 +1633,14 @@ runs = [["report-rejected", "Rejected"]]
     (root / "site" / "archive.toml").write_text(archive, encoding="utf-8")
 
     if with_git:
+        env0 = dict(os.environ, GIT_AUTHOR_DATE="2026-11-30T00:00:00Z", GIT_COMMITTER_DATE="2026-11-30T00:00:00Z")
         env1 = dict(os.environ, GIT_AUTHOR_DATE="2026-12-01T00:00:00Z", GIT_COMMITTER_DATE="2026-12-01T00:00:00Z")
         env2 = dict(os.environ, GIT_AUTHOR_DATE="2026-12-02T00:00:00Z", GIT_COMMITTER_DATE="2026-12-02T00:00:00Z")
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env1)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env0)
         subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
         subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
+        subprocess.run(["git", "add", "benchmarks/scripts/shared.py"], cwd=root, check=True, env=env0)
+        subprocess.run(["git", "commit", "-qm", "shared runner before reports"], cwd=root, check=True, env=env0)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env1)
         subprocess.run(["git", "commit", "-qm", "initial evidence"], cwd=root, check=True, env=env1)
         with (report_zero / "report.md").open("a", encoding="utf-8") as handle:
@@ -1639,14 +1659,15 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert report["read_only"] is True
     assert report["scope"]["live_calls"] == "none"
     assert report["scope"]["unknowns_are_null_not_zero"] is True
-    assert report["totals"]["reports"] == 5
-    assert report["totals"]["families"] == 5
+    assert report["totals"]["reports"] == 6
+    assert report["totals"]["families"] == 6
 
     by_id = {entry["id"]: entry for entry in report["reports"]}
     assert set(by_id) == {
         "report-zero",
         "report-unknown",
         "report-maintainer",
+        "report-mixed",
         "report-rejected",
         "report-unlinked",
     }
@@ -1678,14 +1699,26 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
 
     maintainer = by_id["report-maintainer"]
     assert maintainer["inference"]["status"] == "known"
-    assert maintainer["inference"]["estimated_usd"] == 1.5
+    assert maintainer["inference"]["estimated_usd"] == 0.00001
     assert maintainer["inference"]["trials"] == 2
+    assert maintainer["estimated_savings"]["usd"] == 0.00002
     assert maintainer["regressions_caught"]["count"] == 1
     assert maintainer["disposition"]["action"] == "reassess_bounded"
+
+    mixed = by_id["report-mixed"]
+    assert mixed["inference"]["status"] == "known"
+    assert mixed["inference"]["estimated_usd"] == 5.0
+    assert mixed["inference"]["basis"] == "sum(arms[].total_billed_usd)"
+    assert mixed["inference"]["trials"] == 2
+    assert mixed["disposition"]["action"] == "needs_decision_link"
 
     rejected = by_id["report-rejected"]
     assert rejected["inference"]["status"] == "unknown"
     assert rejected["inference"]["estimated_usd"] is None
+    assert rejected["recorded_at"] == {
+        "status": "known", "date": "2026-12-01", "source": "git.first_report_change_date"
+    }
+    assert rejected["development_upkeep"]["recorded_changes"]["first_change_date"] == "2026-11-30"
     assert rejected["regressions_caught"]["status"] == "known"
     assert rejected["regressions_caught"]["count"] == 2
     assert rejected["disposition"]["action"] == "freeze_evidence"
@@ -1699,31 +1732,37 @@ def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(
     assert unlinked["disposition"]["action"] == "needs_decision_link"
 
     totals = report["totals"]
-    assert totals["inference"]["reports_with_recorded_total"] == 2
-    assert totals["inference"]["reports_with_unknown_total"] == 3
-    assert totals["inference"]["estimated_usd_where_recorded"] == 1.5
-    assert totals["inference"]["explicit_zero_cost_reports"] == ["report-zero"]
-    assert set(totals["inference"]["unknown_cost_reports"]) == {
-        "report-unknown",
-        "report-rejected",
-        "report-unlinked",
+    inference = totals["inference"]
+    assert inference["reports_with_known_total"] == 3
+    assert inference["reports_with_partial_total"] == 0
+    assert inference["reports_with_unknown_total"] == 3
+    assert inference["known_estimated_usd"] == 5.00001
+    assert inference["partial_recorded_usd"] is None
+    assert inference["explicit_zero_cost_reports"] == ["report-zero"]
+    assert set(inference["partial_cost_reports"]) == set()
+    assert set(inference["unknown_cost_reports"]) == {"report-unknown", "report-rejected", "report-unlinked"}
+    assert inference["trials_where_recorded"] == 7
+    assert set(inference["reports_with_trials"]) == {
+        "report-maintainer", "report-mixed", "report-zero", "report-unknown"
     }
-    assert totals["estimated_savings"]["known_reports"] == 1
+    assert totals["estimated_savings"]["known_reports"] == 2
     assert totals["estimated_savings"]["unknown_reports"] == 4
-    assert totals["estimated_savings"]["recorded_usd"] == 0.0
+    assert totals["estimated_savings"]["recorded_usd"] == 0.00002
     assert totals["estimated_savings"]["explicit_zero_savings_reports"] == ["report-zero"]
     assert totals["report_dispositions"] == {
         "keep_evidence": 1,
         "reassess_bounded": 2,
         "freeze_evidence": 1,
-        "needs_decision_link": 1,
+        "needs_decision_link": 2,
     }
     assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
 
     markdown = render_benchmark_upkeep_markdown(report)
     assert "Benchmark upkeep summary" in markdown
     assert "| zero | keep_evidence |" in markdown and "$0.0000" in markdown
+    assert "| maintainer | reassess_bounded |" in markdown and "$0.000010" in markdown
     assert "| unknown | reassess_bounded |" in markdown and "unknown" in markdown
+    assert "3 complete reports; 0 partial reports" in markdown
     assert "freeze_evidence" in markdown and "needs_decision_link" in markdown
     assert "No live calls" in markdown
 
@@ -1754,6 +1793,18 @@ def test_benchmark_upkeep_fails_closed_and_handles_missing_git(tmp_path: Path):
     assert zero["development_upkeep"]["recorded_changes"]["status"] == "unknown"
     assert zero["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] is None
     assert report["totals"]["development_upkeep"]["families_with_git_change_proxy"] == 0
+
+    for label, bad_evidence in (
+        ("missing-dir", "benchmarks/reports/missing-report/report.md"),
+        ("missing-file", "benchmarks/reports/report-zero/missing.md"),
+    ):
+        broken_evidence = _fixture_upkeep_repo(tmp_path / label)
+        manifest_path = broken_evidence / "manifests" / "skill-decisions.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["skills"][0]["qualification"]["evidence"] = [bad_evidence]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="references missing evidence file"):
+            build_benchmark_upkeep_report(broken_evidence)
 
     cli = REPO_ROOT / "bin" / "toolkit"
     missing = subprocess.run(
@@ -1788,6 +1839,96 @@ def test_benchmark_upkeep_fails_closed_and_handles_missing_git(tmp_path: Path):
     )
     assert missing_report.returncode == 2
     assert "references missing report" in missing_report.stderr
+
+
+def _tiny_upkeep_root(root: Path, summaries: dict[str, dict | None]) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "manifests").mkdir()
+    manifest = _fixture_qualification_manifest()
+    for collection in ("skills", "agents", "mcp_servers"):
+        for entry in manifest[collection]:
+            entry["qualification"]["evidence"] = ["docs/SKILL_EVAL_LEDGER.md"]
+    (root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "docs").mkdir()
+    (root / "docs" / "SKILL_EVAL_LEDGER.md").write_text("# doc\n", encoding="utf-8")
+    for name, summary in summaries.items():
+        directory = root / "benchmarks" / "reports" / name
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text("# report\n", encoding="utf-8")
+        if summary is not None:
+            (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    return root
+
+
+def test_benchmark_upkeep_partial_costs_trials_and_same_day_family_decisions(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report, render_benchmark_upkeep_markdown
+
+    partial = _tiny_upkeep_root(
+        tmp_path / "partial",
+        {"partial-zero": {"trials": [{"billed_usd": 0.0}, {"outcome": "pass"}]}},
+    )
+    report = build_benchmark_upkeep_report(partial)
+    entry = report["reports"][0]
+    assert entry["inference"]["status"] == "partial"
+    assert entry["inference"]["estimated_usd"] == 0.0
+    inference = report["totals"]["inference"]
+    assert inference["reports_with_known_total"] == 0
+    assert inference["reports_with_partial_total"] == 1
+    assert inference["partial_recorded_usd"] == 0.0
+    assert inference["explicit_zero_cost_reports"] == []
+    assert inference["partial_cost_reports"] == ["partial-zero"]
+    assert inference["unknown_cost_reports"] == []
+    md = render_benchmark_upkeep_markdown(report)
+    assert "0 complete reports; 1 partial reports record $0.0000 subtotal" in md
+
+    all_unknown = _tiny_upkeep_root(tmp_path / "unknown-trials", {"only": {"model": "provider/m#high"}})
+    report_unknown = build_benchmark_upkeep_report(all_unknown)
+    assert report_unknown["reports"][0]["inference"]["trials"] is None
+    assert report_unknown["families"][0]["inference"]["trials"] is None
+    assert report_unknown["totals"]["inference"]["trials_where_recorded"] is None
+
+    zero_trials = _tiny_upkeep_root(tmp_path / "zero-trials", {"only": {"total_trials": 0}})
+    report_zero = build_benchmark_upkeep_report(zero_trials)
+    assert report_zero["reports"][0]["inference"]["trials"] == 0
+    assert report_zero["families"][0]["inference"]["trials"] == 0
+    assert report_zero["totals"]["inference"]["trials_where_recorded"] == 0
+
+    same_day = tmp_path / "same-day"
+    (same_day / "manifests").mkdir(parents=True)
+    manifest = _fixture_qualification_manifest()
+    manifest["agents"], manifest["mcp_servers"] = [], []
+    manifest["skills"] = manifest["skills"][:2]
+    summaries = {
+        "alpha": {"timestamp": "2026-12-01T00:00:00Z", "arms": {"a": {"total_billed_usd": 1.0, "scored": 1}}},
+        "beta": {"arms": {"a": {"total_billed_usd": 2.0, "scored": 1}}},
+    }
+    for name, entry in zip(("alpha", "beta"), manifest["skills"]):
+        entry["id"] = name
+        entry["qualification"]["evidence"] = [f"benchmarks/reports/{name}/report.md"]
+        directory = same_day / "benchmarks" / "reports" / name
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text("# report\n", encoding="utf-8")
+        (directory / "summary.json").write_text(json.dumps(summaries[name]), encoding="utf-8")
+    (same_day / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (same_day / "site").mkdir()
+    (same_day / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "same"\ntitle = "Same"\ntopic = "Test"\n'
+        'decision = "Grouped"\ndecision_detail = "Same day"\n'
+        'runs = [["alpha", "Alpha"], ["beta", "Beta"]]\n',
+        encoding="utf-8",
+    )
+    same_report = build_benchmark_upkeep_report(same_day)
+    family = same_report["families"][0]
+    last = family["last_decision_informed"]
+    assert last["status"] == "known" and last["date"] == "2026-12-30"
+    assert last["ids"] == ["alpha", "beta"]
+    assert last["states"] == ["maintainer_exception", "qualified"]
+    assert family["estimated_savings"]["latest_recorded_run_cost"] == {
+        "report": "alpha", "usd": 1.0, "status": "known"
+    }
+    assert family["inference"]["known_estimated_usd"] == 3.0
+    assert family["inference"]["partial_recorded_usd"] is None
 
 
 def test_benchmark_upkeep_real_repository_evidence_and_cli():
@@ -1845,7 +1986,7 @@ def test_benchmark_upkeep_real_repository_evidence_and_cli():
     assert families["milestone-handoff"]["disposition"]["action"] == "keep_evidence"
 
     totals = report["totals"]
-    assert totals["inference"]["estimated_usd_where_recorded"] is not None
+    assert totals["inference"]["known_estimated_usd"] is not None
     assert totals["inference"]["reports_with_unknown_total"] > 0
     assert totals["estimated_savings"]["known_reports"] + totals["estimated_savings"]["unknown_reports"] == totals["reports"]
     assert totals["development_upkeep"]["active_agent_effort_recorded"] is False

@@ -95,6 +95,12 @@ def _qualification_links(root: Path, report_ids: set[str]) -> dict[str, list[dic
             }
             for ref in q["evidence"]:
                 path = ref.split("#", 1)[0]
+                if not path or "://" in path:
+                    continue
+                if not (root / path).is_file():
+                    raise ValueError(
+                        f"qualification {kind} {entry['id']!r} references missing evidence file: {path}"
+                    )
                 if not path.startswith("benchmarks/reports/"):
                     continue
                 parts = path.removeprefix("benchmarks/reports/").split("/")
@@ -154,9 +160,14 @@ def _load_decisions(root: Path, report_ids: list[str]) -> tuple[dict[str, dict[s
                 }
                 setup = setups.get(run_id)
                 if isinstance(setup, list) and len(setup) == 2:
+                    setup_path = setup[1]
+                    if not isinstance(setup_path, str) or not (root / setup_path).is_file():
+                        raise ValueError(
+                            f"site/archive.toml setup for {run_id!r} references missing path: {setup_path!r}"
+                        )
                     reports[run_id]["setup"] = {
                         "label": setup[0],
-                        "path": setup[1],
+                        "path": setup_path,
                         "source": "site/archive.toml#setups",
                     }
 
@@ -178,11 +189,12 @@ def _load_decisions(root: Path, report_ids: list[str]) -> tuple[dict[str, dict[s
                 "topic": study.get("topic"),
             }
             runner = study.get("runner")
-            setup = (
-                {"label": "Evaluation runner", "path": f"benchmarks/scripts/{runner}", "source": source}
-                if isinstance(runner, str) and runner
-                else None
-            )
+            setup = None
+            if isinstance(runner, str) and runner:
+                runner_path = f"benchmarks/scripts/{runner}"
+                if not (root / runner_path).is_file():
+                    raise ValueError(f"{source} references missing runner: {runner_path}")
+                setup = {"label": "Evaluation runner", "path": runner_path, "source": source}
             if report_id in reports:
                 for key, value in decision.items():
                     if key in {"text", "detail", "source", "published"} and not reports[report_id].get(key):
@@ -302,15 +314,15 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         result["notes"].append("summary.json is missing; no machine-readable inference fields")
         return result
 
-    cost: float | None = None
-    status = "unknown"
-    basis: str | None = None
-    trials: int | None = None
+    choices: list[dict[str, Any]] = []
     notes: list[str] = []
+    trials: int | None = None
 
-    def set_cost(amount: float, new_status: str, new_basis: str) -> None:
-        nonlocal cost, status, basis
-        cost, status, basis = round(float(amount), 4), new_status, new_basis
+    def add_choice(amount: float, new_status: str, new_basis: str, extra: list[str] | None = None) -> None:
+        choices.append({
+            "status": new_status, "estimated_usd": float(amount), "basis": new_basis,
+            "notes": list(extra or []),
+        })
 
     if isinstance(summary, list):
         rows = [row for row in summary if isinstance(row, dict)]
@@ -318,16 +330,17 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         values = [_num(row.get("estimated_usd")) for row in rows]
         known = [value for value in values if value is not None]
         if rows and len(known) == len(rows):
-            set_cost(sum(values), "known", "sum(rows.estimated_usd)")
+            add_choice(sum(values), "known", "sum(rows.estimated_usd)")
         elif known:
-            set_cost(sum(known), "partial", "partial sum(rows.estimated_usd)")
-            notes.append(f"{len(rows) - len(known)} rows have no estimated_usd")
+            add_choice(sum(known), "partial", "partial sum(rows.estimated_usd)", [
+                f"{len(rows) - len(known)} rows have no estimated_usd"
+            ])
     elif isinstance(summary, dict):
         grand = _num(summary.get("grand_total_billed_usd"))
         if grand is not None:
-            set_cost(grand, "known", "summary.grand_total_billed_usd")
+            add_choice(grand, "known", "summary.grand_total_billed_usd")
         track1, track2 = summary.get("track1_by_arm"), summary.get("track2_by_arm")
-        if cost is None and isinstance(track1, dict) and isinstance(track2, dict):
+        if isinstance(track1, dict) and isinstance(track2, dict):
             values = [
                 _num(arm.get(key))
                 for collection, key in ((track1, "total_billed_usd"), (track2, "total_combined_usd"))
@@ -335,9 +348,9 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             ]
             known = [value for value in values if value is not None]
             if values and len(known) == len(values):
-                set_cost(sum(known), "known", "sum(track1.total_billed_usd + track2.total_combined_usd)")
+                add_choice(sum(known), "known", "sum(track1.total_billed_usd + track2.total_combined_usd)")
             elif known:
-                set_cost(sum(known), "partial", "partial sum(track1/track2 totals)")
+                add_choice(sum(known), "partial", "partial sum(track1/track2 totals)")
             counts = [_num(arm.get("valid_n")) for c in (track1, track2) for arm in c.values() if isinstance(arm, dict)]
             if counts and all(value is not None for value in counts):
                 trials = int(sum(counts))
@@ -350,12 +363,13 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             trials = trials if trials is not None else len(rows)
             values = [_trial_cost(row) for row in rows]
             known = [value for value in values if value is not None]
-            if cost is None and known:
+            if known:
                 if len(known) == len(rows):
-                    set_cost(sum(known), "known", "sum(trials[].billed_usd/cost_usd)")
+                    add_choice(sum(known), "known", "sum(trials[].billed_usd/cost_usd)")
                 else:
-                    set_cost(sum(known), "partial", "partial sum(trials[].billed_usd/cost_usd)")
-                    notes.append(f"{len(rows) - len(known)} trial rows have no cost field")
+                    add_choice(sum(known), "partial", "partial sum(trials[].billed_usd/cost_usd)", [
+                        f"{len(rows) - len(known)} trial rows have no cost field"
+                    ])
 
         if trials is None:
             total_trials = _num(summary.get("total_trials"))
@@ -371,7 +385,7 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                     trials = int(ca + he)
 
         leaves = _arm_leaves(summary.get("arms"))
-        if cost is None and leaves:
+        if leaves:
             values: list[float | None] = []
             used_key: str | None = None
             for leaf in leaves:
@@ -381,10 +395,11 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 values.append(value)
             known = [value for value in values if value is not None]
             if values and len(known) == len(values):
-                set_cost(sum(known), "known", f"sum(arms[].{used_key})")
+                add_choice(sum(known), "known", f"sum(arms[].{used_key})")
             elif known:
-                set_cost(sum(known), "partial", f"partial sum(arms[].{used_key})")
-                notes.append(f"{len(values) - len(known)} arms have no total cost")
+                add_choice(sum(known), "partial", f"partial sum(arms[].{used_key})", [
+                    f"{len(values) - len(known)} arms have no total cost"
+                ])
             else:
                 derived: list[float] = []
                 for leaf in leaves:
@@ -394,8 +409,9 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                         break
                     derived.append(avg * count)
                 if derived:
-                    set_cost(sum(derived), "known", "derived: sum(arms[].avg_cost_usd x trials)")
-                    notes.append("total cost derived from reported per-arm averages; not an invoice")
+                    add_choice(sum(derived), "known", "derived: sum(arms[].avg_cost_usd x trials)", [
+                        "total cost derived from reported per-arm averages; not an invoice"
+                    ])
         if trials is None and leaves:
             counts = [_arm_count(leaf) for leaf in leaves]
             if counts and all(value is not None for value in counts):
@@ -411,15 +427,27 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 notes.append("trials counted from recorded stage slots, which include invalid/timeout slots")
         unpriced = summary.get("unpriced_trigger_attempts")
         if isinstance(unpriced, list) and unpriced:
-            notes.append(f"{len(unpriced)} trigger attempt(s) are explicitly unpriced")
-            if status == "known":
-                status = "partial"
+            unpriced_note = f"{len(unpriced)} trigger attempt(s) are explicitly unpriced"
+            arm_choices = [choice for choice in choices if choice["basis"].startswith(("sum(arms", "partial sum(arms", "derived:"))]
+            for choice in arm_choices:
+                choice["notes"].append(unpriced_note)
+                if choice["status"] == "known":
+                    choice["status"] = "partial"
         if isinstance(summary.get("cost_basis"), str):
             notes.append(str(summary["cost_basis"]))
-        if cost is None and _num(summary.get("all_attempts_cost_per_pass_usd")) is not None:
+        if not choices and _num(summary.get("all_attempts_cost_per_pass_usd")) is not None:
             notes.append("cost per pass is recorded, but no total inference cost is recorded")
 
-    result.update({"status": status, "estimated_usd": cost, "trials": trials, "basis": basis, "notes": notes})
+    complete = [choice for choice in choices if choice["status"] == "known"]
+    chosen = complete[0] if complete else (choices[0] if choices else None)
+    if chosen is not None:
+        notes.extend(chosen["notes"])
+        result.update({
+            "status": chosen["status"], "estimated_usd": chosen["estimated_usd"],
+            "basis": chosen["basis"],
+        })
+    result["trials"] = trials
+    result["notes"] = notes
     return result
 
 
@@ -430,7 +458,7 @@ def _savings(summary: Any) -> dict[str, Any]:
                 value = _num(summary[key])
                 return {
                     "status": "known" if value is not None else "unknown",
-                    "usd": round(value, 4) if value is not None else None,
+                    "usd": float(value) if value is not None else None,
                     "basis": f"summary.{key}",
                     "reason": None if value is not None else "summary records the savings field as unknown or non-numeric",
                 }
@@ -509,12 +537,14 @@ def _git_history(root: Path) -> list[dict[str, Any]] | None:
 
 
 def _changes(commits: list[dict[str, Any]] | None, reports: list[str], runners: list[str]) -> dict[str, Any]:
+    empty = {
+        "status": "unknown", "commits_touching_evidence": None, "post_publication_commits": None,
+        "first_change_date": None, "last_change_date": None,
+        "first_report_change_date": None, "last_report_change_date": None,
+        "basis": "git history unavailable; no change proxy recorded",
+    }
     if commits is None:
-        return {
-            "status": "unknown", "commits_touching_evidence": None, "post_publication_commits": None,
-            "first_change_date": None, "last_change_date": None,
-            "basis": "git history unavailable; no change proxy recorded",
-        }
+        return empty
     prefixes = [f"{path.rstrip('/')}/" for path in reports]
     runner_set = {path for path in runners if path.startswith("benchmarks/")}
 
@@ -531,12 +561,9 @@ def _changes(commits: list[dict[str, Any]] | None, reports: list[str], runners: 
         if touches_report(commit) or any(change in runner_set for change in commit["paths"])
     ]
     if not touched:
-        return {
-            "status": "unknown", "commits_touching_evidence": None, "post_publication_commits": None,
-            "first_change_date": None, "last_change_date": None,
-            "basis": "no git history matched the evidence paths",
-        }
+        return {**empty, "basis": "no git history matched the evidence paths"}
     dates = sorted(commit["date"] for commit in touched if commit["date"])
+    report_dates = sorted(commit["date"] for commit in report_commits if commit["date"])
     first_report_at = min((commit["committed_at"] for commit in report_commits), default=None)
     post = (
         sum(1 for commit in touched if commit["committed_at"] > first_report_at)
@@ -546,7 +573,9 @@ def _changes(commits: list[dict[str, Any]] | None, reports: list[str], runners: 
         "status": "known", "commits_touching_evidence": len(touched), "post_publication_commits": post,
         "first_change_date": dates[0] if dates else None,
         "last_change_date": dates[-1] if dates else None,
-        "basis": "git commits touching committed report files and archived benchmark paths; proxy only",
+        "first_report_change_date": report_dates[0] if report_dates else None,
+        "last_report_change_date": report_dates[-1] if report_dates else None,
+        "basis": "git commits touching committed report files and archived benchmark paths; report dates are separate from runner history",
     }
 
 
@@ -585,23 +614,30 @@ def _disposition(states: set[str], has_decision: bool) -> dict[str, Any]:
 
 
 def _aggregate_inference(entries: list[dict[str, Any]], ids: list[str]) -> dict[str, Any]:
-    known, partial, unknown, missing_trials = [], [], [], []
-    total, any_cost, trials = 0.0, False, 0
+    known, partial, unknown, missing_trials, with_trials = [], [], [], [], []
+    known_total, partial_total, any_known, any_partial, trials = 0.0, 0.0, False, False, 0
     for report_id, entry in zip(ids, entries):
         inf = entry["inference"]
         (known if inf["status"] == "known" else partial if inf["status"] == "partial" else unknown).append(report_id)
         if inf["estimated_usd"] is not None:
-            total += inf["estimated_usd"]
-            any_cost = True
+            if inf["status"] == "known":
+                known_total += inf["estimated_usd"]
+                any_known = True
+            elif inf["status"] == "partial":
+                partial_total += inf["estimated_usd"]
+                any_partial = True
         if inf["trials"] is not None:
             trials += inf["trials"]
+            with_trials.append(report_id)
         else:
             missing_trials.append(report_id)
     status = "known" if known and not partial and not unknown else "partial" if known or partial else "unknown"
     return {
-        "status": status, "estimated_usd": round(total, 4) if any_cost else None,
-        "trials": trials if trials else None, "known_reports": known, "partial_reports": partial,
+        "status": status, "known_estimated_usd": known_total if any_known else None,
+        "partial_recorded_usd": partial_total if any_partial else None,
+        "trials": trials if with_trials else None, "known_reports": known, "partial_reports": partial,
         "unknown_reports": unknown, "reports_without_trials": missing_trials,
+        "reports_with_trials": with_trials,
         "basis": "sum of committed report inference totals where machine-readable; token-priced estimates are not invoices",
     }
 
@@ -625,8 +661,10 @@ def _report_entry(
     ):
         runner_path = "benchmarks/scripts/run_bench.py"
     changes = _changes(commits, [f"benchmarks/reports/{report_id}"], [runner_path] if runner_path else [])
-    if recorded_at["status"] == "unknown" and changes["first_change_date"]:
-        recorded_at = {"status": "known", "date": changes["first_change_date"], "source": "git.first_change_date"}
+    if recorded_at["status"] == "unknown" and changes["first_report_change_date"]:
+        recorded_at = {
+            "status": "known", "date": changes["first_report_change_date"], "source": "git.first_report_change_date"
+        }
     states = {item["state"] for item in linked}
     notes = (
         {
@@ -688,33 +726,19 @@ def _family_entry(
                 entry["reports"].append(member["id"])
     reg_list = sorted(reg_items.values(), key=lambda item: json.dumps(item, sort_keys=True))
     reg_status = "partial" if regression_unknown and reg_list else "unknown" if regression_unknown else "known"
-    latest = None
-    for member in members:
-        last = member["last_decision_informed"]
-        if last["status"] == "known" and last["date"] and (latest is None or last["date"] > latest["date"]):
-            latest = last
-    last_decision = (
-        {
-            "status": "known", "date": latest["date"], "source": "manifests/skill-decisions.json",
-            "states": latest["states"], "ids": latest["ids"],
-            "text": notes.get("text") if isinstance(notes, dict) else latest.get("text"),
+    last_decision = _last_decision(linked, notes)
+    dated_costs = [
+        member for member in members
+        if member["recorded_at"]["date"] and member["inference"]["estimated_usd"] is not None
+    ]
+    latest_cost = None
+    if dated_costs:
+        latest_member = max(dated_costs, key=lambda member: (member["recorded_at"]["date"], member["id"]))
+        latest_cost = {
+            "report": latest_member["id"],
+            "usd": latest_member["inference"]["estimated_usd"],
+            "status": latest_member["inference"]["status"],
         }
-        if latest else
-        {
-            "status": "text_only", "date": None, "source": notes.get("source"),
-            "states": [], "ids": [], "text": notes.get("text"),
-        }
-        if isinstance(notes, dict) and notes.get("text") else
-        {"status": "unknown", "date": None, "source": None, "states": [], "ids": [], "text": None}
-    )
-    latest_cost = next(
-        (
-            {"report": m["id"], "usd": m["inference"]["estimated_usd"], "status": m["inference"]["status"]}
-            for m in sorted(members, key=lambda x: (x["recorded_at"]["date"] or "9999-99-99", x["id"]), reverse=True)
-            if m["inference"]["estimated_usd"] is not None
-        ),
-        None,
-    )
     savings_known = [m for m in members if m["estimated_savings"]["status"] == "known"]
     savings_status = "unknown" if not savings_known else "known" if len(savings_known) == len(members) else "partial"
     return {
@@ -748,7 +772,7 @@ def _family_entry(
         },
         "estimated_savings": {
             "status": savings_status,
-            "usd": round(sum(m["estimated_savings"]["usd"] for m in savings_known), 4) if savings_known else None,
+            "usd": sum(m["estimated_savings"]["usd"] for m in savings_known) if savings_known else None,
             "known_reports": [m["id"] for m in savings_known],
             "unknown_reports": [m["id"] for m in members if m["estimated_savings"]["status"] != "known"],
             "latest_recorded_run_cost": latest_cost,
@@ -787,21 +811,37 @@ def build_benchmark_upkeep_report(root: Path | None = None) -> dict[str, Any]:
 
     report_dispositions = {name: sum(1 for e in reports if e["disposition"]["action"] == name) for name in DISPOSITIONS}
     family_dispositions = {name: sum(1 for e in family_entries if e["disposition"]["action"] == name) for name in DISPOSITIONS}
-    known_cost = [e for e in reports if e["inference"]["estimated_usd"] is not None]
-    unknown_cost = [e["id"] for e in reports if e["inference"]["estimated_usd"] is None]
+    known_cost = [
+        e for e in reports
+        if e["inference"]["status"] == "known" and e["inference"]["estimated_usd"] is not None
+    ]
+    partial_cost = [
+        e for e in reports
+        if e["inference"]["status"] == "partial" and e["inference"]["estimated_usd"] is not None
+    ]
+    unknown_cost = [
+        e["id"] for e in reports
+        if e["inference"]["status"] == "unknown" or e["inference"]["estimated_usd"] is None
+    ]
     zeros = [e["id"] for e in known_cost if e["inference"]["estimated_usd"] == 0.0]
+    with_trials = [e for e in reports if e["inference"]["trials"] is not None]
     savings_known = [e for e in reports if e["estimated_savings"]["status"] == "known"]
     reg_unknown = [e["id"] for e in reports if e["regressions_caught"]["status"] == "unknown"]
     totals = {
         "reports": len(reports),
         "families": len(family_entries),
         "inference": {
-            "reports_with_recorded_total": len(known_cost),
+            "reports_with_known_total": len(known_cost),
+            "reports_with_partial_total": len(partial_cost),
             "reports_with_unknown_total": len(unknown_cost),
-            "estimated_usd_where_recorded": round(sum(e["inference"]["estimated_usd"] for e in known_cost), 4) if known_cost else None,
+            "known_estimated_usd": sum(e["inference"]["estimated_usd"] for e in known_cost) if known_cost else None,
+            "partial_recorded_usd": sum(e["inference"]["estimated_usd"] for e in partial_cost) if partial_cost else None,
             "explicit_zero_cost_reports": zeros,
+            "known_cost_reports": [e["id"] for e in known_cost],
+            "partial_cost_reports": [e["id"] for e in partial_cost],
             "unknown_cost_reports": unknown_cost,
-            "trials_where_recorded": sum(e["inference"]["trials"] for e in reports if e["inference"]["trials"] is not None),
+            "trials_where_recorded": sum(e["inference"]["trials"] for e in with_trials) if with_trials else None,
+            "reports_with_trials": [e["id"] for e in with_trials],
             "reports_without_trials": [e["id"] for e in reports if e["inference"]["trials"] is None],
             "note": "recorded historical token-priced estimates or report-billed values, not provider invoices or a future forecast",
         },
@@ -830,7 +870,7 @@ def build_benchmark_upkeep_report(root: Path | None = None) -> dict[str, Any]:
         "estimated_savings": {
             "known_reports": len(savings_known),
             "unknown_reports": len(reports) - len(savings_known),
-            "recorded_usd": round(sum(e["estimated_savings"]["usd"] for e in savings_known), 4) if savings_known else None,
+            "recorded_usd": sum(e["estimated_savings"]["usd"] for e in savings_known) if savings_known else None,
             "explicit_zero_savings_reports": [e["id"] for e in savings_known if e["estimated_savings"]["usd"] == 0.0],
         },
         "report_dispositions": report_dispositions,
@@ -854,19 +894,32 @@ def build_benchmark_upkeep_report(root: Path | None = None) -> dict[str, Any]:
     }
 
 
-def _usd(entry: dict[str, Any]) -> str:
-    value = entry["inference"]["estimated_usd"]
+def _fmt_usd(value: float | None) -> str:
     if value is None:
         return "unknown"
-    return f"${value:.4f}" + (" (partial)" if entry["inference"]["status"] == "partial" else "")
+    if value == 0.0:
+        return "$0.0000"
+    if abs(value) < 0.0001:
+        return f"${value:.6f}"
+    return f"${value:.4f}"
+
+
+def _usd(family: dict[str, Any]) -> str:
+    inference = family["inference"]
+    known, partial = inference.get("known_estimated_usd"), inference.get("partial_recorded_usd")
+    if known is None and partial is None:
+        return "unknown"
+    if known is None:
+        return f"{_fmt_usd(partial)} partial"
+    if partial is None:
+        return _fmt_usd(known)
+    return f"{_fmt_usd(known)} + {_fmt_usd(partial)} partial"
 
 
 def render_benchmark_upkeep_markdown(report: dict[str, Any]) -> str:
     totals, inference = report["totals"], report["totals"]["inference"]
-    cost_text = (
-        f"${inference['estimated_usd_where_recorded']:.4f} across {inference['reports_with_recorded_total']} reports"
-        if inference["estimated_usd_where_recorded"] is not None else "unknown"
-    )
+    known_text = _fmt_usd(inference["known_estimated_usd"])
+    partial_text = _fmt_usd(inference["partial_recorded_usd"])
     lines = [
         "# Benchmark upkeep summary",
         "",
@@ -876,7 +929,9 @@ def render_benchmark_upkeep_markdown(report: dict[str, Any]) -> str:
         "## Totals",
         "",
         f"- Reports: {totals['reports']} across {totals['families']} Field Notes families.",
-        f"- Recorded inference: {cost_text}; {inference['reports_with_unknown_total']} reports are unknown; "
+        f"- Recorded inference: {known_text} across {inference['reports_with_known_total']} complete reports; "
+        f"{inference['reports_with_partial_total']} partial reports record {partial_text} subtotal; "
+        f"{inference['reports_with_unknown_total']} reports are unknown; "
         f"{len(inference['explicit_zero_cost_reports'])} reports record an explicit zero.",
         f"- Active agent effort: unknown ({totals['development_upkeep']['active_agent_effort_unknown_reason']})",
         f"- Recorded git change proxy: {totals['development_upkeep']['families_with_git_change_proxy']} families; "
@@ -904,9 +959,9 @@ def render_benchmark_upkeep_markdown(report: dict[str, Any]) -> str:
             if changes["status"] == "known" else "unknown"
         )
         savings = family["estimated_savings"]
-        savings_text = "unknown" if savings["usd"] is None else f"${savings['usd']:.4f}" + (
+        savings_text = _fmt_usd(savings["usd"]) + (
             " (partial)" if savings["status"] == "partial" else ""
-        )
+        ) if savings["usd"] is not None else "unknown"
         regressions = family["regressions_caught"]
         lines.append(
             "| " + " | ".join([
