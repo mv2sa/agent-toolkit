@@ -71,6 +71,13 @@ normal task relevance, precedence, and permissions. The choice survives upgrades
 disabling it leaves any explicit checkout attachments in place. Use
 `toolkit profile list` to check both scopes.
 
+Toolkit stores the selection in its private skill registry and registers it as
+an explicit OpenCode `skills` source. OpenCode uses one definition per skill ID.
+An explicit source takes precedence over a checkout skill of the same ID;
+Toolkit's two scopes point to the same definition. `toolkit doctor` reports
+unmanaged duplicate IDs. Rollback preserves your selection and restores the
+previous release's definitions. Uninstall clears the installation selection.
+
 ## Lead a roadmap
 
 In OpenChamber, select **`$lead-end-to-end`** from the skill picker. A bare mention uses the current roadmap or asks for the objective. To start with a plan:

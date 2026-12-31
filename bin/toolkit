@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
                 res = list_profiles(paths)
             else:
                 res = set_installation_profile(paths, args.profile, enabled=args.profile_cmd == "enable")
-        except (ValueError, RuntimeError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             parser.error(str(exc))
     elif args.cmd == "attach":
         try:

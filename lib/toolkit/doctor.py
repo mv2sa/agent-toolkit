@@ -14,12 +14,10 @@ from typing import Any
 from .config_merge import redact_text, sha256_file, validate_v2_policies
 from .installer import (
     ToolkitPaths,
-    _assert_safe_parent,
     _checked_installation,
     _enabled_profiles,
-    _installation_profile_links,
+    _installation_profile_skills,
     _load_json,
-    _require_settled_profiles,
     find_attachment_key,
 )
 
@@ -51,6 +49,7 @@ def _scan_skill_source(
 
 def discover_effective_skills(
     paths: ToolkitPaths, repo: Path | None = None, *, issues: list[str] | None = None,
+    profile_source: bool = False,
 ) -> dict[str, list[str]]:
     """Discover effective skill IDs across global, compatibility, and ancestor repo paths."""
     found: dict[str, list[str]] = defaultdict(list)
@@ -66,6 +65,8 @@ def discover_effective_skills(
             search_dirs.append(anc / ".opencode" / "skills")
             search_dirs.append(anc / ".claude" / "skills")
             search_dirs.append(anc / ".agents" / "skills")
+    if profile_source:
+        search_dirs.append(paths.profile_registry)
 
     seen_dirs: set[Path] = set()
     diagnostics = [] if issues is None else issues
@@ -249,36 +250,22 @@ def _check_repo_attachments(
 
 
 def _check_installation_profiles(
-    paths: ToolkitPaths, release_dir: Path, state: dict[str, Any], issues: list[str]
-) -> dict[str, tuple[Path, str]]:
-    healthy = {}
+    paths: ToolkitPaths, release_dir: Path, configured: bool, issues: list[str]
+) -> dict[str, tuple[Path, Path]]:
     try:
-        _require_settled_profiles(state)
-        links = _installation_profile_links(release_dir, paths, _enabled_profiles(state))
-    except (ValueError, RuntimeError) as exc:
+        profiles = _enabled_profiles(paths)
+        if configured and not paths.profile_registry.is_dir():
+            raise RuntimeError("Configured installation profile directory is missing.")
+        if profiles and not configured:
+            raise RuntimeError("Enabled profiles are missing from OpenCode's configured skill sources.")
+        skills = _installation_profile_skills(release_dir, profiles)
+    except (OSError, ValueError, RuntimeError) as exc:
         issues.append(f"Invalid installation profiles: {redact_text(str(exc))}")
-        return healthy
-    managed = state.get("managed_links") or {}
-    for rel, target in links.items():
-        link = paths.opencode_config_dir / rel
-        try:
-            _assert_safe_parent(paths.opencode_config_dir, rel)
-        except RuntimeError as exc:
-            issues.append(str(exc))
-            continue
-        if (
-            managed.get(rel) != str(target)
-            or not link.is_symlink()
-            or os.readlink(link) != str(target)
-            or not (link / "SKILL.md").is_file()
-        ):
-            issues.append(f"Missing or drifted installation profile skill: {rel}")
-            continue
-        healthy[link.name] = (link, str(target))
-    return healthy
+        return {}
+    return {name: (paths.profile_registry / target.parent.name / name, target) for name, target in skills.items()}
 
 
-def _attached_profile_target(link: Path, attachments: dict[str, Any]) -> str | None:
+def _attached_profile_target(link: Path, attachments: dict[str, Any]) -> Path | None:
     rel = f".opencode/skills/{link.name}"
     check_root = link.parents[2]
     if link != check_root / rel:
@@ -290,13 +277,16 @@ def _attached_profile_target(link: Path, attachments: dict[str, Any]) -> str | N
     if not isinstance(meta, dict) or _validate_attached_rel_path(check_root, rel) is not None:
         return None
     target = meta.get("target")
-    if isinstance(target, str) and link.is_symlink() and os.readlink(link) == target:
-        return target
+    try:
+        if isinstance(target, str) and link.is_symlink() and os.readlink(link) == target:
+            return link.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
     return None
 
 
 def _is_managed_profile_overlap(
-    sources: list[str], installed: tuple[Path, str], attached_sources: dict[str, str]
+    sources: list[str], installed: tuple[Path, Path], attached_sources: dict[str, Path]
 ) -> bool:
     global_link, target = installed
     if str(global_link) not in sources:
@@ -353,7 +343,8 @@ def run_doctor(
 
     # 4. Verify rendered opencode.json permissions (0600), hash, policy schema, and no shadowing configs
     rcfg = state.get("rendered_config") or {}
-    cfg_path = Path(rcfg.get("path") or (paths.opencode_config_dir / "opencode.json"))
+    cfg_path = paths.opencode_config_dir / "opencode.json"
+    profile_source = False
     if not cfg_path.is_file():
         issues.append(f"Rendered config missing: {cfg_path}")
     else:
@@ -364,9 +355,13 @@ def run_doctor(
             issues.append(f"Rendered config drifted from state.json hash: {cfg_path}")
         try:
             rendered_obj = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(rendered_obj, dict):
+                raise ValueError("expected a JSON object")
         except Exception as exc:
             issues.append(f"Rendered config is not valid JSON: {redact_text(str(exc))}")
         else:
+            sources = rendered_obj.get("skills")
+            profile_source = isinstance(sources, list) and str(paths.profile_registry) in sources
             for perr in validate_v2_policies(rendered_obj.get("policies")):
                 issues.append(f"Invalid OpenCode V2 policy in {cfg_path.name}: {perr}")
 
@@ -381,9 +376,11 @@ def run_doctor(
         warnings.append(f"Legacy {legacy_cfg} exists in OpenCode config dir; remove if unused.")
 
     # 5. Verify skill isolation & duplicate skill IDs
-    effective_skills = discover_effective_skills(paths, repo=repo, issues=issues)
+    installation_skills = _check_installation_profiles(paths, release_dir, profile_source, issues)
+    effective_skills = discover_effective_skills(
+        paths, repo=repo, issues=issues, profile_source=profile_source and bool(installation_skills)
+    )
     info["effective_skills"] = sorted(effective_skills.keys())
-    installation_skills = _check_installation_profiles(paths, release_dir, state, issues)
     info["installation_profile_skills"] = sorted(installation_skills)
 
     # Domain skills must be intentionally enabled or attached to the checkout.
@@ -397,7 +394,7 @@ def run_doctor(
                         domain_skill_names.add(sdir.name)
 
     global_skills_dir = paths.opencode_config_dir / "skills"
-    for name in sorted(domain_skill_names - installation_skills.keys()):
+    for name in sorted(domain_skill_names):
         link = global_skills_dir / name
         try:
             if link.is_symlink() or link.exists():
@@ -431,7 +428,12 @@ def run_doctor(
     for skill in sorted(domain_skill_names & effective_skills.keys()):
         for source in effective_skills[skill]:
             global_direct = global_skills_dir / skill
-            if Path(source) != global_direct and source not in attached_sources:
+            installed = installation_skills.get(skill)
+            if (
+                Path(source) != global_direct
+                and source not in attached_sources
+                and (installed is None or Path(source) != installed[0])
+            ):
                 issues.append(f"Domain-profile skill leaked into an unmanaged skill path: {source}")
 
     att_key = find_attachment_key(safe_attachments, repo) if repo is not None else None

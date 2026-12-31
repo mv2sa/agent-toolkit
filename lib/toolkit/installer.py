@@ -63,7 +63,7 @@ class ToolkitPaths:
 
     @property
     def current_link(self) -> Path:
-        return self.toolkit_data_dir / "current"
+        return self.toolkit_data_dir.resolve() / "current"
 
     @property
     def backups_dir(self) -> Path:
@@ -76,6 +76,10 @@ class ToolkitPaths:
     @property
     def attachments_file(self) -> Path:
         return self.toolkit_data_dir / "attachments.json"
+
+    @property
+    def profile_registry(self) -> Path:
+        return self.toolkit_data_dir.resolve() / "profile-skills"
 
     @property
     def machine_overlay_file(self) -> Path:
@@ -328,11 +332,11 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
 
 def _profile_directories(release_dir: Path) -> dict[str, Path]:
     root = release_dir / "skills" / "profiles"
-    if not root.is_dir():
-        return {}
     if root.resolve() != root:
         raise RuntimeError(f"Unsafe profile directory in release: {root}")
-    return {p.name: p for p in sorted(root.iterdir()) if p.is_dir() and not p.is_symlink()}
+    if not root.is_dir():
+        return {}
+    return {p.name: p for p in sorted(root.iterdir()) if not p.is_symlink() and p.is_dir()}
 
 
 def _profile_skill_dirs(release_dir: Path, profile: str) -> list[Path]:
@@ -350,20 +354,11 @@ def _profile_skill_dirs(release_dir: Path, profile: str) -> list[Path]:
     return skills
 
 
-def _enabled_profiles(state: dict[str, Any], *, field: str = "enabled_profiles") -> list[str]:
-    profiles = state.get(field, [])
-    if not isinstance(profiles, list) or not all(
-        isinstance(p, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", p) for p in profiles
-    ) or len(set(profiles)) != len(profiles):
-        raise ValueError("Invalid installation profile selection in state.json.")
-    return sorted(profiles)
-
-
-def _require_settled_profiles(state: dict[str, Any]) -> None:
-    if "pending_enabled_profiles" in state:
+def _reject_experimental_profile_links(state: dict[str, Any]) -> None:
+    if "enabled_profiles" in state or "pending_enabled_profiles" in state:
         raise RuntimeError(
-            "An installation profile change was interrupted. Run `toolkit profile enable PROFILE` "
-            "or `toolkit profile disable PROFILE` to recover and apply your choice."
+            "This installation uses experimental public profile links. Disable those profiles "
+            "with the Toolkit revision that enabled them before installing this revision."
         )
 
 
@@ -373,64 +368,44 @@ def _check_config_root(paths: ToolkitPaths, state: dict[str, Any]) -> None:
         raise RuntimeError("Toolkit state belongs to a different OpenCode config directory.")
 
 
-def _installation_profile_links(
-    release_dir: Path, paths: ToolkitPaths, profiles: list[str]
-) -> dict[str, Path]:
-    links: dict[str, Path] = {}
+def _profile_registry_target(paths: ToolkitPaths, profile: str) -> Path:
+    return paths.current_link / "skills" / "profiles" / profile
+
+
+def _enabled_profiles(paths: ToolkitPaths) -> list[str]:
+    root = paths.profile_registry
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise RuntimeError("Toolkit's private profile registry must be a directory, not a symlink.")
+    if not root.exists():
+        return []
+    enabled = []
+    for link in sorted(root.iterdir()):
+        if (
+            not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", link.name)
+            or not link.is_symlink()
+            or os.readlink(link) != str(_profile_registry_target(paths, link.name))
+        ):
+            raise RuntimeError(f"Unowned or drifted entry in the private profile registry: {link.name}")
+        enabled.append(link.name)
+    return enabled
+
+
+def _installation_profile_skills(release_dir: Path, profiles: list[str]) -> dict[str, Path]:
+    found: dict[str, Path] = {}
     for profile in profiles:
         skills = _profile_skill_dirs(release_dir, profile)
         if not skills:
             raise ValueError(f"Skill profile {profile!r} has no skills in this release.")
+        for child in skills[0].parent.iterdir():
+            if child.name.startswith(".") or child.name == "node_modules":
+                continue
+            if child not in skills and (child.is_symlink() or child.is_dir()):
+                raise RuntimeError(f"Unexpected skill path in installation profile {profile!r}: {child.name}")
         for skill in skills:
-            rel = f"skills/{skill.name}"
-            target = paths.current_link / "skills" / "profiles" / profile / skill.name
-            if rel in links or (release_dir / "skills" / "core" / skill.name / "SKILL.md").is_file():
+            if skill.name in found or (release_dir / "skills" / "core" / skill.name / "SKILL.md").is_file():
                 raise RuntimeError(f"Installation profile conflicts with another managed skill: {skill.name}")
-            links[rel] = target
-    return links
-
-
-def _recorded_installation_profile_links(paths: ToolkitPaths, state: dict[str, Any]) -> dict[str, Path]:
-    """Find owned profile links even when their skill was removed in a different release."""
-    roots = {paths.current_link / "skills" / "profiles" / p for p in _enabled_profiles(state)}
-    if not roots:
-        return {}
-    owned = {}
-    for rel, value in (state.get("managed_links") or {}).items():
-        target = Path(value)
-        if target.parent in roots and rel == f"skills/{target.name}":
-            owned[rel] = target
-    return owned
-
-
-def _check_installation_profile_paths(
-    paths: ToolkitPaths, owned: dict[str, Path], touched: set[str],
-    *, recovering: dict[str, Path] | None = None,
-    abandon: set[str] | None = None,
-) -> set[str]:
-    checked = set()
-    for rel in sorted(owned.keys() | touched):
-        may_abandon = abandon is not None and rel in abandon
-        try:
-            _assert_safe_parent(paths.opencode_config_dir, rel)
-        except RuntimeError:
-            if may_abandon:
-                continue
-            raise
-        dest = paths.opencode_config_dir / rel
-        if dest.is_symlink():
-            actual = os.readlink(dest)
-            if (rel in owned and actual == str(owned[rel])) or (
-                recovering is not None and rel in recovering and actual == str(recovering[rel])
-            ):
-                checked.add(rel)
-                continue
-        if dest.exists() or dest.is_symlink():
-            if may_abandon:
-                continue
-            raise RuntimeError(f"Refusing to overwrite an unowned or drifted installation profile path: {dest}")
-        checked.add(rel)
-    return checked
+            found[skill.name] = skill
+    return found
 
 
 def _planned_managed_links(release_dir: Path, paths: ToolkitPaths) -> dict[str, Path]:
@@ -452,16 +427,6 @@ def _planned_managed_links(release_dir: Path, paths: ToolkitPaths) -> dict[str, 
         for sdir in sorted(p for p in core_skills.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
             links[f"skills/{sdir.name}"] = cur / "skills" / "core" / sdir.name
     return links
-
-
-def _plan_installation_links(
-    release_dir: Path, paths: ToolkitPaths, state: dict[str, Any], profiles: list[str]
-) -> tuple[dict[str, Path], set[str]]:
-    profile_links = _installation_profile_links(release_dir, paths, profiles)
-    owned = _recorded_installation_profile_links(paths, state)
-    profile_paths = set(owned) | set(profile_links)
-    _check_installation_profile_paths(paths, owned, profile_paths)
-    return _planned_managed_links(release_dir, paths) | profile_links, profile_paths
 
 
 def render_opencode_config(
@@ -498,10 +463,18 @@ def _render_opencode_config_unlocked(
     if overlay_path.is_file():
         overlay_cfg = load_jsonc(overlay_path)
     merged = deep_merge(base_cfg, overlay_cfg)
+    skills = merged.get("skills", [])
+    if not isinstance(skills, list) or not all(isinstance(item, str) for item in skills):
+        raise ValueError("OpenCode skills must be an array of source paths or URLs.")
+    registry = str(paths.profile_registry)
+    if registry not in skills:
+        merged["skills"] = [registry, *skills]
     rendered_text = json.dumps(merged, indent=2) + "\n"
     dest = paths.opencode_config_dir / "opencode.json"
 
     state = _load_json(paths.state_file, {})
+    _reject_experimental_profile_links(state)
+    _check_config_root(paths, state)
     prev_hash = (state.get("rendered_config") or {}).get("sha256")
     if (
         not force
@@ -522,8 +495,12 @@ def _render_opencode_config_unlocked(
             "dry_run": True,
         }
 
+    _enabled_profiles(paths)
+    _ensure_private_dir(paths.profile_registry)
     new_hash = atomic_write_private(dest, rendered_text, mode=0o600)
     if write_state:
+        if state.get("release_dir") == str(paths.releases_dir / rel.name):
+            state["release_dir"] = str(rel.resolve())
         state["rendered_config"] = {
             "path": str(dest),
             "sha256": new_hash,
@@ -592,15 +569,19 @@ def install_toolkit(
     if dry_run:
         # Preflight overlay parsing and config drift without mutating host state
         state = _load_json(paths.state_file, {})
-        _require_settled_profiles(state)
+        _reject_experimental_profile_links(state)
         _check_config_root(paths, state)
+        if state.get("pending_install_backup"):
+            raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` before previewing.")
+        profiles = _enabled_profiles(paths)
         with tempfile.TemporaryDirectory(prefix="toolkit-preview-") as scratch:
             try:
                 _, preview_dir = stage_immutable_release(
                     source_repo, replace(paths, toolkit_data_dir=Path(scratch)),
                     ref=ref, allow_working_tree=allow_working_tree,
                 )
-                base_links, _ = _plan_installation_links(preview_dir, paths, state, _enabled_profiles(state))
+                _installation_profile_skills(preview_dir, profiles)
+                base_links = _planned_managed_links(preview_dir, paths)
                 render_preview = render_opencode_config(paths, release_dir=preview_dir, dry_run=True, force=force)
             finally:
                 _make_writable_tree(Path(scratch))
@@ -621,16 +602,21 @@ def install_toolkit(
     )
 
     with _config_write_lock(paths):
+        prev_state = _load_json(paths.state_file, {})
+        _reject_experimental_profile_links(prev_state)
+        _check_config_root(paths, prev_state)
+        if prev_state.get("pending_install_backup"):
+            _rollback_toolkit_unlocked(paths)
+            prev_state = _load_json(paths.state_file, {})
+
         # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
         preflight = render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
         for perr in validate_v2_policies((preflight.get("redacted_preview") or {}).get("policies")):
             warnings.append(f"Invalid OpenCode V2 policy: {perr}")
 
-        prev_state = _load_json(paths.state_file, {})
-        _require_settled_profiles(prev_state)
-        _check_config_root(paths, prev_state)
-        profiles = _enabled_profiles(prev_state)
-        planned, profile_paths = _plan_installation_links(release_dir, paths, prev_state, profiles)
+        profiles = _enabled_profiles(paths)
+        _installation_profile_skills(release_dir, profiles)
+        planned = _planned_managed_links(release_dir, paths)
         prev_links: dict[str, str] = prev_state.get("managed_links") or {}
 
         # Create private external backup BEFORE mutating anything
@@ -662,7 +648,6 @@ def install_toolkit(
             "previous_release_id": prev_state.get("release_id"),
             "previous_state": prev_state,
             "opencode_config_dir": str(paths.opencode_config_dir.resolve()),
-            "profile_paths": sorted(profile_paths),
             "entries": entries,
         }
         atomic_write_private(
@@ -671,6 +656,9 @@ def install_toolkit(
             mode=0o600,
         )
 
+        if profiles:
+            # Publish the recovery point before switching the release behind the registry.
+            _save_json_private(paths.state_file, dict(prev_state, pending_install_backup=backup_id))
         try:
             # Switch current pointer atomically
             _atomic_symlink(release_dir, paths.current_link)
@@ -710,8 +698,6 @@ def install_toolkit(
                     "overlay": render_info["overlay_used"],
                 },
             }
-            if profiles:
-                new_state["enabled_profiles"] = profiles
             _save_json_private(paths.state_file, new_state)
         except BaseException:
             # Restore backup cleanly if any mid-install mutation or final state publication fails
@@ -825,9 +811,14 @@ def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[
 
 def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
     state = _load_json(paths.state_file, {})
-    _require_settled_profiles(state)
+    _reject_experimental_profile_links(state)
     _check_config_root(paths, state)
-    bid = backup_id or state.get("last_backup_id")
+    pending = state.get("pending_install_backup")
+    if pending is not None and (not isinstance(pending, str) or not re.fullmatch(r"\d{8}T\d{6}Zx*", pending)):
+        raise RuntimeError("Invalid interrupted-upgrade backup ID in Toolkit state.")
+    if pending and backup_id and backup_id != pending:
+        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` without a backup ID first.")
+    bid = backup_id or pending or state.get("last_backup_id")
     if not bid:
         backups = sorted(p.name for p in paths.backups_dir.iterdir() if p.is_dir()) if paths.backups_dir.is_dir() else []
         if not backups:
@@ -840,20 +831,12 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
         raise FileNotFoundError(f"Backup manifest missing: {manifest_path}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("profile_paths"):
+        raise RuntimeError("This backup contains experimental public profile links. Use its Toolkit revision to restore it.")
+    _reject_experimental_profile_links(manifest.get("previous_state") or {})
     # Validate ENTIRE backup integrity before deleting/modifying any live target
     _validate_backup_entries(manifest, backup_root)
-    prev_state = manifest.get("previous_state") or {}
-    profile_paths = manifest.get("profile_paths", [])
-    if not isinstance(profile_paths, list) or not all(
-        isinstance(rel, str) and re.fullmatch(r"skills/[a-z0-9][a-z0-9-]{0,63}", rel)
-        for rel in profile_paths
-    ):
-        raise RuntimeError("Invalid installation profile paths in the rollback backup.")
-    profile_paths = set(profile_paths) | _recorded_installation_profile_links(paths, prev_state).keys()
-    _validate_rollback_destinations(paths, manifest, profile_paths)
-    _check_installation_profile_paths(
-        paths, _recorded_installation_profile_links(paths, state), profile_paths,
-    )
+    _validate_rollback_destinations(paths, manifest)
 
     # Remove any currently managed links that were not in the snapshot
     snap_paths = {e["path"] for e in manifest["entries"]}
@@ -866,24 +849,13 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
     return {"rolled_back_to": bid, "restored_entries": len(manifest["entries"])}
 
 
-def _validate_rollback_destinations(
-    paths: ToolkitPaths, manifest: dict[str, Any], profile_paths: set[str],
-) -> None:
+def _validate_rollback_destinations(paths: ToolkitPaths, manifest: dict[str, Any]) -> None:
     config_dir = str(paths.opencode_config_dir.resolve())
     if manifest.get("opencode_config_dir", config_dir) != config_dir:
         raise RuntimeError("Rollback backup belongs to a different OpenCode config directory.")
-    # The restore uses the snapshot's absolute paths, so bind those to the same paths
-    # checked for ownership, including backups created before the config root was recorded.
-    expected = {rel: str(paths.opencode_config_dir / rel) for rel in profile_paths | {"opencode.json"}}
-    seen = set()
-    for entry in manifest["entries"]:
-        rel = entry["rel_key"]
-        if rel in expected:
-            if rel in seen or entry["path"] != expected[rel]:
-                raise RuntimeError("Rollback backup belongs to a different OpenCode config directory.")
-            seen.add(rel)
-    if seen != expected.keys():
-        raise RuntimeError("Rollback backup is missing expected OpenCode config paths.")
+    config_path = str(paths.opencode_config_dir / "opencode.json")
+    if [entry["path"] for entry in manifest["entries"] if entry["rel_key"] == "opencode.json"] != [config_path]:
+        raise RuntimeError("Rollback backup belongs to a different OpenCode config directory.")
 
 
 def _restore_install_backup(paths: ToolkitPaths, manifest: dict[str, Any], backup_root: Path) -> None:
@@ -904,9 +876,12 @@ def uninstall_toolkit(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[
 
 def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[str, Any]:
     state = _load_json(paths.state_file, {})
-    _require_settled_profiles(state)
+    _reject_experimental_profile_links(state)
     _check_config_root(paths, state)
-    _check_installation_profile_paths(paths, _recorded_installation_profile_links(paths, state), set())
+    if state.get("pending_install_backup"):
+        _rollback_toolkit_unlocked(paths)
+        state = _load_json(paths.state_file, {})
+    profiles = _enabled_profiles(paths)
     detached: dict[str, list[str]] = {}
     if detach_all:
         attachments = _load_json(paths.attachments_file, {})
@@ -923,6 +898,8 @@ def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False
                 detached[repo_key] = []
 
     removed: list[str] = []
+    for profile in profiles:
+        (paths.profile_registry / profile).unlink()
     for rel_key in sorted((state.get("managed_links") or {}).keys()):
         target = paths.opencode_config_dir / rel_key
         if target.is_symlink():
@@ -1180,6 +1157,9 @@ def _checked_installation(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
         raise RuntimeError("Toolkit is not installed (missing state.json). Run `toolkit install` first.")
     if not isinstance(state, dict):
         raise ValueError("Toolkit state.json must contain a JSON object.")
+    _reject_experimental_profile_links(state)
+    if state.get("pending_install_backup"):
+        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
     if not paths.current_link.is_symlink():
         raise RuntimeError("Missing current release symlink.")
     release_dir = paths.current_link.resolve()
@@ -1195,9 +1175,9 @@ def _checked_installation(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
 
 def list_profiles(paths: ToolkitPaths) -> dict[str, Any]:
     """List profile descriptions and local scopes without changing the installation."""
-    state, release_dir = _checked_installation(paths)
-    _require_settled_profiles(state)
-    enabled = set(_enabled_profiles(state))
+    _, release_dir = _checked_installation(paths)
+    enabled = set(_enabled_profiles(paths))
+    available = _profile_directories(release_dir)
     attachments = _load_json(paths.attachments_file, {})
     if not isinstance(attachments, dict) or any(
         not isinstance(rec, dict) or not isinstance(rec.get("profiles"), list)
@@ -1208,6 +1188,7 @@ def list_profiles(paths: ToolkitPaths) -> dict[str, Any]:
         "profiles": [
             {
                 "id": profile,
+                "available": profile in available,
                 "installation_enabled": profile in enabled,
                 "attached_checkouts": [
                     repo for repo, info in sorted(attachments.items())
@@ -1218,10 +1199,10 @@ def list_profiles(paths: ToolkitPaths) -> dict[str, Any]:
                         "id": skill.name,
                         "description": _parse_frontmatter_summary(skill / "SKILL.md")["description"],
                     }
-                    for skill in _profile_skill_dirs(release_dir, profile)
+                    for skill in (_profile_skill_dirs(release_dir, profile) if profile in available else [])
                 ],
             }
-            for profile in _profile_directories(release_dir)
+            for profile in sorted(available.keys() | enabled)
         ],
         "enable": "toolkit profile enable PROFILE",
         "disable": "toolkit profile disable PROFILE",
@@ -1229,79 +1210,27 @@ def list_profiles(paths: ToolkitPaths) -> dict[str, Any]:
     }
 
 
-def _apply_profile_selection(
-    paths: ToolkitPaths, release_dir: Path, state: dict[str, Any], selected: list[str],
-    *, recovery_from: list[str] | None = None,
-) -> dict[str, Any]:
-    owned = _recorded_installation_profile_links(paths, state)
-    planned = _installation_profile_links(release_dir, paths, selected)
-    recovering = (
-        _installation_profile_links(release_dir, paths, recovery_from)
-        if recovery_from is not None else {}
-    )
-    checked = _check_installation_profile_paths(
-        paths, owned, set(planned) | set(recovering), recovering=recovering,
-        abandon=(owned.keys() | recovering.keys()) - planned.keys() if recovery_from is not None else None,
-    )
-    changes = []
-    for rel in sorted(checked):
-        dest = paths.opencode_config_dir / rel
-        actual = os.readlink(dest) if dest.is_symlink() else None
-        expected = str(planned[rel]) if rel in planned else None
-        if actual != expected:
-            changes.append(rel)
-
-    new_state = dict(state)
-    managed = {rel: target for rel, target in (state.get("managed_links") or {}).items() if rel not in owned}
-    managed.update({rel: str(target) for rel, target in planned.items()})
-    new_state["managed_links"] = managed
-    new_state.pop("pending_enabled_profiles", None)
-    if selected:
-        new_state["enabled_profiles"] = selected
-    else:
-        new_state.pop("enabled_profiles", None)
-
-    if changes or new_state != state:
-        if recovery_from is None:
-            # Establish ownership of the exact planned links before OpenCode can see them.
-            config_dir = str(paths.opencode_config_dir.resolve())
-            new_state["opencode_config_dir"] = config_dir
-            _save_json_private(
-                paths.state_file,
-                dict(state, pending_enabled_profiles=selected, opencode_config_dir=config_dir),
-            )
-        for rel in changes:
-            dest = paths.opencode_config_dir / rel
-            if rel in planned:
-                _atomic_symlink(planned[rel], dest)
-            else:
-                dest.unlink()
-        _save_json_private(paths.state_file, new_state)
-    return new_state
-
-
 def set_installation_profile(paths: ToolkitPaths, profile: str, *, enabled: bool) -> dict[str, Any]:
     """Enable or disable an installation profile without touching config or checkout links."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", profile):
         raise ValueError(f"Invalid profile ID: {profile!r}")
     with _config_write_lock(paths):
-        state, release_dir = _checked_installation(paths)
-        if "pending_enabled_profiles" in state:
-            pending = _enabled_profiles(state, field="pending_enabled_profiles")
-            previous = _enabled_profiles(state)
-            # Let the user reverse the interrupted change, even if enabling can no
-            # longer finish because an unowned skill appeared at the destination.
-            reverses_pending = (profile in pending) != enabled and (profile in previous) == enabled
-            selected = previous if reverses_pending else pending
-            state = _apply_profile_selection(paths, release_dir, state, selected, recovery_from=pending)
-        profiles = set(_enabled_profiles(state))
+        _, release_dir = _checked_installation(paths)
+        profiles = set(_enabled_profiles(paths))
+        link = paths.profile_registry / profile
         if enabled:
-            profiles.add(profile)
-        else:
+            config = paths.opencode_config_dir / "opencode.json"
+            sources = load_jsonc(config).get("skills") if config.is_file() else None
+            if not isinstance(sources, list) or str(paths.profile_registry) not in sources:
+                raise RuntimeError("OpenCode's profile source is missing. Run `toolkit render` first.")
+            _installation_profile_skills(release_dir, sorted(profiles | {profile}))
             if profile not in profiles:
-                _profile_skill_dirs(release_dir, profile)
-            profiles.discard(profile)
-        _apply_profile_selection(paths, release_dir, state, sorted(profiles))
+                _ensure_private_dir(paths.profile_registry)
+                link.symlink_to(_profile_registry_target(paths, profile))
+        elif profile in profiles:
+            link.unlink()
+        else:
+            _profile_skill_dirs(release_dir, profile)
     return {
         "profile": profile,
         "scope": "installation",
