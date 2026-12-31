@@ -142,6 +142,115 @@ def test_all_skills_valid_and_core_budget_enforced():
             assert jaccard < 0.55, f"High trigger overlap ({jaccard:.2f}) between {a} and {b}"
 
 
+def test_qualification_metadata_exposes_states_and_preserves_failed_exceptions():
+    import tomllib
+
+    from lib.toolkit.qualifications import QUALIFICATION_STATES, validate_qualification_manifest
+
+    manifest = json.loads((REPO_ROOT / "manifests" / "skill-decisions.json").read_text(encoding="utf-8"))
+    validate_qualification_manifest(manifest)
+    assert manifest["schema_version"] == 2
+    assert set(manifest["qualification_states"]) == set(QUALIFICATION_STATES)
+    for state in QUALIFICATION_STATES:
+        assert manifest["qualification_states"][state]
+
+    archive = tomllib.loads((REPO_ROOT / "site" / "archive.toml").read_text(encoding="utf-8"))
+    archive_slugs = {note["slug"] for note in archive["notes"]}
+    by_id: dict[str, dict] = {}
+    recorded_states: set[str] = set()
+    for collection in ("skills", "agents", "mcp_servers"):
+        for entry in manifest[collection]:
+            assert entry["id"] not in by_id
+            by_id[entry["id"]] = entry
+            q = entry["qualification"]
+            recorded_states.add(q["state"])
+            assert q["state"] in QUALIFICATION_STATES
+            assert q["qualified"] is (q["state"] == "qualified")
+            for field in ("evaluated_at", "decided_at", "models", "evidence", "limits", "reassessment_conditions"):
+                assert field in q, f"{entry['id']} missing qualification.{field}"
+            assert len(q["evaluated_at"]) == 10 and len(q["decided_at"]) == 10
+            for ref in q["evidence"]:
+                path, _, fragment = ref.partition("#")
+                assert (REPO_ROOT / path).is_file(), f"{entry['id']} missing evidence file {path}"
+                if path == "site/archive.toml":
+                    assert fragment in archive_slugs, f"{entry['id']} references missing Field Note {fragment}"
+    assert {"qualified", "experimental", "maintainer_exception", "rejected", "retired"} == recorded_states
+    ledger_mcp_ids = {
+        "context7",
+        "neuledge-context",
+        "llmref",
+        "gitmcp",
+        "deepwiki",
+        "blender-mcp",
+        "lean-beam-mcp",
+        "inkscape-mcp",
+    }
+    assert {entry["id"] for entry in manifest["mcp_servers"]} == ledger_mcp_ids
+    for experimental_id in ("neuledge-context", "blender-mcp"):
+        experimental = by_id[experimental_id]
+        assert experimental["qualification"]["state"] == "experimental"
+        assert experimental["qualification"]["qualified"] is False
+        assert experimental["qualification"]["limits"]
+
+    # Manual leadership and UI clarity remain maintainer exceptions with failed qualifications intact.
+    ui = by_id["ui-clarity"]
+    assert ui["qualification"]["state"] == "maintainer_exception"
+    assert ui["qualification"]["qualified"] is False
+    assert ui["status"] == "keep" and ui["scope"] == "profiles/ui"
+    assert "benchmarks/reports/ui-clarity/report.md" in ui["qualification"]["evidence"]
+    assert "site/archive.toml#ui-clarity" in ui["qualification"]["evidence"]
+    ui_summary = json.loads((REPO_ROOT / "benchmarks/reports/ui-clarity/summary.json").read_text(encoding="utf-8"))
+    assert ui_summary["qualified"] is False and ui_summary["v4"]["dataset_polluted"] is True
+    ui_copy_summary = json.loads(
+        (REPO_ROOT / "benchmarks/reports/ui-clarity/copy-pass-study/summary.json").read_text(encoding="utf-8")
+    )
+    assert ui_copy_summary["improvement_threshold_met"] is False
+    assert ui_copy_summary["shipped_behavior_changed"] is False
+    ui_report = (REPO_ROOT / "benchmarks/reports/ui-clarity/report.md").read_text(encoding="utf-8")
+    assert "Qualification failed" in ui_report
+    assert "qualification remains false" in ui["rationale"]
+
+    lead = by_id["lead-end-to-end"]
+    assert lead["qualification"]["state"] == "maintainer_exception"
+    assert lead["qualification"]["qualified"] is False
+    assert lead["status"] == "keep" and lead["invocation"] == "manual"
+    assert lead["automatic_discovery"]["status"] == "rejected"
+    assert "benchmarks/reports/lead-manual-confirmation/report.md" in lead["qualification"]["evidence"]
+    assert "site/archive.toml#explicit-leadership" in lead["qualification"]["evidence"]
+    manual_report = (REPO_ROOT / "benchmarks/reports/lead-manual-confirmation/report.md").read_text(encoding="utf-8")
+    assert "Manual qualification: **False**" in manual_report
+    lead_skill = (REPO_ROOT / "skills/core/lead-end-to-end/SKILL.md").read_text(encoding="utf-8")
+    assert "disable-model-invocation: true" in lead_skill.split("\n---\n", 1)[0]
+
+    # Rejected records keep the original rejection date consistent with structured metadata.
+    assert by_id["inkscape-mcp"]["rejected_at"] == "2026-12-20"
+    assert by_id["inkscape-mcp"]["qualification"]["decided_at"] == "2026-12-20"
+    for entry in by_id.values():
+        if entry["status"] in {"rejected", "rejected_default"}:
+            assert entry["qualification"]["state"] == "rejected"
+            assert entry["qualification"]["decided_at"] == entry["rejected_at"]
+
+    # Retired entries remain recorded without active skill directories.
+    for retired_id in ("sciencejournal-audit", "sciencejournal-operator"):
+        retired = by_id[retired_id]
+        assert retired["qualification"]["state"] == "retired"
+        assert retired["qualification"]["qualified"] is False
+        assert retired["replaced_by"] == "sciencejournal-safety"
+        assert not (REPO_ROOT / "skills/profiles/science" / retired_id).exists()
+
+    ledger = (REPO_ROOT / "docs/SKILL_EVAL_LEDGER.md").read_text(encoding="utf-8")
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    for state in QUALIFICATION_STATES:
+        assert f"`{state}`" in ledger
+    for doc in (ledger, readme):
+        assert "toolkit qualification list" in doc
+        assert "toolkit qualification show" in doc
+    for mcp_id in ledger_mcp_ids:
+        assert mcp_id in ledger, f"docs/SKILL_EVAL_LEDGER.md missing MCP record {mcp_id}"
+    assert "`experimental`" in ledger
+    assert "no Companion UI was added" in ledger
+
+
 def test_ui_clarity_preserves_evaluated_trigger_and_abstract_checklist():
     skill = REPO_ROOT / "skills/profiles/ui/ui-clarity"
     raw = (skill / "SKILL.md").read_bytes()

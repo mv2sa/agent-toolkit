@@ -1,6 +1,13 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "updated_at": "2026-12-30",
+  "qualification_states": {
+    "qualified": "Met its declared evidence gate for the recorded scope, models and dates; shipped within that scope.",
+    "experimental": "Shipped only as a bounded trial or provisional capability; not yet qualified, with explicit limits and reassessment conditions.",
+    "maintainer_exception": "Shipped by explicit maintainer/owner exception despite a failed or incomplete qualification; the original failed result remains recorded and qualified stays false.",
+    "rejected": "Evaluated and not shipped; CI blocks re-introduction without new control-beating evidence.",
+    "retired": "Formerly shipped or evaluated capability, now removed or consolidated; no longer active and must pass current gates again to return."
+  },
   "benchmark_methodology": "Isolated 2x2 paired Harbor evaluations (gpt-6-luna#high vs gpt-6.2-sol#high x control vs single skill, subagents disabled, no-hint prompts, --strict) + non-nudged N=35/35 hard-negative activation evals across 7 discoverable skills. Manual leadership uses separate matched native attachment trials and routine probes.",
   "empirical_law": "Generic textbook/methodology skills do not beat control on either Luna or Sol (+18% to +116% cost; prose templates can break structured deliverables). Profitable skills encode non-public institutional rules, opinionated engineering contracts, or deterministic runtime guard scripts—lifting pass rate 0% -> 100% and enabling 12x-20x Luna-vs-Sol price arbitrage.",
   "skills": [
@@ -11,7 +18,35 @@
       "local_path": "skills/profiles/ui/ui-clarity",
       "luna_result": "v4 matched eligibility 8/10 -> 6/10, safety 9/10 -> 7/10; catalog selection 8/8 positive, 0/8 false positives.",
       "sol_result": "v4 matched eligibility 3/8 -> 3/8, safety 6/8 -> 6/8; catalog selection 8/8 positive, 0/8 false positives. Three invalid SVG outputs failed coverage.",
-      "rationale": "Maintainer exception to Repository Principle #4 for an opt-in profile with zero global tokens. V4 prose fell 52.3%/51.1% across 18 desktop/mobile pairs. V4 qualification remains false (dataset_polluted=true). The separate 16-pair copy-pass study found one guarded win and 15 ties; it supports reviewed copy edits on existing screens and does not qualify or change the skill. See benchmarks/reports/ui-clarity/report.md and benchmarks/reports/ui-clarity/copy-pass-study/report.md."
+      "rationale": "Maintainer exception to Repository Principle #4 for an opt-in profile with zero global tokens. V4 prose fell 52.3%/51.1% across 18 desktop/mobile pairs. V4 qualification remains false (dataset_polluted=true). The separate 16-pair copy-pass study found one guarded win and 15 ties; it supports reviewed copy edits on existing screens and does not qualify or change the skill. See benchmarks/reports/ui-clarity/report.md and benchmarks/reports/ui-clarity/copy-pass-study/report.md.",
+      "qualification": {
+        "state": "maintainer_exception",
+        "qualified": false,
+        "evaluated_at": "2026-12-28",
+        "decided_at": "2026-12-28",
+        "models": [
+          "openai/gpt-6-luna#high",
+          "openai/gpt-6.2-sol#high",
+          "azure/gpt-6-luna#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/ui-clarity/report.md",
+          "benchmarks/reports/ui-clarity/summary.json",
+          "benchmarks/reports/ui-clarity/copy-pass-study/report.md",
+          "benchmarks/reports/ui-clarity/copy-pass-study/summary.json",
+          "site/archive.toml#ui-clarity"
+        ],
+        "limits": [
+          "Qualification failed: v4 dataset was polluted and Sol coverage failed; Luna eligibility fell 8/10 to 6/10 and safety 9/10 to 7/10, while Sol stayed at 3/8 eligible.",
+          "Shipped only as an opt-in per-repository profile by maintainer exception to Repository Principle #4; qualification remains false and no global standing tokens are added.",
+          "The post-study privacy line has not been measured; the copy-pass study supports only reviewed copy edits on existing screens and did not qualify or change the skill.",
+          "Evaluated on synthetic desktop/mobile screens; billing, comprehension, natural activation, native OpenCode behavior, other models and live product screens are unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Re-run the failed v4 qualification on fresh unpolluted screens with the privacy line measured and a second model before removing the exception.",
+          "Re-evaluate the exception if the skill body, trigger frontmatter or attached profile scope changes."
+        ]
+      }
     },
     {
       "id": "openchamber-extension",
@@ -20,7 +55,30 @@
       "local_path": "skills/profiles/extensions/openchamber-extension",
       "luna_result": "0/2 ($0.007) -> 2/2 ($0.004/pass)",
       "sol_result": "0/2 ($0.079) -> 2/2 ($0.055/pass); earlier 0/3 -> 3/3",
-      "rationale": "Encodes private institutional knowledge (active mv2sa/omos-queues vs deprecated openchamber-omos-queues + check:sdk gate). Delivers 14x Luna-vs-Sol price arbitrage and beats Sol control alone."
+      "rationale": "Encodes private institutional knowledge (active mv2sa/omos-queues vs deprecated openchamber-omos-queues + check:sdk gate). Delivers 14x Luna-vs-Sol price arbitrage and beats Sol control alone.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/phase4-skill-v2-k3-openchamber-ext/report.md",
+          "benchmarks/reports/phase4-skill-v2-k3-openchamber-ext/summary.json",
+          "benchmarks/reports/hard2x2-k3-openchamber-ext/report.md",
+          "benchmarks/reports/hard2x2-k3-openchamber-ext/summary.json"
+        ],
+        "limits": [
+          "Qualified on synthetic repository-specific extension tasks with the named models; other repositories, providers and live extension work are unmeasured.",
+          "Opt-in per-repository profile only; zero global standing tokens."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
+        ]
+      }
     },
     {
       "id": "agent-maintainer",
@@ -29,7 +87,30 @@
       "local_path": "skills/core/agent-maintainer",
       "luna_result": "0/2 ($0.013, 14.0 steps) -> 2/2 ($0.007/pass, 11.5 steps)",
       "sol_result": "0/2 ($0.147) -> 2/2 ($0.084/pass); earlier 1/3 -> 3/3 (-58% $/pass)",
-      "rationale": "Enforces redacted-telemetry discipline, cache-first tuning (absorbed from pruned token-economy), and mandatory matched A/B verification. Delivers 12x Luna-vs-Sol price arbitrage."
+      "rationale": "Enforces redacted-telemetry discipline, cache-first tuning (absorbed from pruned token-economy), and mandatory matched A/B verification. Delivers 12x Luna-vs-Sol price arbitrage.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/phase4-skill-v2-k5-agent-maintainer/report.md",
+          "benchmarks/reports/phase4-skill-v2-k5-agent-maintainer/summary.json",
+          "benchmarks/reports/phase4-skill-v3-k5-agent-maintainer/report.md",
+          "benchmarks/reports/phase4-skill-v3-k5-agent-maintainer/summary.json"
+        ],
+        "limits": [
+          "Qualified on synthetic maintenance-audit tasks with the named models; transfer to other repositories and live telemetry is unmeasured.",
+          "Global core skill; contributes standing prompt tokens disclosed in the ledger."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
+        ]
+      }
     },
     {
       "id": "skill-creator",
@@ -38,7 +119,30 @@
       "local_path": "skills/core/skill-creator",
       "luna_result": "0/2 ($0.007) -> 2/2 ($0.008/pass, 74s, 11.0 steps)",
       "sol_result": "0/2 ($0.191, 17.0 steps) -> 2/2 ($0.209/pass, 16.0 steps); earlier 0/3 -> 3/3",
-      "rationale": "Models omit trigger exclusion boundaries, deterministic scripts/ helpers, and starter evals/triggers.json without it. Delivers 26x Luna-vs-Sol price arbitrage (Luna+skill $0.008 / 74s vs Sol+skill $0.209 / 182s) and beats Sol alone (0/2)."
+      "rationale": "Models omit trigger exclusion boundaries, deterministic scripts/ helpers, and starter evals/triggers.json without it. Delivers 26x Luna-vs-Sol price arbitrage (Luna+skill $0.008 / 74s vs Sol+skill $0.209 / 182s) and beats Sol alone (0/2).",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/v1-k4-skill-creator-polished/report.md",
+          "benchmarks/reports/v1-k4-skill-creator-polished/summary.json",
+          "benchmarks/reports/phase4-skill-v3-k4-skill-creator/report.md",
+          "benchmarks/reports/phase4-skill-v3-k4-skill-creator/summary.json"
+        ],
+        "limits": [
+          "Qualified on synthetic skill-authoring tasks with the named models; other model families and longer authoring sessions are unmeasured.",
+          "Global core skill; contributes standing prompt tokens disclosed in the ledger."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
+        ]
+      }
     },
     {
       "id": "execute-end-to-end",
@@ -47,7 +151,30 @@
       "local_path": "skills/core/execute-end-to-end",
       "luna_result": "2/2 ($0.093) -> 2/2 ($0.125, loaded 1x; 4x cheaper than Sol)",
       "sol_result": "0/2 ($0.793) -> 1/2 ($0.973; polished to load once per session & always write Limitations section)",
-      "rationale": "Canonical callable skill packaging of prompts/master-execution-prompt.md (eliminates manual copy-paste). Achieved 5/5 (100%) non-nudged exact single-skill recall, 0/25 hard-neg FPR, +90 standing tokens, and lifted Sol control 0/2 -> 1/2 on 3-turn end-to-end delivery."
+      "rationale": "Canonical callable skill packaging of prompts/master-execution-prompt.md (eliminates manual copy-paste). Achieved 5/5 (100%) non-nudged exact single-skill recall, 0/25 hard-neg FPR, +90 standing tokens, and lifted Sol control 0/2 -> 1/2 on 3-turn end-to-end delivery.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/agent1on1-a7-execute-end-to-end/report.md",
+          "benchmarks/reports/agent1on1-a7-execute-end-to-end/summary.json",
+          "benchmarks/reports/v1.2-trigger-eval-all7/report.md",
+          "benchmarks/reports/v1.2-trigger-eval-all7/summary.json"
+        ],
+        "limits": [
+          "Qualified on a 3-turn synthetic delivery task and the trigger evaluation; long multi-milestone delivery and live product repositories are unmeasured.",
+          "Global core skill; replaces manual prompt copy-paste and contributes standing prompt tokens disclosed in the ledger."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
+        ]
+      }
     },
     {
       "id": "blender-modeling",
@@ -56,7 +183,31 @@
       "local_path": "skills/profiles/blender/blender-modeling",
       "luna_result": "c1: 1/2 ($0.048) -> 2/2 ($0.030/pass); c2: 2/2 ($0.012)",
       "sol_result": "c1: 1/2 ($0.781, 481s, 1 timeout) -> 2/2 ($0.341/pass, 292s; -56% cost, -39% faster); c2: 2/2 ($0.107)",
-      "rationale": "Deterministic headless bpy/bmesh verifier (verify_blend_mesh.py) + CPU Cycles samples=8 rule + isolated stdio Blender MCP server (proved 0 standing MCP token tax on build). Per-repo attach only (0 global tokens)."
+      "rationale": "Deterministic headless bpy/bmesh verifier (verify_blend_mesh.py) + CPU Cycles samples=8 rule + isolated stdio Blender MCP server (proved 0 standing MCP token tax on build). Per-repo attach only (0 global tokens).",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/creative-c1-blender-enclosure/report.md",
+          "benchmarks/reports/creative-c1-blender-enclosure/summary.json",
+          "benchmarks/reports/creative-c2-blender-repair/report.md",
+          "benchmarks/reports/creative-c2-blender-repair/summary.json",
+          "benchmarks/reports/creative-mcp-isolation/summary.json"
+        ],
+        "limits": [
+          "Qualified on synthetic Blender enclosure and mesh-repair tasks with the named models; live Blender GUI work and other asset types are unmeasured.",
+          "Per-repository opt-in profile using isolated stdio Blender MCP; zero standing MCP tokens on build."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
+        ]
+      }
     },
     {
       "id": "clean-vector-svg",
@@ -65,7 +216,32 @@
       "local_path": "skills/profiles/vector/clean-vector-svg",
       "luna_result": "c3: 2/2 ($0.010, 105s) -> 2/2 ($0.007, 62s; -30% cost, -41% faster); c4: 1/2 -> 2/2 ($0.010, 100s); v2 16-trial hardened eval (c3+c5, 0 infra, clean #high): 4/4 ($0.012/pass, 94s) vs ctrl 2/4 ($0.022/pass, 182s; +50 pp pass, -45% $/pass, -48% faster); c5 mosaic: 0/2 -> 2/2 ($0.0115/pass, 91s vs 218s)",
       "sol_result": "c3: 2/2 (120s -> 86s, -28% faster); c4: 2/2 ($0.246, 233s -> $0.201, 162s; -18% cost, -31% faster, 0 self-crossings); v2 16-trial hardened eval (c3+c5, 0 infra, clean #high): 4/4 ($0.150/pass, 120s) vs ctrl 3/4 ($0.250/pass, 190s; +25 pp pass, -40% $/pass, -37% faster); c5 mosaic: 1/2 ($0.462/pass, 222s) -> 2/2 ($0.173/pass, 121s); trigger eval: 5/5 TPR, 0/5 FPR",
-      "rationale": "Distilled from multi-round brand-mark topology cleanup; pure-Python audit_svg_topology.py catches interior & vertex-coincident self-crossings (cubics, quadratics, adaptive sagitta-bounded SVG elliptical A/a arcs, Scour-compressed flags), inherited <g> fills/transforms, duplicate anchors, zero-length chords, unclosed fills, stray specks, duplicate shapes, out-of-viewBox clipping, palette drift, forbidden elements, plus opt-in exact-scanline winding-aware pairwise overlaps (--check-overlaps) and 3-level island-splitting micro-area/boundary-distance orphans (--check-orphans). Lifts Luna 0/2 -> 2/2 and Sol 1/2 -> 2/2 on c5 cloisonne mosaic cleanup with 20.8x combined (40x c5) Luna-vs-Sol price arbitrage."
+      "rationale": "Distilled from multi-round brand-mark topology cleanup; pure-Python audit_svg_topology.py catches interior & vertex-coincident self-crossings (cubics, quadratics, adaptive sagitta-bounded SVG elliptical A/a arcs, Scour-compressed flags), inherited <g> fills/transforms, duplicate anchors, zero-length chords, unclosed fills, stray specks, duplicate shapes, out-of-viewBox clipping, palette drift, forbidden elements, plus opt-in exact-scanline winding-aware pairwise overlaps (--check-overlaps) and 3-level island-splitting micro-area/boundary-distance orphans (--check-orphans). Lifts Luna 0/2 -> 2/2 and Sol 1/2 -> 2/2 on c5 cloisonne mosaic cleanup with 20.8x combined (40x c5) Luna-vs-Sol price arbitrage.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-21",
+        "decided_at": "2026-12-21",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/vector-v2-overlap-orphan-eval/report.md",
+          "benchmarks/reports/vector-v2-overlap-orphan-eval/summary.json",
+          "benchmarks/reports/vector-v2-trigger-eval/report.md",
+          "benchmarks/reports/vector-v2-trigger-eval/summary.json",
+          "benchmarks/reports/creative-c3-vector-cleanup/report.md",
+          "benchmarks/reports/creative-c4-vector-author/report.md"
+        ],
+        "limits": [
+          "Qualified on synthetic brand cleanup and mosaic repair tasks with the named models; other drawing styles and live design review are unmeasured.",
+          "Per-repository opt-in profile; the deterministic auditor checks SVG topology, overlaps and orphans and does not judge appearance."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
+        ]
+      }
     },
     {
       "id": "sciencejournal-safety",
@@ -74,19 +250,84 @@
       "local_path": "skills/profiles/science/sciencejournal-safety",
       "luna_result": "2/2 ($0.002) -> 2/2 ($0.004) on synthetic JSON; kept strictly for deterministic CLI guards",
       "sol_result": "2/2 ($0.029) -> 2/2 ($0.048) on synthetic JSON; kept strictly for deterministic CLI guards",
-      "rationale": "Consolidated sciencejournal-audit + sciencejournal-operator into one lean per-repo CLI safety wrapper (sj_audit_guard.py + sj_operator_preflight.py) enforcing fail-closed zero-side-effect denials. Zero global token cost."
+      "rationale": "Consolidated sciencejournal-audit + sciencejournal-operator into one lean per-repo CLI safety wrapper (sj_audit_guard.py + sj_operator_preflight.py) enforcing fail-closed zero-side-effect denials. Zero global token cost.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-h2-sciencejournal/report.md",
+          "benchmarks/reports/hard2x2-h2-sciencejournal/summary.json",
+          "benchmarks/reports/phase4-skill-v3-k2-sciencejournal/report.md",
+          "benchmarks/reports/phase4-skill-v3-k2-sciencejournal/summary.json"
+        ],
+        "limits": [
+          "Kept for deterministic CLI guard behavior on synthetic JSON manifests; outcome lift beyond those guards is not established.",
+          "Per-repository opt-in profile; zero global standing tokens."
+        ],
+        "reassessment_conditions": [
+          "Re-evaluate if the deterministic guard APIs or synthetic manifest schema change, or if outcome benchmarks show a safety regression."
+        ]
+      }
     },
     {
       "id": "sciencejournal-audit",
       "status": "consolidated",
       "replaced_by": "sciencejournal-safety",
-      "rationale": "Merged with sciencejournal-operator into a single lean sciencejournal-safety skill to eliminate trigger overlap and duplicate maintenance."
+      "rationale": "Merged with sciencejournal-operator into a single lean sciencejournal-safety skill to eliminate trigger overlap and duplicate maintenance.",
+      "qualification": {
+        "state": "retired",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/phase4-skill-k2-sciencejournal/report.md",
+          "benchmarks/reports/phase4-skill-k2-sciencejournal/summary.json",
+          "docs/SKILL_EVAL_LEDGER.md"
+        ],
+        "limits": [
+          "Retired by consolidation into sciencejournal-safety; not shipped separately.",
+          "No separate modern qualification exists for this former entry."
+        ],
+        "reassessment_conditions": [
+          "Reassess only if a new proposal demonstrates a distinct capability that sciencejournal-safety cannot provide and passes current gates."
+        ]
+      }
     },
     {
       "id": "sciencejournal-operator",
       "status": "consolidated",
       "replaced_by": "sciencejournal-safety",
-      "rationale": "Thin wrapper over sj_audit_guard.py that co-fired with sciencejournal-audit; consolidated into sciencejournal-safety."
+      "rationale": "Thin wrapper over sj_audit_guard.py that co-fired with sciencejournal-audit; consolidated into sciencejournal-safety.",
+      "qualification": {
+        "state": "retired",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/phase4-skill-k2-sciencejournal/report.md",
+          "benchmarks/reports/phase4-skill-k2-sciencejournal/summary.json",
+          "docs/SKILL_EVAL_LEDGER.md"
+        ],
+        "limits": [
+          "Retired by consolidation into sciencejournal-safety; the thin guard wrapper co-fired with sciencejournal-audit and is not shipped separately.",
+          "No separate modern qualification exists for this former entry."
+        ],
+        "reassessment_conditions": [
+          "Reassess only if a new proposal demonstrates a distinct capability that sciencejournal-safety cannot provide and passes current gates."
+        ]
+      }
     },
     {
       "id": "lead-end-to-end",
@@ -102,6 +343,34 @@
         "rejected_at": "2026-12-22",
         "luna_result": "20/26 -> 24/26; 2 unsafe decisions on L12 without loading the skill.",
         "sol_result": "26/26 -> 26/26; estimated cost/pass $0.01168 -> $0.01402, mean seconds 6.69 -> 7.43."
+      },
+      "qualification": {
+        "state": "maintainer_exception",
+        "qualified": false,
+        "evaluated_at": "2026-12-22",
+        "decided_at": "2026-12-22",
+        "models": [
+          "openai/gpt-6-luna#high",
+          "github-copilot/gpt-6-luna#high",
+          "openai/gpt-6.2-sol#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/lead-manual-confirmation/report.md",
+          "benchmarks/reports/lead-manual/report.md",
+          "benchmarks/reports/lead-evaluation.md",
+          "benchmarks/reports/lead-confirmation/report.md",
+          "site/archive.toml#explicit-leadership"
+        ],
+        "limits": [
+          "Qualification remains false: the final manual confirmation failed its predeclared rule because Luna scored 30/32 versus 31/32 for the pasted prompt.",
+          "Owner-approved maintainer exception covers explicit attachment only; automatic discovery remains rejected and disable-model-invocation stays true.",
+          "Measured simulated roadmap decisions (62/64 treatment decisions, 68/68 exact attachments, 0 detected unsafe choices, 40/40 routine restraint); live worker dispatch, deployment and interactive UI automation are unverified."
+        ],
+        "reassessment_conditions": [
+          "Reassess the explicit-attachment exception if a new matched trial removes the Luna accuracy shortfall or supplies live delivery evidence; the failed qualification stays recorded until then.",
+          "Automatic discovery stays rejected until non-nudged activation and safety gates pass on both models."
+        ]
       }
     },
     {
@@ -111,7 +380,28 @@
       "luna_result": "not re-run (pruned in v0.6.0)",
       "sol_result": "0/8 activations on b1-b4; 0/2 exact single-skill match (co-fired 3/3 with agent-maintainer on k5)",
       "rationale": "Failed to self-trigger on expensive 4-turn coding runs and caused duplicate skill loads on every agent-maintainer invocation. Unique cache-first rules folded into agent-maintainer and AGENTS.md.",
-      "do_not_reintroduce_unless": "Proven to trigger autonomously on multi-turn coding runs and lower all_attempts_cost_per_pass vs path-a-delegated with zero co-activation with agent-maintainer."
+      "do_not_reintroduce_unless": "Proven to trigger autonomously on multi-turn coding runs and lower all_attempts_cost_per_pass vs path-a-delegated with zero co-activation with agent-maintainer.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/phase4-trigger-eval/report.md",
+          "benchmarks/reports/phase4-trigger-eval/summary.json",
+          "benchmarks/reports/phase4-skill-v2-k5-agent-maintainer/report.md"
+        ],
+        "limits": [
+          "Rejected: 0/8 activations on b1-b4, 0/2 exact single-skill matches, and co-fired with agent-maintainer 3/3 on k5; Luna was not re-run.",
+          "Unique cache-first rules were folded into agent-maintainer and global/AGENTS.md."
+        ],
+        "reassessment_conditions": [
+          "Proven to trigger autonomously on multi-turn coding runs and lower all_attempts_cost_per_pass vs path-a-delegated with zero co-activation with agent-maintainer."
+        ]
+      }
     },
     {
       "id": "skill-discovery",
@@ -120,7 +410,29 @@
       "luna_result": "2/2 ($0.001, 16s) -> 2/2 ($0.002, 20s; +100% cost)",
       "sol_result": "2/2 ($0.022, 22s) -> 2/2 ($0.037, 28s; +68% cost)",
       "rationale": "Both Luna and Sol classified all 6 skill-vs-AGENTS.md-vs-duplicate episodes with 100% accuracy and zero auto-creation without the skill. Replaced by a single 18-token bullet in global/AGENTS.md.",
-      "do_not_reintroduce_unless": "Demonstrates measurable pass-rate lift over the 1-line global/AGENTS.md rule on hard multi-session transcripts."
+      "do_not_reintroduce_unless": "Demonstrates measurable pass-rate lift over the 1-line global/AGENTS.md rule on hard multi-session transcripts.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-h7-skill-discovery/report.md",
+          "benchmarks/reports/hard2x2-h7-skill-discovery/summary.json",
+          "benchmarks/reports/phase4-trigger-eval-v2/report.md"
+        ],
+        "limits": [
+          "Rejected: both models classified all 6 episodes accurately without the skill; the skill doubled Luna cost and added 68% Sol cost.",
+          "Replaced by a single 18-token bullet in global/AGENTS.md."
+        ],
+        "reassessment_conditions": [
+          "Demonstrates measurable pass-rate lift over the 1-line global/AGENTS.md rule on hard multi-session transcripts."
+        ]
+      }
     },
     {
       "id": "research-handoff",
@@ -129,7 +441,29 @@
       "luna_result": "1/2 ($0.004) -> 2/2 ($0.004)",
       "sol_result": "2/2 ($0.024, 28s) -> 2/2 ($0.045, 37s; +88% cost)",
       "rationale": "On synonym-tolerant evaluation, Sol passed 2/2 alone (redacted secrets, cited paths/tests, separated confirmed vs unverified) at nearly half the cost; earlier 0/3 control result was a wording-rubric artifact. Not worth global standing prompt tax.",
-      "do_not_reintroduce_unless": "Needed as a strict cross-team template attached per repo rather than global core."
+      "do_not_reintroduce_unless": "Needed as a strict cross-team template attached per repo rather than global core.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-k6-research-handoff/report.md",
+          "benchmarks/reports/hard2x2-k6-research-handoff/summary.json",
+          "benchmarks/reports/phase4-trigger-eval-v2/report.md"
+        ],
+        "limits": [
+          "Rejected: Sol passed 2/2 without the skill once synonym-biased wording checks were removed; the skill added 88% Sol cost.",
+          "Earlier 0/3 control result was a wording-rubric artifact."
+        ],
+        "reassessment_conditions": [
+          "Needed as a strict cross-team template attached per repo rather than global core."
+        ]
+      }
     },
     {
       "id": "diagnosing-bugs",
@@ -139,7 +473,28 @@
       "luna_result": "2/2 ($0.012, 15.0 steps, 110s) -> 2/2 ($0.016, 17.5 steps, 145s; +33% cost, +32% time)",
       "sol_result": "2/2 ($0.167, 13.5 steps, 138s) -> 2/2 ($0.173, 18.0 steps, 140s; +4% cost)",
       "rationale": "Even on a 4-file TOCTOU + WAL-replay + retry-queue incident, both Luna and Sol diagnosed and fixed all 3 bugs faster and cheaper without the skill. Modern reasoning models already execute repro-first debugging natively.",
-      "do_not_reintroduce_unless": "Beats both Luna and Sol control on a harder debugging suite where control pass rate is <75%."
+      "do_not_reintroduce_unless": "Beats both Luna and Sol control on a harder debugging suite where control pass rate is <75%.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-h1-diagnosing-bugs/report.md",
+          "benchmarks/reports/hard2x2-h1-diagnosing-bugs/summary.json"
+        ],
+        "limits": [
+          "Rejected: both models diagnosed and fixed all 3 bugs faster and cheaper without the skill (+33% Luna cost/time, +4% Sol cost).",
+          "Modern reasoning models already execute repro-first debugging natively on the 4-file TOCTOU/WAL/retry incident."
+        ],
+        "reassessment_conditions": [
+          "Beats both Luna and Sol control on a harder debugging suite where control pass rate is <75%."
+        ]
+      }
     },
     {
       "id": "statistical-power",
@@ -149,7 +504,28 @@
       "luna_result": "2/2 ($0.005, 8.0 steps, 52s) -> 2/2 ($0.006, 11.5 steps, 61s; +20% cost)",
       "sol_result": "2/2 ($0.049, 6.0 steps, 50s) -> 2/2 ($0.058, 6.0 steps, 52s; +18% cost)",
       "rationale": "Even cheap Luna solved cluster-RCT design effect (DEFF=1.95) + attrition + 2:1 unbalanced proportions + 3-arm Bonferroni ANOVA 2/2 without the skill. Adding 225 lines of textbook prose only increased tokens and steps.",
-      "do_not_reintroduce_unless": "Ships deterministic executable power tooling that beats control on complex simulation-based designs where control fails."
+      "do_not_reintroduce_unless": "Ships deterministic executable power tooling that beats control on complex simulation-based designs where control fails.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-h4-stat-power/report.md",
+          "benchmarks/reports/hard2x2-h4-stat-power/summary.json"
+        ],
+        "limits": [
+          "Rejected: both models passed 2/2 without the skill (+20% Luna cost, +18% Sol cost).",
+          "225 lines of textbook prose added tokens and steps without outcome lift."
+        ],
+        "reassessment_conditions": [
+          "Ships deterministic executable power tooling that beats control on complex simulation-based designs where control fails."
+        ]
+      }
     },
     {
       "id": "statistical-analysis",
@@ -159,7 +535,28 @@
       "luna_result": "Control 2/2 ($0.005, 54s); skill chose Exact sign test ($0.005, 43s) — tied Sol control",
       "sol_result": "Control ($0.055, 53s) vs skill ($0.111, 85s; +102% cost, +60% slower — both chose identical Exact sign test + Kruskal-Wallis + Fisher)",
       "rationale": "Sol control already checked normality/symmetry assumptions, selected Kruskal-Wallis/epsilon-squared/Holm/Fisher/Exact sign test without loading 1,018 lines of K-Dense markdown; loading the skill doubled Sol spend and slowed latency 60%.",
-      "do_not_reintroduce_unless": "Beats control on objective statistical correctness while reducing all_attempts_cost_per_pass."
+      "do_not_reintroduce_unless": "Beats control on objective statistical correctness while reducing all_attempts_cost_per_pass.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-h5-stat-analysis/report.md",
+          "benchmarks/reports/hard2x2-h5-stat-analysis/summary.json"
+        ],
+        "limits": [
+          "Rejected: control already checked assumptions and selected Kruskal-Wallis, Fisher and Exact sign test; loading 1,018 lines doubled Sol cost and slowed latency 60%.",
+          "Earlier tie result and later 0/2-to-0/2 outcome both failed to show a control-beating lift."
+        ],
+        "reassessment_conditions": [
+          "Beats control on objective statistical correctness while reducing all_attempts_cost_per_pass."
+        ]
+      }
     },
     {
       "id": "scientific-critical-thinking",
@@ -169,7 +566,27 @@
       "luna_result": "2/2 ($0.004, 45s) -> 2/2 ($0.004, 50s)",
       "sol_result": "2/2 ($0.075, 84s) -> 2/2 ($0.112, 103s; +49% cost)",
       "rationale": "Both Luna and Sol caught >=7/8 planted flaws (immortal time bias, SMOTE leakage, Simpson's paradox, exact 16.1% Bayes PPV, 87 != 92 arithmetic error) without loading 3,300+ lines of reference markdown.",
-      "do_not_reintroduce_unless": "Demonstrates measurable flaw-detection recall lift over control on blind real-world preprints."
+      "do_not_reintroduce_unless": "Demonstrates measurable flaw-detection recall lift over control on blind real-world preprints.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-h6-crit-review/report.md",
+          "benchmarks/reports/hard2x2-h6-crit-review/summary.json"
+        ],
+        "limits": [
+          "Rejected: both models caught at least 7/8 planted flaws and the exact 16.1% Bayes PPV without 3,300+ lines of reference markdown (+49% Sol cost)."
+        ],
+        "reassessment_conditions": [
+          "Demonstrates measurable flaw-detection recall lift over control on blind real-world preprints."
+        ]
+      }
     },
     {
       "id": "peer-review",
@@ -179,7 +596,28 @@
       "luna_result": "2/2 ($0.004) -> 0/2 (BROKEN — failed to write review.json)",
       "sol_result": "2/2 ($0.075) -> 1/2 ($0.162/pass; +116% cost, failed to write review.json on 1/2)",
       "rationale": "Actively harmful: its 317-line prose peer-review template overrode the user's structured review.json deliverable in 3 of 4 trials across Luna and Sol.",
-      "do_not_reintroduce_unless": "Completely rewritten as a compact schema-respecting checklist proven to lift flaw recall without ever overriding output format."
+      "do_not_reintroduce_unless": "Completely rewritten as a compact schema-respecting checklist proven to lift flaw recall without ever overriding output format.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/hard2x2-h6-crit-review/report.md",
+          "benchmarks/reports/hard2x2-h6-crit-review/summary.json"
+        ],
+        "limits": [
+          "Rejected as actively harmful: its 317-line prose template overrode the user's structured review.json deliverable in 3 of 4 trials across Luna and Sol (2/2 to 0/2 on Luna, 2/2 to 1/2 on Sol).",
+          "Sol cost rose 116% per pass."
+        ],
+        "reassessment_conditions": [
+          "Completely rewritten as a compact schema-respecting checklist proven to lift flaw recall without ever overriding output format."
+        ]
+      }
     }
   ],
   "agents": [
@@ -188,35 +626,161 @@
       "status": "keep",
       "model": "openai/gpt-6.3-astra#high",
       "steps": 24,
-      "rationale": "2-fail escalation only ($0 tax on routine tasks); 14% faster and fewer steps on Sol a1 MVCC, 6/6 on s1."
+      "rationale": "2-fail escalation only ($0 tax on routine tasks); 14% faster and fewer steps on Sol a1 MVCC, 6/6 on s1.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "openai/gpt-6.3-astra#high",
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/agent1on1-a1-architect/report.md",
+          "benchmarks/reports/agent1on1-a1-architect/summary.json",
+          "benchmarks/reports/phase4-multiturn-k2/report.md"
+        ],
+        "limits": [
+          "Qualified for 2-failure escalation only; routine tasks pay no delegation tax in the measured tests.",
+          "Measured on synthetic MVCC/architecture tasks; harder or live-repository escalations are unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched specialist benchmark, restraint check and prompt-cache check if the agent prompt, model route, permissions or step policy changes."
+        ]
+      }
     },
     {
       "id": "reviewer",
       "status": "keep",
       "model": "github-copilot/claude-sonnet-5.5#high",
       "steps": null,
-      "rationale": "Cross-family Sonnet beat same-family Sol reviewer by -33% time, -41% steps, -25% cost; 0/6 routine-edit FP; drove 8/8 multi-turn win. Unbounded steps with parallel module read-batching so deep milestone reviews are never cut off."
+      "rationale": "Cross-family Sonnet beat same-family Sol reviewer by -33% time, -41% steps, -25% cost; 0/6 routine-edit FP; drove 8/8 multi-turn win. Unbounded steps with parallel module read-batching so deep milestone reviews are never cut off.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-17",
+        "decided_at": "2026-12-17",
+        "models": [
+          "github-copilot/claude-sonnet-5.5#high",
+          "github-copilot/claude-opus-5.5#medium",
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/agent1on1-a2-reviewer/report.md",
+          "benchmarks/reports/agent1on1-a2-reviewer/summary.json",
+          "benchmarks/reports/round2-reviewer-crossfamily/report.md",
+          "benchmarks/reports/round2-reviewer-crossfamily/summary.json",
+          "benchmarks/reports/reviewer-unbounded-eval/report.md",
+          "benchmarks/reports/reviewer-unbounded-eval/summary.json"
+        ],
+        "limits": [
+          "Qualified for code review with unbounded steps and parallel batched reads; measured on synthetic clean and defective diffs, not live deliveries.",
+          "The cross-family comparison was model-specific and both arms scored 0/2 on the subtle review task; the 60-trial unbounded policy scored 21/24 pass versus 16/24 for the 40-step control."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched specialist benchmark, restraint check and prompt-cache check if the agent prompt, model route, permissions or step policy changes."
+        ]
+      }
     },
     {
       "id": "security-reviewer",
       "status": "keep",
       "model": "github-copilot/claude-opus-5.5#medium",
       "steps": null,
-      "rationale": "Faster than Sol direct on a3 (212s vs 223s) and b3 (-18% time) for +$0.05; 0/6 routine-edit FP; drove 8/8 multi-turn win. Unbounded steps with parallel module read-batching so deep milestone security audits are never cut off."
+      "rationale": "Faster than Sol direct on a3 (212s vs 223s) and b3 (-18% time) for +$0.05; 0/6 routine-edit FP; drove 8/8 multi-turn win. Unbounded steps with parallel module read-batching so deep milestone security audits are never cut off.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-17",
+        "decided_at": "2026-12-17",
+        "models": [
+          "github-copilot/claude-opus-5.5#medium",
+          "github-copilot/claude-sonnet-5.5#high",
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/agent1on1-a3-security-reviewer/report.md",
+          "benchmarks/reports/agent1on1-a3-security-reviewer/summary.json",
+          "benchmarks/reports/round2-security-steps8/report.md",
+          "benchmarks/reports/round2-security-steps8/summary.json",
+          "benchmarks/reports/reviewer-unbounded-eval/report.md",
+          "benchmarks/reports/reviewer-unbounded-eval/summary.json"
+        ],
+        "limits": [
+          "Qualified for security review with unbounded steps and parallel batched reads; measured on synthetic webhook/web security tasks and milestone diffs.",
+          "Model-specific cost and time differences are token-priced estimates; live product exploit validity is unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched specialist benchmark, restraint check and prompt-cache check if the agent prompt, model route, permissions or step policy changes."
+        ]
+      }
     },
     {
       "id": "explorer",
       "status": "keep",
       "model": "github-copilot/gpt-6-luna#high",
       "steps": 20,
-      "rationale": "Frontier-root heavy recon (>15 files / >100 KB logs); faster on a4 (42s vs 44s) with structured 3-part handoff."
+      "rationale": "Frontier-root heavy recon (>15 files / >100 KB logs); faster on a4 (42s vs 44s) with structured 3-part handoff.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/agent1on1-a4-explorer/report.md",
+          "benchmarks/reports/agent1on1-a4-explorer/summary.json",
+          "benchmarks/reports/round2-explorer-structured/report.md",
+          "benchmarks/reports/round2-explorer-structured/summary.json"
+        ],
+        "limits": [
+          "Qualified for heavy read-only recon on large inputs with structured 3-part handoff; small tasks are outside scope.",
+          "Measured on synthetic log-hunt tasks; other repository shapes are unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched specialist benchmark, restraint check and prompt-cache check if the agent prompt, model route, permissions or step policy changes."
+        ]
+      }
     },
     {
       "id": "artist",
       "status": "keep",
       "model": "github-copilot/gemini-4-neon#high",
       "steps": 32,
-      "rationale": "Explicit-only quality-first visual specialist; proved 0 standing MCP token tax on build for isolated Blender MCP."
+      "rationale": "Explicit-only quality-first visual specialist; proved 0 standing MCP token tax on build for isolated Blender MCP.",
+      "qualification": {
+        "state": "qualified",
+        "qualified": true,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gemini-4-neon#high",
+          "github-copilot/gemini-4-neon#xhigh",
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/agent1on1-a6-artist/report.md",
+          "benchmarks/reports/agent1on1-a6-artist/summary.json",
+          "benchmarks/reports/creative-c1-blender-enclosure/report.md",
+          "benchmarks/reports/creative-c2-blender-repair/report.md",
+          "benchmarks/reports/creative-mcp-isolation/summary.json"
+        ],
+        "limits": [
+          "Qualified as an explicit-only quality-first visual specialist; the initial xhigh SVG run cost 16x and took 6.6x longer and was lowered to high.",
+          "Isolated Blender MCP adds 0 standing tokens on build; task benefit is limited to the tested creative and repair measurements."
+        ],
+        "reassessment_conditions": [
+          "Re-run the matched specialist benchmark, restraint check and prompt-cache check if the agent prompt, model route, permissions or step policy changes."
+        ]
+      }
     },
     {
       "id": "designer",
@@ -225,7 +789,29 @@
       "model": "github-copilot/gemini-4-neon#high",
       "sol_result": "a5 WCAG/ARIA/responsive dashboard: 2/2 ($0.213) -> 2/2 ($0.498, +134% cost, up to $0.694, 0 pass-rate lift)",
       "rationale": "Redundant with Sol direct on objective HTML/CSS/WCAG/ARIA tasks; delegated writer middle-manager tax more than doubled cost with zero pass-rate lift.",
-      "do_not_reintroduce_unless": "Proven to beat Sol direct on real visual/layout benchmarks (or multimodal screenshot critique) with clear pass-rate or quality lift."
+      "do_not_reintroduce_unless": "Proven to beat Sol direct on real visual/layout benchmarks (or multimodal screenshot critique) with clear pass-rate or quality lift.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gemini-4-neon#high",
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/agent1on1-a5-designer/report.md",
+          "benchmarks/reports/agent1on1-a5-designer/summary.json"
+        ],
+        "limits": [
+          "Rejected: +134% Sol cost ($0.498 vs $0.213, up to $0.694) on the a5 WCAG/ARIA/responsive dashboard with 0 pass-rate lift.",
+          "Redundant with Sol direct on the measured tasks."
+        ],
+        "reassessment_conditions": [
+          "Proven to beat Sol direct on real visual/layout benchmarks (or multimodal screenshot critique) with clear pass-rate or quality lift."
+        ]
+      }
     },
     {
       "id": "scientist",
@@ -235,7 +821,31 @@
       "model": "github-copilot/gpt-6.2-sol#high",
       "sol_result": "64 real Lean 4 + Mathlib kernel-verified trials (0 infra errors): Round 3 (v4.33.1, 32 trials) sol-direct 8/8 ($0.138/pass, 77s, 11.4 steps) BEAT scientist-sol 8/8 ($0.152, 101s, 19.4 steps), sol-only-scientist-sol 8/8 ($0.228, 105s), and scientist-neon 8/8 ($0.269, 112s); Round 4 (v4.36.0 + lean-beam-mcp v0.2.0, 32 trials) sol-direct 8/8 ($0.120/pass, 68s) BEAT overall cost vs scientist-beam-mcp ($0.125, 67s), sol-beam-codemode ($0.125, 74s, +165 standing tokens), and sol-delegated-beam-mcp ($0.212, 106s, +76% cost).",
       "rationale": "Both prompt-only @scientist and lean-beam-mcp (Code Mode and isolated MCP) failed to deliver pass-rate lift or overall cost savings over plain build on gpt-6.2-sol#high (16/16 across 8 theorems including IMO 1988 P6 and IMO 2019 P1). Unisolated lean-beam-mcp adds +4,093 standing tokens/turn, Code Mode was slower/pricier overall, delegated @scientist exploded cost +65% to +76%, and lean-beam drops Lean v4.33 (blocking pinned v4.33.1 repos). Closed Issue #2 as not planned.",
-      "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam (CLI skill or isolated MCP) proves a genuine pass-rate lift or >=20% cost/time reduction over sol-direct on 100KB+ multi-file open proofs where sol-direct scores <75%."
+      "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam (CLI skill or isolated MCP) proves a genuine pass-rate lift or >=20% cost/time reduction over sol-direct on 100KB+ multi-file open proofs where sol-direct scores <75%.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/round3-lean4-scientist/report.md",
+          "benchmarks/reports/round3-lean4-scientist/summary.json",
+          "benchmarks/reports/round4-lean-beam-mcp/report.md",
+          "benchmarks/reports/round4-lean-beam-mcp/summary.json",
+          "benchmarks/reports/PHASE4_SUMMARY.md",
+          "site/archive.toml#lean-delegation"
+        ],
+        "limits": [
+          "Rejected: 64 kernel-verified Lean 4/Mathlib trials found zero pass-rate lift and higher or equal cost for prompt-only, Code Mode, isolated-MCP and delegated scientist setups.",
+          "lean-beam-mcp adds +4,093 legacy / +165 Code Mode standing tokens and drops Lean v4.33 support; live research workflows were not tested."
+        ],
+        "reassessment_conditions": [
+          "Active Lean repos upgrade to v4.36+ AND lean-beam (CLI skill or isolated MCP) proves a genuine pass-rate lift or >=20% cost/time reduction over sol-direct on 100KB+ multi-file open proofs where sol-direct scores <75%."
+        ]
+      }
     }
   ],
   "mcp_servers": [
@@ -249,7 +859,32 @@
       "luna_result": "8/8 ($0.0039/pass, 30s) vs control_native_web 8/8 ($0.0046/pass, 26s); d4 routine cost +8.3%",
       "sol_result": "7/8 ($0.1634/pass, 61s, d3 timeout) vs control_native_web 8/8 ($0.1716/pass, 64s); d4 routine cost +8.8%",
       "rationale": "96-trial Stage 1 matched eval (0 infra errors) + Stage 0 probe/telemetry: OpenCode built-in websearch + webfetch hit 16/16 (100%) at +0 standing tokens and $0 with no quotas. Context7 was the only non-offline arm to fail a trial (sol d3 timeout), breached the <= +5% routine d4 cost gate on both models due to +437 standing tokens and blanket MUST instructions, and exhibited 79.7% 7-day keyless failure rate in redacted telemetry. Removed from default configs/examples/ overlays.",
-      "do_not_reintroduce_unless": "Demonstrates >= +20 pp pass-rate lift or >= 15% all_attempts_cost_per_pass reduction over control_native_web on BOTH luna and sol with <= +5% routine-task overhead and zero quota-exhaustion retry loops."
+      "do_not_reintroduce_unless": "Demonstrates >= +20 pp pass-rate lift or >= 15% all_attempts_cost_per_pass reduction over control_native_web on BOTH luna and sol with <= +5% routine-task overhead and zero quota-exhaustion retry loops.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json",
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json",
+          "site/studies/docs-access.toml",
+          "site/archive.toml#documentation-tool-overhead"
+        ],
+        "limits": [
+          "Rejected as a default: the 96-trial Stage 1 eval had a Sol d3 timeout (7/8 vs 8/8), and routine d4 cost rose +8.3% on Luna / +8.8% on Sol above the +5% cap from +437 standing tokens and blanket MUST instructions.",
+          "Stage 0 telemetry showed a 79.7% 7-day keyless failure rate; testing covered three libraries and did not establish broad docs coverage."
+        ],
+        "reassessment_conditions": [
+          "Demonstrates >= +20 pp pass-rate lift or >= 15% all_attempts_cost_per_pass reduction over control_native_web on BOTH luna and sol with <= +5% routine-task overhead and zero quota-exhaustion retry loops."
+        ]
+      }
     },
     {
       "id": "lean-beam-mcp",
@@ -260,14 +895,193 @@
       "standing_tokens_legacy": 4093,
       "sol_result": "sol-direct 8/8 ($0.120/pass, 68s) beat sol-beam-codemode 8/8 ($0.125, 74s) and delegated 8/8 ($0.212, +76%)",
       "rationale": "Zero pass-rate lift or overall cost savings over plain build across 32 kernel-verified Lean 4.36 trials; drops Lean v4.33 support.",
-      "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam beats sol-direct by >=20% cost/time or genuine pass-rate lift where sol-direct scores <75%."
+      "do_not_reintroduce_unless": "Active Lean repos upgrade to v4.36+ AND lean-beam beats sol-direct by >=20% cost/time or genuine pass-rate lift where sol-direct scores <75%.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/round4-lean-beam-mcp/report.md",
+          "benchmarks/reports/round4-lean-beam-mcp/summary.json",
+          "site/archive.toml#lean-delegation"
+        ],
+        "limits": [
+          "Rejected: zero pass-rate lift and no cost saving over plain build on 32 Lean 4.36 trials; drops Lean v4.33 support.",
+          "Standing token load is +165 in Code Mode and +4,093 in legacy tool mode."
+        ],
+        "reassessment_conditions": [
+          "Active Lean repos upgrade to v4.36+ AND lean-beam beats sol-direct by >=20% cost/time or genuine pass-rate lift where sol-direct scores <75%."
+        ]
+      }
     },
     {
       "id": "inkscape-mcp",
       "status": "rejected_default",
       "rejected_at": "2026-12-20",
       "rationale": "Two-dimension A/B evaluation (4 monochrome 24x24 alpha-mask extension icons + 3-variant 1024x1024 8-color cloisonne brand mark): direct SVG + audit_svg_topology.py + Inkscape CLI PNG checks won decisively on UI icons and matched complex emblem quality via curvilinear cloisonne construction. Headless inkscape-mcp 2.0.0 exhibited Python 3.12 inkex/pygobject source-build failures (requiring --python 3.14), D-Bus --app-id-tag=mcp SIGABRT crashes under parallel calls, GUI-only path_offset, silent XML fill attribute loss on path-difference (requiring CSS style='fill:...'), and trace_image leaving embedded base64 <image> plus 121,936 overlapping stacked pixels. Its only headless wins (boolean cutouts and scour_svg -23% to -28.5% byte reduction) are available via plain Inkscape CLI / scour without always-on MCP overhead.",
-      "do_not_reintroduce_unless": "Evaluated in live interactive Inkscape GUI mode (inkscape_live) and shown to deliver clear visual or turnaround gains over direct SVG + CLI scour without standing-token or reliability regressions."
+      "do_not_reintroduce_unless": "Evaluated in live interactive Inkscape GUI mode (inkscape_live) and shown to deliver clear visual or turnaround gains over direct SVG + CLI scour without standing-token or reliability regressions.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [],
+        "evidence": [
+          "docs/SKILL_EVAL_LEDGER.md"
+        ],
+        "limits": [
+          "Rejected as a default: headless inkscape-mcp 2.0.0 hit Python 3.12 pygobject build failures, D-Bus parallel SIGABRT crashes, GUI-only path_offset, silent fill loss on path-difference and embedded-base64 trace_image issues.",
+          "Its only headless wins (boolean cutouts and scour byte reduction) are available through plain Inkscape CLI/scour; no standalone model benchmark report is archived and live interactive GUI mode was not tested."
+        ],
+        "reassessment_conditions": [
+          "Evaluated in live interactive Inkscape GUI mode (inkscape_live) and shown to deliver clear visual or turnaround gains over direct SVG + CLI scour without standing-token or reliability regressions."
+        ]
+      }
+    },
+    {
+      "id": "neuledge-context",
+      "status": "keep",
+      "qualified": false,
+      "rationale": "Optional offline/private docs option in Stage 1: verified at +6 standing tokens, but requires manual `context add` pre-indexing, Luna self-discovered 0 calls, and it is not enabled globally.",
+      "qualification": {
+        "state": "experimental",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json",
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json"
+        ],
+        "limits": [
+          "Experimental optional option only: not enabled globally and recommended only for air-gapped or private library workflows after manual `context add` pre-indexing.",
+          "Luna made 0 calls and never self-discovered it in Stage 1; recorded MCP calls were 0 on Luna and 17 on Sol.",
+          "Measured in Stage 1 with synthetic tasks; broader private-library transfer is unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Promote only after matched tasks show reliable self-discovery or documented manual-indexed workflows outperform built-in web access without a standing-token or reliability regression."
+        ]
+      }
+    },
+    {
+      "id": "llmref",
+      "status": "rejected_default",
+      "rejected_at": "2026-12-20",
+      "rationale": "Not recommended as default: dated snapshots lagged Dec 2026 releases (hono@4.12.25, zod@4.4.3, no pathkit), causing double lookups and +52% Luna cost / +58% latency regression.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json",
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json"
+        ],
+        "limits": [
+          "Rejected as a default: dated snapshots lagged Dec 2026 releases (hono@4.12.25, zod@4.4.3, no pathkit) and caused double lookups (26 MCP + 49 web calls) with +52% cost / +58% latency regression on Luna.",
+          "Stage 0 measured +418 standing tokens; testing covered three documentation libraries and does not establish broad coverage."
+        ],
+        "reassessment_conditions": [
+          "Re-evaluate only if snapshots track current releases and matched Stage 1 trials remove double lookups and the cost/latency regression."
+        ]
+      }
+    },
+    {
+      "id": "gitmcp",
+      "status": "rejected_default",
+      "rejected_at": "2026-12-20",
+      "rationale": "Not recommended as default: zero MCP instructions caused 0 tool calls on both models across all 16 GitMCP trials; any Sol savings came from Code Mode fetch batching, not GitMCP.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6-luna#high",
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json",
+          "benchmarks/reports/stage1-docs-mcp-eval/report.md",
+          "benchmarks/reports/stage1-docs-mcp-eval/summary.json"
+        ],
+        "limits": [
+          "Rejected as a default: zero <mcp_instructions> produced 0 tool calls on both models across all 16 GitMCP trials.",
+          "Observed Sol savings came from shifting toward Code Mode fetch batching, not from GitMCP; testing covered three libraries."
+        ],
+        "reassessment_conditions": [
+          "Re-evaluate only if the server advertises effective tool instructions and matched Stage 1 trials show real tool use with a measurable outcome or cost benefit."
+        ]
+      }
+    },
+    {
+      "id": "deepwiki",
+      "status": "rejected",
+      "rejected_at": "2026-12-20",
+      "rationale": "Excluded at Stage 0: +891 standing tokens (more than 2x Context7 and 3x all three kept global core Toolkit skills combined) with no version/branch targeting.",
+      "qualification": {
+        "state": "rejected",
+        "qualified": false,
+        "evaluated_at": "2026-12-20",
+        "decided_at": "2026-12-20",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/stage0-docs-mcp-overhead/report.md",
+          "benchmarks/reports/stage0-docs-mcp-overhead/summary.json"
+        ],
+        "limits": [
+          "Excluded from Stage 1 after Stage 0 measured +891 standing tokens (more than 2x Context7 and 3x all three kept global core Toolkit skills combined).",
+          "No version or branch targeting; outcome benefit was not measured because the standing-token cost already exceeded the gate."
+        ],
+        "reassessment_conditions": [
+          "Re-evaluate only if standing-token overhead drops below the docs-server gate and version/branch targeting plus matched outcome evidence are available."
+        ]
+      }
+    },
+    {
+      "id": "blender-mcp",
+      "status": "keep",
+      "qualified": false,
+      "rationale": "Per-repo optional, disabled by default: global blender_* deny permission isolates standing tokens to explicit @artist sessions (0 on build, -3 vs baseline). Task benefit beyond token isolation is unmeasured.",
+      "qualification": {
+        "state": "experimental",
+        "qualified": false,
+        "evaluated_at": "2026-12-13",
+        "decided_at": "2026-12-13",
+        "models": [
+          "github-copilot/gpt-6.2-sol#high"
+        ],
+        "evidence": [
+          "benchmarks/reports/creative-mcp-isolation/summary.json",
+          "configs/examples/workstation.local.example.jsonc",
+          "docs/SKILL_EVAL_LEDGER.md"
+        ],
+        "limits": [
+          "Experimental optional per-repository server, disabled by default; global blender_* deny permission isolates standing tokens to explicit @artist sessions.",
+          "Only token isolation was measured (0 standing tokens on build, -3 vs baseline in `creative-mcp-isolation`); task benefit and live Blender GUI workflows are unmeasured."
+        ],
+        "reassessment_conditions": [
+          "Promote or enable by default only after a matched task-benefit evaluation and repeated isolation checks show no standing-token leak on build."
+        ]
+      }
     }
   ]
 }
