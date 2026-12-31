@@ -1154,6 +1154,8 @@ def test_readme_and_install_claims_match_committed_evidence():
         "never truncated mid-review",
         "every specialist, skill, and model choice must beat the baseline",
         "hardened Harbor 0.28.0 benchmark suite (1,155 live evaluations)",
+        "`$0.592` total billed",
+        "parses the overlay, checks drift, and reports shadowing configs and invalid V2 policies without writing host state",
     ):
         assert stale not in flat, f"README reintroduced stale claim: {stale!r}"
 
@@ -1191,6 +1193,8 @@ def test_readme_and_install_claims_match_committed_evidence():
         summary = multiturn["arms"][arm]
         assert (summary["passes"], summary["scored"]) == (expected_passes, expected_scored)
         assert f"`{expected_passes}/{expected_scored}`" in flat and cost in flat
+    assert "estimated all-attempts cost per pass" in flat
+    assert "token-priced estimates, not provider invoices" in flat
 
     # Trigger evaluation values and model/runtime scope.
     trigger = json.loads((reports / "v1.2-trigger-eval-all7" / "summary.json").read_text())
@@ -1212,8 +1216,11 @@ def test_readme_and_install_claims_match_committed_evidence():
     assert f"${cross['total_billed_usd']:.3f}" == "$0.592"
     assert f"${same['total_billed_usd']:.3f}" == "$0.793"
     assert "`207s`" in flat and "`309s`" in flat and "`$0.592`" in flat and "`$0.793`" in flat
+    assert "token-priced estimated total cost" in flat
+    assert "model-specific cost/time estimate, not pass-rate or invoice evidence" in flat
     assert "both arms scored `0/2`" in flat
     assert "github-copilot/claude-sonnet-5.5#high" in flat and "openai/gpt-6.2-sol#high" in flat
+    assert "Cost and billed fields elsewhere are token-priced estimates from `benchmarks/configs/pricing.json`, not provider invoices" in flat
 
     # MCP token isolation numbers and prompt-overhead-only scope.
     isolation = json.loads((reports / "creative-mcp-isolation" / "summary.json").read_text())
@@ -1261,9 +1268,12 @@ def test_readme_and_install_claims_match_committed_evidence():
         assert required in flat
 
     # Installation/example comments match tested installer behavior and measured evidence.
-    assert "parses overlay, checks drift, reports shadowing configs and V2 policy warnings" in flat
+    assert "Preview the working tree, not the selected Git ref" in flat
+    assert "parses overlay, checks drift" in flat
+    assert "reports shadowing configs and V2 policy warnings" in flat
     assert "leaves rendered opencode.json" in flat
-    assert "install --dry-run` parses the overlay, checks drift, and reports shadowing configs and invalid V2 policies without writing host state" in flat
+    assert "install --dry-run` reads the working tree rather than the selected Git ref, checks drift, and reports shadowing configs and invalid V2 policies without writing host state" in flat
+    assert "matches the committed install only when the relevant working-tree files match the selected ref (default `HEAD`)" in flat
     workstation = (REPO_ROOT / "configs" / "examples" / "workstation.local.example.jsonc").read_text(encoding="utf-8")
     laptop = (REPO_ROOT / "configs" / "examples" / "laptop.local.example.jsonc").read_text(encoding="utf-8")
     assert "does not impose" in workstation and "never cut off" not in workstation
