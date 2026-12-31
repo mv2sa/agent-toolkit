@@ -93,6 +93,8 @@ For a desktop and mobile web UI to configure default and specialist agent models
 
 ## Offline CI & Benchmarks
 
+The [benchmark runbook](benchmarks/RUNBOOK.md) covers preparing a study, checking provider setup, and verifying results.
+
 See [`benchmarks/reports/PHASE4_SUMMARY.md`](benchmarks/reports/PHASE4_SUMMARY.md) for the original 1,155 evaluations, including `35/35` non-nudged single-skill activations and `0/35` hard-negative false positives across seven discoverable skills. The [manual leadership confirmation](benchmarks/reports/lead-manual-confirmation/report.md) separately tested explicit attachments and routine restraint. Before adding or running a benchmark, follow [Keeping Benchmark Tests Simple and Valid](CONTRIBUTING.md#keeping-benchmark-tests-simple-and-valid).
 
 ```bash
