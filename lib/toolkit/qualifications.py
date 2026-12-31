@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
 
-from .installer import ToolkitPaths
+from .installer import ToolkitPaths, _release_path
 
 QUALIFICATION_SCHEMA_VERSION = 1
 SUPPORTED_MANIFEST_SCHEMA_VERSION = 2
@@ -203,17 +204,21 @@ def resolve_manifest_path(paths: ToolkitPaths | None = None) -> tuple[Path, str 
         raise ValueError("active toolkit state.json is missing release_id")
     if not link_present:
         raise ValueError("active toolkit release link is missing; run `toolkit install`")
-    try:
-        release_dir = current_link.resolve(strict=True)
-    except OSError as exc:
-        raise ValueError(f"active toolkit release link is broken: {exc}") from exc
-    if not release_dir.is_dir():
-        raise ValueError("active toolkit release path is not a directory")
-    if release_dir.name != release_id:
+    if state.get("pending_install_backup"):
+        raise ValueError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
+    if not current_link.is_symlink():
+        raise ValueError("active toolkit release link is not a symlink")
+    target = os.readlink(current_link)
+    target_name = Path(target).name
+    release_dir = _release_path(paths, target_name, target)
+    if release_dir is None or not release_dir.is_dir():
+        raise ValueError("active toolkit release link is broken or outside Toolkit's releases directory")
+    if target_name != release_id:
         raise ValueError(
-            f"active toolkit release directory {release_dir.name!r} does not match "
-            f"state release_id {release_id!r}"
+            f"active toolkit release directory {target_name!r} does not match state release_id {release_id!r}"
         )
+    if "release_dir" in state and _release_path(paths, release_id, state["release_dir"]) != release_dir:
+        raise ValueError("active toolkit release does not match state release_dir")
 
     release_manifest_path = release_dir / "release-manifest.json"
     if not release_manifest_path.is_file():

@@ -1256,7 +1256,7 @@ def test_readme_and_install_claims_match_committed_evidence():
     assert profiles == ["blender", "extensions", "science", "ui", "vector"]
     assert "5 V2-native specialist subagents" in flat
     assert "4 core skills (one manual-only)" in flat
-    assert "5 per-repo domain profiles" in flat
+    assert "5 opt-in domain profiles" in flat
     lead_md = (REPO_ROOT / "skills" / "core" / "lead-end-to-end" / "SKILL.md").read_text(encoding="utf-8")
     assert "disable-model-invocation: true" in lead_md
 
@@ -1390,14 +1390,14 @@ def test_readme_and_install_claims_match_committed_evidence():
         assert required in flat
 
     # Installation/example comments match tested installer behavior and measured evidence.
-    assert "# 2. Preview the working tree, not the selected Git ref" in readme
+    assert "# 2. Preview the selected Git ref" in readme
     assert "parses overlay, checks drift" in flat
     assert "reports shadowing configs and V2 policy warnings" in flat
     assert "leaves rendered opencode.json" in flat
     unmeasured_bullet = readme_bullet("- **Unmeasured changes:**")
-    assert "reads the working tree rather than the selected Git ref" in unmeasured_bullet
+    assert "previews the selected Git ref (default `HEAD`)" in unmeasured_bullet
     assert "reports shadowing configs and invalid V2 policies without writing host state" in unmeasured_bullet
-    assert "matches the committed install only when the relevant working-tree files match the selected ref (default `HEAD`)" in unmeasured_bullet
+    assert "`--allow-working-tree` previews the current working tree instead" in unmeasured_bullet
     workstation = (REPO_ROOT / "configs" / "examples" / "workstation.local.example.jsonc").read_text(encoding="utf-8")
     laptop = (REPO_ROOT / "configs" / "examples" / "laptop.local.example.jsonc").read_text(encoding="utf-8")
     assert "does not impose" in workstation and "never cut off" not in workstation

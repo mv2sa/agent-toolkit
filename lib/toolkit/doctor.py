@@ -7,14 +7,50 @@ import os
 import stat
 import subprocess
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .config_merge import redact_text, sha256_file, validate_v2_policies
-from .installer import ToolkitPaths, _load_json, find_attachment_key
+from .config_merge import load_jsonc, redact_text, sha256_file, validate_v2_policies
+from .installer import (
+    ToolkitPaths,
+    _checked_installation,
+    _enabled_profiles,
+    _installation_profile_skills,
+    _load_json,
+    find_attachment_key,
+)
 
 
-def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> dict[str, list[str]]:
+def _scan_skill_source(
+    root: Path, issues: list[str], *, depth: int = 0,
+) -> Iterator[tuple[str, Path]]:
+    try:
+        if depth and (root / "SKILL.md").is_file():
+            yield root.name, root
+            return
+        if depth == 6:
+            return
+        children = sorted(root.iterdir())
+    except OSError as exc:
+        issues.append(f"Could not scan skill directory {root}: {redact_text(str(exc))}")
+        return
+    for child in children:
+        if child.name.startswith(".") or child.name == "node_modules":
+            continue
+        try:
+            if not depth and child.suffix == ".md" and child.name != "SKILL.md" and child.is_file():
+                yield child.stem, child
+            elif child.is_dir():
+                yield from _scan_skill_source(child, issues, depth=depth + 1)
+        except OSError as exc:
+            issues.append(f"Could not inspect skill path {child}: {redact_text(str(exc))}")
+
+
+def discover_effective_skills(
+    paths: ToolkitPaths, repo: Path | None = None, *, issues: list[str] | None = None,
+    config_sources: tuple[Path, ...] = (),
+) -> dict[str, list[str]]:
     """Discover effective skill IDs across global, compatibility, and ancestor repo paths."""
     found: dict[str, list[str]] = defaultdict(list)
     search_dirs: list[Path] = [
@@ -28,19 +64,56 @@ def discover_effective_skills(paths: ToolkitPaths, repo: Path | None = None) -> 
         for anc in reversed(ancestors):
             search_dirs.append(anc / ".opencode" / "skills")
             search_dirs.append(anc / ".claude" / "skills")
+            search_dirs.append(anc / ".agents" / "skills")
+    search_dirs.extend(config_sources)
 
     seen_dirs: set[Path] = set()
+    diagnostics = [] if issues is None else issues
     for sroot in search_dirs:
-        if not sroot.is_dir():
+        try:
+            if not sroot.is_dir():
+                continue
+            r = sroot.resolve()
+        except (OSError, RuntimeError) as exc:
+            diagnostics.append(f"Could not inspect skill source {sroot}: {redact_text(str(exc))}")
             continue
-        r = sroot.resolve()
         if r in seen_dirs:
             continue
         seen_dirs.add(r)
-        for child in sorted(sroot.iterdir()):
-            if child.is_dir() and (child / "SKILL.md").is_file():
-                found[child.name].append(str(child))
+        for skill_id, source in _scan_skill_source(sroot, diagnostics):
+            found[skill_id].append(str(source))
     return dict(found)
+
+
+def _local_skill_sources(
+    paths: ToolkitPaths, repo: Path | None, global_sources: list[str], warnings: list[str],
+) -> tuple[Path, ...]:
+    workdir = repo.resolve() if repo is not None else Path.cwd()
+    sources = list(global_sources)
+    if repo is not None:
+        for ancestor in [workdir, *workdir.parents]:
+            for directory in (ancestor, ancestor / ".opencode"):
+                for name in ("opencode.json", "opencode.jsonc"):
+                    config = directory / name
+                    try:
+                        if config.is_file():
+                            project_sources = load_jsonc(config).get("skills")
+                            if isinstance(project_sources, list):
+                                sources.extend(item for item in project_sources if isinstance(item, str))
+                    except (OSError, ValueError) as exc:
+                        warnings.append(f"Could not inspect local skill sources in {config}: {redact_text(str(exc))}")
+    local = []
+    remote = 0
+    for source in sources:
+        if source.lower().startswith(("http://", "https://")):
+            remote += 1
+        elif source.startswith("~/"):
+            local.append(paths.home / source[2:])
+        else:
+            local.append(workdir / source)
+    if remote:
+        warnings.append(f"Doctor did not verify {remote} configured HTTP skill source(s) offline.")
+    return tuple(local)
 
 
 def _is_valid_profile_id(profile: Any) -> bool:
@@ -206,6 +279,51 @@ def _check_repo_attachments(
                 )
 
 
+def _check_installation_profiles(
+    paths: ToolkitPaths, release_dir: Path, configured: bool, issues: list[str]
+) -> dict[str, tuple[Path, Path]]:
+    try:
+        profiles = _enabled_profiles(paths)
+        if configured and not paths.profile_registry.is_dir():
+            raise RuntimeError("Configured installation profile directory is missing.")
+        if profiles and not configured:
+            raise RuntimeError("Enabled profiles are missing from OpenCode's configured skill sources.")
+        skills = _installation_profile_skills(release_dir, profiles)
+    except (OSError, ValueError, RuntimeError) as exc:
+        issues.append(f"Invalid installation profiles: {redact_text(str(exc))}")
+        return {}
+    return {name: (paths.profile_registry / target.parent.name / name, target) for name, target in skills.items()}
+
+
+def _attached_profile_target(link: Path, attachments: dict[str, Any]) -> Path | None:
+    if link.parent.name != "skills" or link.parent.parent.name != ".opencode":
+        return None
+    rel = f".opencode/skills/{link.name}"
+    check_root = link.parent.parent.parent
+    key = find_attachment_key(attachments, check_root)
+    rec = attachments.get(key)
+    recorded = rec.get("managed_paths") if isinstance(rec, dict) else None
+    meta = recorded.get(rel) if isinstance(recorded, dict) else None
+    if not isinstance(meta, dict) or _validate_attached_rel_path(check_root, rel) is not None:
+        return None
+    target = meta.get("target")
+    try:
+        if isinstance(target, str) and link.is_symlink() and os.readlink(link) == target:
+            return link.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return None
+
+
+def _is_managed_profile_overlap(
+    sources: list[str], installed: tuple[Path, Path], attached_sources: dict[str, Path]
+) -> bool:
+    global_link, target = installed
+    if str(global_link) not in sources:
+        return False
+    return all(source == str(global_link) or attached_sources.get(source) == target for source in sources)
+
+
 def run_doctor(
     paths: ToolkitPaths,
     *,
@@ -216,25 +334,17 @@ def run_doctor(
     warnings: list[str] = []
     info: dict[str, Any] = {}
 
-    state = _load_json(paths.state_file, {})
-    if not state:
-        issues.append("Toolkit is not installed (missing state.json).")
-        return {"ok": False, "issues": issues, "warnings": warnings, "info": info}
-
-    release_dir = Path(state["release_dir"])
-    info["release_id"] = state.get("release_id")
-
     # 1. Verify current symlink points to immutable release (not a mutable git checkout)
-    if not paths.current_link.is_symlink():
-        issues.append("Missing current release symlink.")
-    else:
-        resolved = paths.current_link.resolve()
-        if resolved != release_dir:
-            issues.append(f"current symlink points to {resolved}, expected {release_dir}")
-        if (resolved / ".git").exists():
-            issues.append("current release points into a mutable git checkout instead of an immutable release.")
-        if resolved.is_dir() and (resolved.stat().st_mode & 0o222):
-            issues.append(f"Release directory is writable (expected read-only): {resolved}")
+    try:
+        state, release_dir = _checked_installation(paths)
+    except (OSError, RuntimeError, ValueError) as exc:
+        issues.append(redact_text(str(exc)))
+        return {"ok": False, "issues": issues, "warnings": warnings, "info": info}
+    info["release_id"] = state.get("release_id")
+    if (release_dir / ".git").exists():
+        issues.append("current release points into a mutable git checkout instead of an immutable release.")
+    if release_dir.stat().st_mode & 0o222:
+        issues.append(f"Release directory is writable (expected read-only): {release_dir}")
 
     # 2. Verify release SHA-256 manifest
     manifest_file = release_dir / "release-manifest.json"
@@ -263,7 +373,9 @@ def run_doctor(
 
     # 4. Verify rendered opencode.json permissions (0600), hash, policy schema, and no shadowing configs
     rcfg = state.get("rendered_config") or {}
-    cfg_path = Path(rcfg.get("path") or (paths.opencode_config_dir / "opencode.json"))
+    cfg_path = paths.opencode_config_dir / "opencode.json"
+    profile_source = False
+    global_skill_sources: list[str] = []
     if not cfg_path.is_file():
         issues.append(f"Rendered config missing: {cfg_path}")
     else:
@@ -274,9 +386,15 @@ def run_doctor(
             issues.append(f"Rendered config drifted from state.json hash: {cfg_path}")
         try:
             rendered_obj = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(rendered_obj, dict):
+                raise ValueError("expected a JSON object")
         except Exception as exc:
             issues.append(f"Rendered config is not valid JSON: {redact_text(str(exc))}")
         else:
+            sources = rendered_obj.get("skills")
+            if isinstance(sources, list):
+                global_skill_sources = [source for source in sources if isinstance(source, str)]
+                profile_source = str(paths.profile_registry) in global_skill_sources
             for perr in validate_v2_policies(rendered_obj.get("policies")):
                 issues.append(f"Invalid OpenCode V2 policy in {cfg_path.name}: {perr}")
 
@@ -291,13 +409,17 @@ def run_doctor(
         warnings.append(f"Legacy {legacy_cfg} exists in OpenCode config dir; remove if unused.")
 
     # 5. Verify skill isolation & duplicate skill IDs
-    effective_skills = discover_effective_skills(paths, repo=repo)
+    installation_skills = _check_installation_profiles(paths, release_dir, profile_source, issues)
+    local_sources = _local_skill_sources(paths, repo, global_skill_sources, warnings)
+    effective_skills = discover_effective_skills(
+        paths, repo=repo, issues=issues, config_sources=tuple(
+            source for source in local_sources if source != paths.profile_registry or installation_skills
+        )
+    )
     info["effective_skills"] = sorted(effective_skills.keys())
-    dupes = {k: v for k, v in effective_skills.items() if len(v) > 1}
-    if dupes:
-        issues.append(f"Duplicate skill IDs discovered: {sorted(dupes.keys())}")
+    info["installation_profile_skills"] = sorted(installation_skills)
 
-    # Domain skills must NEVER appear globally or in unrelated repos
+    # Domain skills must be intentionally enabled or attached to the checkout.
     domain_skill_names: set[str] = set()
     profiles_dir = release_dir / "skills" / "profiles"
     if profiles_dir.is_dir():
@@ -308,44 +430,55 @@ def run_doctor(
                         domain_skill_names.add(sdir.name)
 
     global_skills_dir = paths.opencode_config_dir / "skills"
-    if global_skills_dir.is_dir():
-        for child in global_skills_dir.iterdir():
-            if child.name in domain_skill_names:
-                issues.append(f"Domain-profile skill leaked into global skills dir: {child.name}")
+    for name in sorted(domain_skill_names):
+        link = global_skills_dir / name
+        try:
+            if link.is_symlink() or link.exists():
+                issues.append(f"Domain-profile skill leaked into global skills dir: {name}")
+        except OSError as exc:
+            issues.append(f"Could not inspect skill path {link}: {redact_text(str(exc))}")
 
     try:
         attachments = _load_json(paths.attachments_file, {})
     except Exception as exc:
         issues.append(f"attachments.json is not valid JSON: {redact_text(str(exc))}")
         attachments = {}
-    att_key: str | None = None
-    if isinstance(attachments, dict) and repo is not None:
-        safe_attachments = {
-            k: v for k, v in attachments.items() if _is_valid_attachment_key(k)
-        }
-        att_key = find_attachment_key(safe_attachments, repo)
-        att_rec = safe_attachments.get(att_key) if att_key else None
-        raw_profiles = att_rec.get("profiles") if isinstance(att_rec, dict) else None
-        attached_profiles = (
-            {p for p in raw_profiles if _is_valid_profile_id(p)}
-            if isinstance(raw_profiles, list)
-            else set()
+    safe_attachments = {
+        k: v for k, v in attachments.items() if _is_valid_attachment_key(k)
+    } if isinstance(attachments, dict) else {}
+    attached_sources = {}
+    for key in domain_skill_names & effective_skills.keys():
+        for source in effective_skills[key]:
+            target = _attached_profile_target(Path(source), safe_attachments)
+            if target is not None:
+                attached_sources[source] = target
+    dupes = sorted(
+        key for key, sources in effective_skills.items() if len(sources) > 1 and not (
+            key in installation_skills
+            and _is_managed_profile_overlap(sources, installation_skills[key], attached_sources)
         )
-        allowed_domain: set[str] = set()
-        for prof in attached_profiles:
-            pdir = profiles_dir / prof
-            if pdir.is_dir():
-                allowed_domain.update(p.name for p in pdir.iterdir() if p.is_dir())
-        leaked = (set(effective_skills.keys()) & domain_skill_names) - allowed_domain
-        if leaked:
-            issues.append(f"Domain skill(s) leaked into repo {repo}: {sorted(leaked)}")
+    )
+    if dupes:
+        issues.append(f"Duplicate skill IDs discovered: {dupes}")
 
+    for skill in sorted(domain_skill_names & effective_skills.keys()):
+        for source in effective_skills[skill]:
+            global_direct = global_skills_dir / skill
+            installed = installation_skills.get(skill)
+            if (
+                Path(source) != global_direct
+                and source not in attached_sources
+                and (installed is None or Path(source) != installed[0])
+            ):
+                issues.append(f"Domain-profile skill leaked into an unmanaged skill path: {source}")
+
+    att_key = find_attachment_key(safe_attachments, repo) if repo is not None else None
     _check_repo_attachments(attachments, issues, repo=repo, att_key=att_key)
 
     # 6. Optional live OpenCode CLI agent & config verification (redacted)
     if check_opencode_cli:
         env = os.environ.copy()
-        env["XDG_CONFIG_HOME"] = str(paths.opencode_config_dir.parent)
+        env["XDG_CONFIG_HOME"] = str(paths.xdg_config_home or paths.opencode_config_dir.parent)
         proc = subprocess.run(
             ["opencode", "debug", "agents", "--standalone"],
             capture_output=True,
