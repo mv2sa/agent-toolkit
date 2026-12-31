@@ -13,6 +13,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from lib.toolkit import __version__  # noqa: E402
+from lib.toolkit.benchmark_upkeep import (  # noqa: E402
+    build_benchmark_upkeep_report,
+    render_benchmark_upkeep_markdown,
+)
 from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
@@ -106,6 +110,13 @@ def main(argv: list[str] | None = None) -> int:
     p_qshow = qual_sub.add_parser("show", help="Show one capability qualification record by ID")
     p_qshow.add_argument("identifier")
     p_qual.set_defaults(qual_cmd=None, state=None, kind=None)
+
+    p_upkeep = sub.add_parser(
+        "benchmark-upkeep",
+        help="Derive benchmark upkeep, costs, frequency, decisions, regressions and savings from committed evidence",
+    )
+    p_upkeep.add_argument("--format", choices=("json", "markdown"), default="json")
+    p_upkeep.add_argument("--repo", type=Path, default=REPO_ROOT, help="Repository checkout containing benchmark evidence")
 
     p_prov = sub.add_parser(
         "provenance",
@@ -243,6 +254,15 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error(f"Unknown qualification subcommand {args.qual_cmd}")
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
+    elif args.cmd == "benchmark-upkeep":
+        try:
+            upkeep = build_benchmark_upkeep_report(args.repo)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        if args.format == "markdown":
+            sys.stdout.write(render_benchmark_upkeep_markdown(upkeep))
+            return 0
+        res = upkeep
     elif args.cmd == "provenance":
         try:
             if args.prov_cmd == "validate":

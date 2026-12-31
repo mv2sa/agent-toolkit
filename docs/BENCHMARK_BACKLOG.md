@@ -2,6 +2,10 @@
 
 The [evidence gates](../CONTRIBUTING.md#required-acceptance--benchmark-gates) apply before new measurements. Nothing here authorizes live calls or changes a [recorded decision](SKILL_EVAL_LEDGER.md).
 
+## Upkeep and retirement review
+
+[`./bin/toolkit benchmark-upkeep`](BENCHMARK_UPKEEP.md) derives development/upkeep proxies, inference, frequency, last decision informed, regressions caught and estimated savings from committed reports, Field Notes and the qualification manifest (unknowns stay unknown, not zero; no dashboard or manual ledger). Use its dispositions before planning more benchmark work: freeze paid reruns for `freeze_evidence` families (`lean-delegation`, `research-skills`) while retaining their reports and runners, honor reassessment conditions for `reassess_bounded` exceptions/experimental suites, and resolve `needs_decision_link` (`issue-44-scope-guidance`) before further spend. No new paid runs are authorized here.
+
 - **UI clarity (closed):** The [copy-pass study](../benchmarks/reports/ui-clarity/copy-pass-study/report.md) supports a reviewed copy-only pass on existing screens. The guarded workflow missed its improvement threshold; retain the opt-in exception and failed qualification. The [v5 privacy-line comparison](https://github.com/mv2sa/agent-toolkit/pull/52) is a separate historical canary.
 - **Settled decision reuse:** Offline protocol and synthetic fixtures prepared; paused. Test whether a capability can use a supplied, applicable decision without asking again while still asking when scope changes or evidence conflicts. Measure redundant questions and incorrect reuse separately. Require explicit authorization before the cheap canary or any other live run.
 - **Code review:** [#36](https://github.com/mv2sa/agent-toolkit/issues/36) records the completed failure-path calibration (10 defective and 10 clean cases). Both blanket strategies failed. Next, calibrate targeted deterministic checks with a near-zero clean-diff false-positive ceiling before measuring defect catch rate in matched trials.

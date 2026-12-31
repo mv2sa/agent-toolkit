@@ -1497,3 +1497,383 @@ def test_cli_version_flag_and_metadata_sync():
 
 
 
+
+
+def _fixture_upkeep_repo(root: Path, *, with_git: bool = True) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    manifest = _fixture_qualification_manifest()
+    evidence = {
+        ("skills", "fixture-qualified"): ["benchmarks/reports/report-zero/summary.json"],
+        ("agents", "fixture-experimental"): ["benchmarks/reports/report-unknown/summary.json"],
+        ("skills", "fixture-maintainer"): ["benchmarks/reports/report-maintainer/summary.json"],
+        ("agents", "fixture-rejected"): ["benchmarks/reports/report-rejected/report.md"],
+        ("mcp_servers", "fixture-retired"): ["benchmarks/reports/report-rejected/report.md"],
+    }
+    ids = {
+        ("skills", 0): "fixture-qualified",
+        ("agents", 0): "fixture-experimental",
+        ("skills", 1): "fixture-maintainer",
+        ("agents", 1): "fixture-rejected",
+        ("mcp_servers", 0): "fixture-retired",
+    }
+    for (collection, index), entry_id in ids.items():
+        entry = manifest[collection][index]
+        entry["id"] = entry_id
+        entry["qualification"]["evidence"] = evidence[(collection, entry_id)]
+        if entry["qualification"]["state"] == "rejected":
+            entry["rejected_at"] = entry["qualification"]["decided_at"]
+    (root / "manifests").mkdir(parents=True, exist_ok=True)
+    (root / "manifests" / "skill-decisions.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    reports = root / "benchmarks" / "reports"
+    report_zero = reports / "report-zero"
+    report_zero.mkdir(parents=True)
+    (report_zero / "report.md").write_text("# zero\n", encoding="utf-8")
+    (report_zero / "summary.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-01T00:00:00Z",
+                "total_trials": 2,
+                "grand_total_billed_usd": 0.0,
+                "estimated_savings_usd": 0.0,
+                "trials": [{"billed_usd": 0.0}, {"billed_usd": 0.0}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report_unknown = reports / "report-unknown"
+    report_unknown.mkdir(parents=True)
+    (report_unknown / "report.md").write_text("# unknown\n", encoding="utf-8")
+    (report_unknown / "summary.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-01T12:00:00Z",
+                "model": "provider/fixture#high",
+                "trials": [{"outcome": "pass"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report_maintainer = reports / "report-maintainer"
+    report_maintainer.mkdir(parents=True)
+    (report_maintainer / "report.md").write_text("# maintainer\n", encoding="utf-8")
+    (report_maintainer / "summary.json").write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-01T18:00:00Z",
+                "arms": {"treatment": {"total_billed_usd": 1.5, "scored": 2, "passes": 2}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    for name in ("report-rejected", "report-unlinked"):
+        directory = reports / name
+        directory.mkdir(parents=True)
+        (directory / "report.md").write_text(f"# {name}\n", encoding="utf-8")
+
+    (root / "site").mkdir(parents=True, exist_ok=True)
+    archive = """published = 2026-12-30
+revision = "0000000000000000000000000000000000000000"
+
+[setups]
+
+[[notes]]
+number = 1
+slug = "zero"
+title = "Zero cost"
+topic = "Testing"
+decision = "Keep zero explicit"
+decision_detail = "Explicit zero stays zero"
+runs = [["report-zero", "Zero"]]
+
+[[notes]]
+number = 2
+slug = "unknown"
+title = "Unknown cost"
+topic = "Testing"
+decision = "Keep unknown explicit"
+decision_detail = "Missing cost stays null"
+runs = [["report-unknown", "Unknown"]]
+
+[[notes]]
+number = 3
+slug = "maintainer"
+title = "Maintainer exception"
+topic = "Testing"
+decision = "Reassess bounded"
+decision_detail = "Maintainer exception"
+runs = [["report-maintainer", "Maintainer"]]
+
+[[notes]]
+number = 4
+slug = "rejected"
+title = "Rejected evidence"
+topic = "Testing"
+decision = "Freeze evidence"
+decision_detail = "Rejected and retired"
+runs = [["report-rejected", "Rejected"]]
+"""
+    (root / "site" / "archive.toml").write_text(archive, encoding="utf-8")
+
+    if with_git:
+        env1 = dict(os.environ, GIT_AUTHOR_DATE="2026-12-01T00:00:00Z", GIT_COMMITTER_DATE="2026-12-01T00:00:00Z")
+        env2 = dict(os.environ, GIT_AUTHOR_DATE="2026-12-02T00:00:00Z", GIT_COMMITTER_DATE="2026-12-02T00:00:00Z")
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True, env=env1)
+        subprocess.run(["git", "config", "user.email", "ci@local"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "CI"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env1)
+        subprocess.run(["git", "commit", "-qm", "initial evidence"], cwd=root, check=True, env=env1)
+        with (report_zero / "report.md").open("a", encoding="utf-8") as handle:
+            handle.write("\npost-publication clarification\n")
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env2)
+        subprocess.run(["git", "commit", "-qm", "clarify zero report"], cwd=root, check=True, env=env2)
+    return root
+
+
+def test_benchmark_upkeep_tracks_unknowns_zero_costs_decisions_and_dispositions(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report, render_benchmark_upkeep_markdown
+
+    root = _fixture_upkeep_repo(tmp_path / "upkeep-repo")
+    report = build_benchmark_upkeep_report(root)
+    assert report["schema_version"] == 1
+    assert report["read_only"] is True
+    assert report["scope"]["live_calls"] == "none"
+    assert report["scope"]["unknowns_are_null_not_zero"] is True
+    assert report["totals"]["reports"] == 5
+    assert report["totals"]["families"] == 5
+
+    by_id = {entry["id"]: entry for entry in report["reports"]}
+    assert set(by_id) == {
+        "report-zero",
+        "report-unknown",
+        "report-maintainer",
+        "report-rejected",
+        "report-unlinked",
+    }
+    zero = by_id["report-zero"]
+    assert zero["inference"]["status"] == "known"
+    assert zero["inference"]["estimated_usd"] == 0.0
+    assert zero["estimated_savings"]["status"] == "known" and zero["estimated_savings"]["usd"] == 0.0
+    assert zero["regressions_caught"]["status"] == "known"
+    assert zero["regressions_caught"]["count"] == 0
+    assert zero["disposition"]["action"] == "keep_evidence"
+    assert zero["decision"]["qualification_decisions"][0]["id"] == "fixture-qualified"
+    assert zero["last_decision_informed"]["status"] == "known"
+    assert zero["development_upkeep"]["active_agent_effort"] == {
+        "status": "unknown",
+        "minutes": None,
+        "reason": zero["development_upkeep"]["active_agent_effort"]["reason"],
+    }
+    assert zero["development_upkeep"]["recorded_changes"]["status"] == "known"
+    assert zero["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] == 2
+    assert zero["development_upkeep"]["recorded_changes"]["post_publication_commits"] == 1
+
+    unknown = by_id["report-unknown"]
+    assert unknown["inference"]["status"] == "unknown"
+    assert unknown["inference"]["estimated_usd"] is None
+    assert unknown["inference"]["trials"] == 1
+    assert unknown["estimated_savings"]["status"] == "unknown"
+    assert unknown["estimated_savings"]["usd"] is None
+    assert unknown["disposition"]["action"] == "reassess_bounded"
+
+    maintainer = by_id["report-maintainer"]
+    assert maintainer["inference"]["status"] == "known"
+    assert maintainer["inference"]["estimated_usd"] == 1.5
+    assert maintainer["inference"]["trials"] == 2
+    assert maintainer["regressions_caught"]["count"] == 1
+    assert maintainer["disposition"]["action"] == "reassess_bounded"
+
+    rejected = by_id["report-rejected"]
+    assert rejected["inference"]["status"] == "unknown"
+    assert rejected["inference"]["estimated_usd"] is None
+    assert rejected["regressions_caught"]["status"] == "known"
+    assert rejected["regressions_caught"]["count"] == 2
+    assert rejected["disposition"]["action"] == "freeze_evidence"
+
+    unlinked = by_id["report-unlinked"]
+    assert unlinked["inference"]["estimated_usd"] is None
+    assert unlinked["decision"]["field_notes"] is None
+    assert unlinked["regressions_caught"]["status"] == "unknown"
+    assert unlinked["regressions_caught"]["count"] is None
+    assert unlinked["last_decision_informed"]["status"] == "unknown"
+    assert unlinked["disposition"]["action"] == "needs_decision_link"
+
+    totals = report["totals"]
+    assert totals["inference"]["reports_with_recorded_total"] == 2
+    assert totals["inference"]["reports_with_unknown_total"] == 3
+    assert totals["inference"]["estimated_usd_where_recorded"] == 1.5
+    assert totals["inference"]["explicit_zero_cost_reports"] == ["report-zero"]
+    assert set(totals["inference"]["unknown_cost_reports"]) == {
+        "report-unknown",
+        "report-rejected",
+        "report-unlinked",
+    }
+    assert totals["estimated_savings"]["known_reports"] == 1
+    assert totals["estimated_savings"]["unknown_reports"] == 4
+    assert totals["estimated_savings"]["recorded_usd"] == 0.0
+    assert totals["estimated_savings"]["explicit_zero_savings_reports"] == ["report-zero"]
+    assert totals["report_dispositions"] == {
+        "keep_evidence": 1,
+        "reassess_bounded": 2,
+        "freeze_evidence": 1,
+        "needs_decision_link": 1,
+    }
+    assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
+
+    markdown = render_benchmark_upkeep_markdown(report)
+    assert "Benchmark upkeep summary" in markdown
+    assert "| zero | keep_evidence |" in markdown and "$0.0000" in markdown
+    assert "| unknown | reassess_bounded |" in markdown and "unknown" in markdown
+    assert "freeze_evidence" in markdown and "needs_decision_link" in markdown
+    assert "No live calls" in markdown
+
+    cli = REPO_ROOT / "bin" / "toolkit"
+    cli_proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cli_data = json.loads(cli_proc.stdout)
+    assert cli_data["totals"] == report["totals"]
+    md_proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(root), "--format", "markdown"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert md_proc.stdout == markdown
+
+
+def test_benchmark_upkeep_fails_closed_and_handles_missing_git(tmp_path: Path):
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    no_git = _fixture_upkeep_repo(tmp_path / "no-git", with_git=False)
+    report = build_benchmark_upkeep_report(no_git)
+    zero = next(entry for entry in report["reports"] if entry["id"] == "report-zero")
+    assert zero["development_upkeep"]["recorded_changes"]["status"] == "unknown"
+    assert zero["development_upkeep"]["recorded_changes"]["commits_touching_evidence"] is None
+    assert report["totals"]["development_upkeep"]["families_with_git_change_proxy"] == 0
+
+    cli = REPO_ROOT / "bin" / "toolkit"
+    missing = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(tmp_path / "missing")],
+        capture_output=True,
+        text=True,
+    )
+    assert missing.returncode == 2
+    assert "benchmark reports directory was not found" in missing.stderr
+    assert "Traceback" not in missing.stderr
+
+    broken = _fixture_upkeep_repo(tmp_path / "broken")
+    (broken / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text("{bad json", encoding="utf-8")
+    bad_json = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(broken)],
+        capture_output=True,
+        text=True,
+    )
+    assert bad_json.returncode == 2
+    assert "could not read" in bad_json.stderr
+    assert not bad_json.stdout.strip()
+
+    bad_archive = _fixture_upkeep_repo(tmp_path / "bad-archive")
+    archive = (bad_archive / "site" / "archive.toml").read_text(encoding="utf-8")
+    (bad_archive / "site" / "archive.toml").write_text(
+        archive.replace("report-zero", "report-missing"), encoding="utf-8"
+    )
+    missing_report = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(bad_archive)],
+        capture_output=True,
+        text=True,
+    )
+    assert missing_report.returncode == 2
+    assert "references missing report" in missing_report.stderr
+
+
+def test_benchmark_upkeep_real_repository_evidence_and_cli():
+    from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
+
+    report = build_benchmark_upkeep_report(REPO_ROOT)
+    assert report["schema_version"] == 1
+    assert report["scope"]["live_calls"] == "none"
+    assert report["scope"]["manual_entry_required"] is False
+    assert report["totals"]["reports"] > 60
+    assert report["totals"]["families"] >= 18
+    reports = {entry["id"]: entry for entry in report["reports"]}
+    families = {entry["id"]: entry for entry in report["families"]}
+
+    # Existing qualification evidence is reused rather than rewritten.
+    reviewer = reports["reviewer-unbounded-eval"]
+    assert reviewer["inference"]["status"] == "known"
+    assert reviewer["inference"]["estimated_usd"] > 0
+    assert reviewer["inference"]["trials"] == 60
+    assert {item["id"] for item in reviewer["decision"]["qualification_decisions"]} == {
+        "reviewer",
+        "security-reviewer",
+    }
+    assert reviewer["disposition"]["action"] == "keep_evidence"
+    assert reviewer["regressions_caught"]["status"] == "known"
+    assert reviewer["regressions_caught"]["count"] == 0
+
+    ui = reports["ui-clarity"]
+    assert ui["inference"]["status"] == "unknown" and ui["inference"]["estimated_usd"] is None
+    assert ui["disposition"]["action"] == "reassess_bounded"
+    assert ui["decision"]["qualification_decisions"][0]["state"] == "maintainer_exception"
+    ui_copy = reports["ui-clarity/copy-pass-study"]
+    assert ui_copy["family"] == "ui-clarity"
+    assert ui_copy["inference"]["estimated_usd"] is None
+    assert any(
+        item.get("signal") == "improvement_threshold_not_met"
+        for item in ui_copy["regressions_caught"]["items"]
+    )
+    assert ui_copy["disposition"]["action"] == "reassess_bounded"
+
+    issue44 = reports["issue-44-scope-guidance"]
+    assert issue44["disposition"]["action"] == "needs_decision_link"
+    assert issue44["inference"]["estimated_usd"] is None
+    assert issue44["regressions_caught"]["status"] == "unknown"
+    assert issue44["regressions_caught"]["count"] is None
+
+    # Evidence-based dispositions used by the backlog/runbook.
+    assert families["lean-delegation"]["disposition"]["action"] == "freeze_evidence"
+    assert families["research-skills"]["disposition"]["action"] == "freeze_evidence"
+    assert families["explicit-leadership"]["disposition"]["action"] == "reassess_bounded"
+    assert families["ui-clarity"]["disposition"]["action"] == "reassess_bounded"
+    assert families["documentation-tool-overhead"]["disposition"]["action"] == "reassess_bounded"
+    assert families["study/docs-access"]["disposition"]["action"] == "reassess_bounded"
+    assert families["study/review-checklist"]["disposition"]["action"] == "keep_evidence"
+    assert families["milestone-handoff"]["disposition"]["action"] == "keep_evidence"
+
+    totals = report["totals"]
+    assert totals["inference"]["estimated_usd_where_recorded"] is not None
+    assert totals["inference"]["reports_with_unknown_total"] > 0
+    assert totals["estimated_savings"]["known_reports"] + totals["estimated_savings"]["unknown_reports"] == totals["reports"]
+    assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
+    for family in report["families"]:
+        assert family["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
+        assert family["development_upkeep"]["active_agent_effort"]["minutes"] is None
+        savings = family["estimated_savings"]
+        assert (savings["usd"] is None) == (savings["status"] == "unknown")
+    for entry in report["reports"]:
+        for key in ("report", "summary"):
+            relative = entry["paths"][key]
+            if relative:
+                assert (REPO_ROOT / relative).is_file()
+
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(proc.stdout)["schema_version"] == 1
+    md = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--format", "markdown"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Benchmark upkeep summary" in md.stdout
+    assert "Estimated savings:" in md.stdout and "unknown (not zero)" in md.stdout
+    assert "freeze_evidence" in md.stdout

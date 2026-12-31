@@ -58,3 +58,7 @@ For the next provider failure, start from the recorded stage. Fix setup offline 
 ## 5. Close and preserve the run
 
 Lock semantic ratings from anonymous pair packets before unblinding. Verify receipt digests, compare arms, and clear temporary credentials. Record the final decision, stop reason, measured counts, unverified costs, limits and exact commands. Keep raw payloads and private receipts out of Git. Publish only sanitized results and the evaluation method. Separate conclusions about the runner from conclusions about the treatment: a transport stop establishes neither a benchmark win nor a loss.
+
+## 6. Track upkeep and retire evidence suites
+
+Before proposing another run, inspect the derived inventory with `./bin/toolkit benchmark-upkeep --format markdown` (see [`docs/BENCHMARK_UPKEEP.md`](../docs/BENCHMARK_UPKEEP.md)). It reuses committed reports, Field Notes and the qualification manifest; it is not a dashboard or manual ledger and makes no live calls. Families marked `freeze_evidence` have only rejected/retired qualification decisions and stay as retained reproduction evidence without scheduled paid reruns unless new evidence reopens them through the normal gates. Bounded exceptions/experimental families follow their recorded reassessment conditions; `needs_decision_link` families need a recorded decision before more spend. Active agent effort and unrecorded savings stay explicit unknowns, never zeros.
