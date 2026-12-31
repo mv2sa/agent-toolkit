@@ -894,6 +894,11 @@ def test_cli_attach_supports_all_profiles_and_rejects_traversal(tmp_path: Path):
 
 def test_install_dry_run_preflights_overlay_drift_and_shadowing_warnings(tmp_path: Path):
     src_repo = _make_source_git_repo(tmp_path / "src-repo")
+    # Dry-run and real install both use the Git ref unless working-tree mode is requested.
+    (src_repo / "agents" / "worktree-only.md").write_text(
+        "---\ndescription: working-tree preview probe\nmode: subagent\n---\nProbe\n",
+        encoding="utf-8",
+    )
     fake_home = tmp_path / "home"
     paths = ToolkitPaths.from_env(fake_home)
     paths.opencode_config_dir.mkdir(parents=True)
@@ -909,10 +914,14 @@ def test_install_dry_run_preflights_overlay_drift_and_shadowing_warnings(tmp_pat
     (paths.opencode_config_dir / "opencode.jsonc").write_text('{"share": "disabled"}\n', encoding="utf-8")
     dry = install_toolkit(src_repo, paths, ref="v0.1.0", dry_run=True)
     assert dry["rendered_preview"]["redacted_preview"]["lsp"] is True
+    assert "agents/worktree-only.md" not in dry["managed_links"]
     assert any("opencode.jsonc" in w for w in dry["warnings"])
+    worktree_preview = install_toolkit(src_repo, paths, dry_run=True, allow_working_tree=True)
+    assert "agents/worktree-only.md" in worktree_preview["managed_links"]
 
     # Real install warns and doctor flags opencode.jsonc as a blocking issue
     res = install_toolkit(src_repo, paths, ref="v0.1.0")
+    assert "agents/worktree-only.md" not in res["managed_links"]
     assert any("opencode.jsonc" in w for w in res["warnings"])
     doc = run_doctor(paths, check_opencode_cli=False)
     assert not doc["ok"]
