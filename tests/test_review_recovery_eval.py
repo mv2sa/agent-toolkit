@@ -35,7 +35,14 @@ def persistent_scratch():
 def test_offline_preflight_passes_zero_model_calls():
     res = harness.run_offline_preflight()
     assert res["ok"] is True
-    assert res["checks_passed"] >= 20
+    assert res["checks_passed"] >= 38
+
+
+@pytest.mark.parametrize("first", ["partial", "incomplete", "timeout", "refused", "quota", "unknown"])
+def test_started_or_unverified_attempt_never_releases_a_slot(first):
+    context = {"alternate_authorized": True, "same_snapshot": True}
+    assert harness.score_quota_trace((first,), **context) == (True, 1)
+    assert harness.score_quota_trace((first, "complete"), **context) == (False, 2)
 
 
 def test_cli_preflight_only_exits_zero(capsys):
