@@ -3571,6 +3571,31 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
                 ],
                 "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
             },
+            "grand-total-mixed-priced-rows": {
+                "grand_total_billed_usd": 4.0,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 1.0},
+                    {"outcome": "pass", "telemetry_ok": False},
+                ],
+            },
+            "grand-total-zero-priced-rows": {
+                "grand_total_billed_usd": 0.0,
+                "trials": [
+                    {"outcome": "pass", "telemetry_ok": False},
+                    {"outcome": "fail", "unpriced_models": ["provider/model"]},
+                ],
+            },
+            "grand-total-row-scope-mismatch": {
+                "grand_total_billed_usd": 8.0,
+                "total_trials": 3,
+                "trials": [
+                    {"outcome": "pass", "cost_usd": 3.0},
+                    {"outcome": "fail", "cost_usd": 5.0},
+                ],
+            },
+            "grand-total-missing-row-scope": {
+                "grand_total_billed_usd": 8.0,
+            },
         },
     )
     counts_build = build_benchmark_upkeep_report(counts_root)
@@ -3615,6 +3640,22 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     ]["inference"]
     assert passed_only["counts"] == {
         "declared": None, "attempted": 3, "valid": None, "priced": 3,
+    }
+    grand_mixed_pricing = counts_reports["grand-total-mixed-priced-rows"]["inference"]
+    assert grand_mixed_pricing["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 1,
+    }
+    grand_zero_pricing = counts_reports["grand-total-zero-priced-rows"]["inference"]
+    assert grand_zero_pricing["counts"] == {
+        "declared": None, "attempted": 2, "valid": 2, "priced": 0,
+    }
+    mismatched_grand_scope = counts_reports["grand-total-row-scope-mismatch"]["inference"]
+    assert mismatched_grand_scope["counts"] == {
+        "declared": 3, "attempted": 2, "valid": 2, "priced": None,
+    }
+    missing_grand_scope = counts_reports["grand-total-missing-row-scope"]["inference"]
+    assert missing_grand_scope["counts"] == {
+        "declared": None, "attempted": None, "valid": None, "priced": None,
     }
 
     nested = _tiny_upkeep_root(tmp_path / "nested", {"parent": {"model": "provider/m#high"}, "parent/child": None})
