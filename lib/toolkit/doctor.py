@@ -478,7 +478,7 @@ def run_doctor(
     # 6. Optional live OpenCode CLI agent & config verification (redacted)
     if check_opencode_cli:
         env = os.environ.copy()
-        env["XDG_CONFIG_HOME"] = str(paths.opencode_config_dir.parent)
+        env["XDG_CONFIG_HOME"] = str(paths.xdg_config_home or paths.opencode_config_dir.parent)
         proc = subprocess.run(
             ["opencode", "debug", "agents", "--standalone"],
             capture_output=True,

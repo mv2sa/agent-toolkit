@@ -42,6 +42,7 @@ class ToolkitPaths:
     opencode_config_dir: Path
     toolkit_config_dir: Path
     toolkit_data_dir: Path
+    xdg_config_home: Path | None = None
 
     @classmethod
     def from_env(cls, home: Path | None = None) -> "ToolkitPaths":
@@ -56,6 +57,7 @@ class ToolkitPaths:
             opencode_config_dir=(xdg_cfg / "opencode").resolve(),
             toolkit_config_dir=xdg_cfg / "agent-toolkit",
             toolkit_data_dir=xdg_data / "agent-toolkit",
+            xdg_config_home=xdg_cfg.absolute(),
         )
 
     @property
@@ -93,52 +95,33 @@ def _ensure_private_dir(path: Path) -> None:
 
 
 _LOCK_GUARD = threading.Lock()
-_LOCK_DEPTH: dict[Path, int] = {}
+_LOCK_GATES: dict[Path, threading.RLock] = {}
 _LOCK_FDS: dict[Path, int] = {}
 
 
 @contextlib.contextmanager
 def _config_write_lock(paths: ToolkitPaths) -> Iterator[None]:
-    """Re-entrant inter-process exclusive lock coordinating toolkit config/overlay/state writers."""
+    """Serialize installation, configuration, and attachment writers across processes and threads."""
     _ensure_private_dir(paths.toolkit_data_dir)
     lock_path = (paths.toolkit_data_dir / ".config.lock").resolve()
-    acquired_outer = False
-    fd: int | None = None
     with _LOCK_GUARD:
-        depth = _LOCK_DEPTH.get(lock_path, 0)
-        if depth > 0:
-            _LOCK_DEPTH[lock_path] = depth + 1
-        else:
-            acquired_outer = True
-    if acquired_outer:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-        os.chmod(lock_path, 0o600)
+        gate = _LOCK_GATES.setdefault(lock_path, threading.RLock())
+    with gate:
+        if lock_path in _LOCK_FDS:
+            yield
+            return
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
+            os.fchmod(fd, 0o600)
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
-        except BaseException:
-            os.close(fd)
-            raise
-        with _LOCK_GUARD:
-            _LOCK_DEPTH[lock_path] = 1
             _LOCK_FDS[lock_path] = fd
-    try:
-        yield
-    finally:
-        release_fd: int | None = None
-        with _LOCK_GUARD:
-            new_depth = _LOCK_DEPTH.get(lock_path, 1) - 1
-            if new_depth <= 0:
-                _LOCK_DEPTH.pop(lock_path, None)
-                release_fd = _LOCK_FDS.pop(lock_path, None)
-            else:
-                _LOCK_DEPTH[lock_path] = new_depth
-        if release_fd is not None:
             try:
-                if fcntl is not None:
-                    fcntl.flock(release_fd, fcntl.LOCK_UN)
+                yield
             finally:
-                os.close(release_fd)
+                del _LOCK_FDS[lock_path]
+        finally:
+            os.close(fd)
 
 
 def _make_readonly_tree(root: Path) -> None:
@@ -692,9 +675,11 @@ def install_toolkit(
             mode=0o600,
         )
 
-        if profiles or directory_replacements:
-            # Publish the recovery point before switching the release behind the registry.
-            _save_json_private(paths.state_file, dict(prev_state, pending_install_backup=backup_id))
+        # Publish the recovery point before any live mutation, including a first installation.
+        pending_state = dict(
+            prev_state, pending_install_backup=backup_id, opencode_config_dir=str(paths.opencode_config_dir.resolve())
+        )
+        _save_json_private(paths.state_file, pending_state)
         try:
             # Switch current pointer atomically
             _require_snapshot_match(before["__toolkit__/current"])
@@ -1189,9 +1174,19 @@ def attach_profile(
     paths: ToolkitPaths, repo: Path, profile: str, *, dry_run: bool = False
 ) -> dict[str, Any]:
     """Journaled, collision-safe per-repo skill profile attachment."""
+    if dry_run:
+        return _attach_profile_unlocked(paths, repo, profile, dry_run=True)
+    with _config_write_lock(paths):
+        return _attach_profile_unlocked(paths, repo, profile, dry_run=False)
+
+
+def _attach_profile_unlocked(
+    paths: ToolkitPaths, repo: Path, profile: str, *, dry_run: bool
+) -> dict[str, Any]:
     repo = repo.resolve()
     if not repo.is_dir():
         raise FileNotFoundError(f"Repository directory does not exist: {repo}")
+    _require_completed_install(_load_json(paths.state_file, {}))
     if not paths.current_link.exists():
         raise RuntimeError("No active toolkit release installed. Run `toolkit install` first.")
 
@@ -1235,6 +1230,13 @@ def detach_profile(
     paths: ToolkitPaths, repo: Path, *, profile: str | None = None
 ) -> dict[str, Any]:
     """Reversibly detach journaled profile skills from a repository."""
+    with _config_write_lock(paths):
+        return _detach_profile_unlocked(paths, repo, profile=profile)
+
+
+def _detach_profile_unlocked(
+    paths: ToolkitPaths, repo: Path, *, profile: str | None
+) -> dict[str, Any]:
     repo = repo.resolve()
     attachments = _load_json(paths.attachments_file, {})
     repo_key = find_attachment_key(attachments, repo)

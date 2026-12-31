@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -352,7 +353,10 @@ def test_profiles_reject_release_paths_outside_the_installation(tmp_path: Path):
 @pytest.mark.parametrize("recovery", [
     "rollback", "retry", "exception", "rollback-with-skill-edit", "retry-with-config-edit", "uninstall-with-skill-edit",
 ])
-def test_interrupted_profile_upgrade_never_owns_public_skill_paths(tmp_path: Path, monkeypatch, recovery: str):
+@pytest.mark.parametrize("profile_enabled", [True, False])
+def test_interrupted_upgrade_preserves_profiles_and_user_paths(
+    tmp_path: Path, monkeypatch, recovery: str, profile_enabled: bool,
+):
     src = _make_source_git_repo(tmp_path / "src")
     data = tmp_path / "data"
     data.mkdir()
@@ -368,7 +372,8 @@ def test_interrupted_profile_upgrade_never_owns_public_skill_paths(tmp_path: Pat
     paths = ToolkitPaths.from_env()
     install_toolkit(src, paths)
     first_release = paths.current_link.resolve()
-    set_installation_profile(paths, "ui", enabled=True)
+    if profile_enabled:
+        set_installation_profile(paths, "ui", enabled=True)
     attach_profile(paths, src, "ui")
     attachment = src / ".opencode/skills/ui-clarity"
     attachment_target = os.readlink(attachment)
@@ -440,6 +445,13 @@ except OSError:
     if recovery != "exception":
         assert paths.current_link.resolve() != first_release
         assert any("interrupted" in issue for issue in run_doctor(paths, check_opencode_cli=False)["issues"])
+        pending_checkout = tmp_path / "pending-checkout"
+        pending_checkout.mkdir()
+        for dry_run in (True, False):
+            with pytest.raises(RuntimeError, match="An upgrade was interrupted"):
+                attach_profile(paths, pending_checkout, "ui", dry_run=dry_run)
+        assert not (pending_checkout / ".opencode").exists()
+        assert paths.attachments_file.read_bytes() == attachments_before
         overlay = paths.machine_overlay_file
         rendered = paths.opencode_config_dir / "opencode.json"
         before = rendered.read_bytes(), paths.state_file.read_bytes()
@@ -470,6 +482,29 @@ except OSError:
     doctor = run_doctor(paths, repo=fresh, check_opencode_cli=False)
     assert doctor["info"]["installation_profile_skills"] == []
     assert "ui-clarity" not in doctor["info"]["effective_skills"]
+
+
+def test_attachment_writer_lock_serializes_threads(tmp_path: Path):
+    from lib.toolkit.installer import _config_write_lock
+
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    trying = threading.Event()
+    entered = threading.Event()
+
+    def contender():
+        trying.set()
+        with _config_write_lock(paths):
+            entered.set()
+
+    worker = threading.Thread(target=contender, daemon=True)
+    with _config_write_lock(paths):
+        with _config_write_lock(paths):
+            worker.start()
+            assert trying.wait(5)
+            assert not entered.wait(0.1)
+    worker.join(timeout=5)
+    assert entered.is_set()
+    assert not worker.is_alive()
 
 
 @pytest.mark.parametrize("interrupt", ["exit", "error"])
@@ -680,6 +715,37 @@ def test_doctor_reports_shallow_absolute_skill_source_as_json(tmp_path: Path, mo
     assert cli(["--home", str(paths.home), "doctor", "--skip-cli"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert any("leaked into an unmanaged skill path: /skills/ui-clarity" in issue for issue in report["issues"])
+
+
+def test_live_doctor_preserves_xdg_root_with_symlinked_opencode_dir(tmp_path: Path, monkeypatch):
+    from lib.toolkit import doctor
+
+    src = _make_source_git_repo(tmp_path / "src")
+    config_root = tmp_path / "xdg"
+    config_root.mkdir()
+    shared = tmp_path / "other" / "shared-config"
+    shared.mkdir(parents=True)
+    alias = config_root / "opencode"
+    alias.symlink_to(shared)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_root))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    paths = ToolkitPaths.from_env()
+    install_toolkit(src, paths)
+    assert paths.opencode_config_dir == shared
+
+    def run_opencode(args, *, env, **kwargs):
+        runtime_dir = Path(env["XDG_CONFIG_HOME"]) / "opencode"
+        if args[2] == "agents":
+            result = [{"id": agent.stem} for agent in (runtime_dir / "agents").glob("*.md")]
+        else:
+            result = [{"type": "document", "path": str(runtime_dir / "opencode.json")}]
+        return subprocess.CompletedProcess(args, 0, json.dumps(result), "")
+
+    monkeypatch.setattr(doctor.subprocess, "run", run_opencode)
+    result = run_doctor(paths)
+    assert result["ok"], result["issues"]
+    assert result["info"]["loaded_config_documents"] == [str(alias / "opencode.json")]
 
 
 def test_profiles_support_symlinked_data_directory(tmp_path: Path, monkeypatch):
