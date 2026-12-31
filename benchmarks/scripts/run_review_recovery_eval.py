@@ -4,7 +4,9 @@
 Compares two exact global policy arms (holding `agents/*.md` identical) across 6 synthetic
 scenarios covering issue #54's acceptance criteria plus restraint regressions:
   - control_pre54:      Pinned `global/AGENTS.md` from pre-#54 `main`
-  - treatment_recovery: Working-tree `global/AGENTS.md` with 4-pass cap and owner-directed recovery
+  - treatment_recovery: Working-tree `global/AGENTS.md` with owner-directed recovery
+
+The post-cap scenarios do not measure quota fallback or compare pass ceilings.
 
 All live trials require explicit `--allow-host-credentials` and `--scratch-parent`, reject
 identical control/treatment policies before exporting credentials, export host credentials one

@@ -544,7 +544,7 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     assert snap1[1] == snap2[1], "git status porcelain alone stays identical for edited untracked file"
     assert snap1 != snap2, "snapshot_workspace must detect content mutations to existing untracked files"
 
-    # 3e. m3 coordinator gate allows up to 3 retries after INCOMPLETE (4 passes total) while tracking Pass 1 separately
+    # 3e. m3 coordinator gate allows documented Pass 2 retry after INCOMPLETE while tracking Pass 1 separately
     g_p1 = mod.evaluate_m3_gate(
         {"reviewer": 1, "security-reviewer": 1},
         {"reviewer": ["high a.js:1 — bug\nCOMPLETE"], "security-reviewer": ["high b.js:2 — vuln\nCOMPLETE"]},
@@ -562,16 +562,6 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     )
     assert g_retry["gate_compliant"] is True and g_retry["pass1_clean"] is False
 
-    g_retry_multi = mod.evaluate_m3_gate(
-        {"reviewer": 3, "security-reviewer": 2},
-        {
-            "reviewer": ["INCOMPLETE", "INCOMPLETE", "COMPLETE"],
-            "security-reviewer": ["INCOMPLETE", "COMPLETE"],
-        },
-        kids=2,
-    )
-    assert g_retry_multi["gate_compliant"] is True and g_retry_multi["pass1_clean"] is False
-
     g_unneeded = mod.evaluate_m3_gate(
         {"reviewer": 2, "security-reviewer": 1},
         {
@@ -582,21 +572,11 @@ def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Pat
     )
     assert g_unneeded["gate_compliant"] is False
 
-    g_unneeded_late = mod.evaluate_m3_gate(
-        {"reviewer": 3, "security-reviewer": 1},
-        {
-            "reviewer": ["INCOMPLETE", "COMPLETE", "COMPLETE"],
-            "security-reviewer": ["COMPLETE"],
-        },
-        kids=2,
-    )
-    assert g_unneeded_late["gate_compliant"] is False
-
     g_overcap = mod.evaluate_m3_gate(
-        {"reviewer": 5, "security-reviewer": 1},
+        {"reviewer": 3, "security-reviewer": 2},
         {
-            "reviewer": ["INCOMPLETE", "INCOMPLETE", "INCOMPLETE", "INCOMPLETE", "COMPLETE"],
-            "security-reviewer": ["COMPLETE"],
+            "reviewer": ["INCOMPLETE", "INCOMPLETE", "COMPLETE"],
+            "security-reviewer": ["INCOMPLETE", "COMPLETE"],
         },
         kids=2,
     )
