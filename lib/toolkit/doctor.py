@@ -296,10 +296,10 @@ def _check_installation_profiles(
 
 
 def _attached_profile_target(link: Path, attachments: dict[str, Any]) -> Path | None:
-    rel = f".opencode/skills/{link.name}"
-    check_root = link.parents[2]
-    if link != check_root / rel:
+    if link.parent.name != "skills" or link.parent.parent.name != ".opencode":
         return None
+    rel = f".opencode/skills/{link.name}"
+    check_root = link.parent.parent.parent
     key = find_attachment_key(attachments, check_root)
     rec = attachments.get(key)
     recorded = rec.get("managed_paths") if isinstance(rec, dict) else None

@@ -373,6 +373,11 @@ def _check_config_root(paths: ToolkitPaths, state: dict[str, Any]) -> None:
         raise RuntimeError("Toolkit state belongs to a different OpenCode config directory.")
 
 
+def _require_completed_install(state: dict[str, Any]) -> None:
+    if state.get("pending_install_backup"):
+        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
+
+
 def _profile_registry_target(paths: ToolkitPaths, profile: str) -> Path:
     return paths.current_link / "skills" / "profiles" / profile
 
@@ -434,6 +439,11 @@ def _planned_managed_links(release_dir: Path, paths: ToolkitPaths) -> dict[str, 
     return links
 
 
+def _check_managed_parents(paths: ToolkitPaths, planned: dict[str, Path], state: dict[str, Any]) -> None:
+    for rel in sorted(planned.keys() | (state.get("managed_links") or {}).keys()):
+        _assert_safe_parent(paths.opencode_config_dir, rel)
+
+
 def render_opencode_config(
     paths: ToolkitPaths,
     *,
@@ -484,6 +494,10 @@ def _render_opencode_config_unlocked(
 def _prepare_render(
     paths: ToolkitPaths, rel: Path, state: dict[str, Any], *, force: bool,
 ) -> tuple[dict[str, Any], str | None]:
+    _reject_experimental_profile_links(state)
+    _check_config_root(paths, state)
+    _require_completed_install(state)
+
     base_cfg = load_jsonc(rel / "configs" / "base.jsonc")
     overlay_path = paths.machine_overlay_file
     overlay = str(overlay_path) if overlay_path.is_file() else None
@@ -497,8 +511,6 @@ def _prepare_render(
         merged["skills"] = [registry, *skills]
     dest = paths.opencode_config_dir / "opencode.json"
 
-    _reject_experimental_profile_links(state)
-    _check_config_root(paths, state)
     prev_hash = (state.get("rendered_config") or {}).get("sha256")
     if (
         not force
@@ -582,8 +594,7 @@ def install_toolkit(
         state = _load_json(paths.state_file, {})
         _reject_experimental_profile_links(state)
         _check_config_root(paths, state)
-        if state.get("pending_install_backup"):
-            raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` before previewing.")
+        _require_completed_install(state)
         profiles = _enabled_profiles(paths)
         with tempfile.TemporaryDirectory(prefix="toolkit-preview-") as scratch:
             try:
@@ -593,6 +604,7 @@ def install_toolkit(
                 )
                 _installation_profile_skills(preview_dir, profiles)
                 base_links = _planned_managed_links(preview_dir, paths)
+                _check_managed_parents(paths, base_links, state)
                 render_preview = render_opencode_config(paths, release_dir=preview_dir, dry_run=True, force=force)
             finally:
                 _make_writable_tree(Path(scratch))
@@ -629,6 +641,7 @@ def install_toolkit(
         profiles = _enabled_profiles(paths)
         _installation_profile_skills(release_dir, profiles)
         planned = _planned_managed_links(release_dir, paths)
+        _check_managed_parents(paths, planned, prev_state)
         prev_links: dict[str, str] = prev_state.get("managed_links") or {}
 
         # Create private external backup BEFORE mutating anything
@@ -662,6 +675,7 @@ def install_toolkit(
             if rel in prev_links and rel not in planned and entry["kind"] == "symlink":
                 applied[rel] = {"kind": "absent"}
         before = {entry["rel_key"]: entry for entry in entries}
+        directory_replacements = [before[rel] for rel in planned if before[rel]["kind"] == "dir"]
 
         backup_manifest = {
             "backup_id": backup_id,
@@ -678,7 +692,7 @@ def install_toolkit(
             mode=0o600,
         )
 
-        if profiles:
+        if profiles or directory_replacements:
             # Publish the recovery point before switching the release behind the registry.
             _save_json_private(paths.state_file, dict(prev_state, pending_install_backup=backup_id))
         try:
@@ -697,8 +711,10 @@ def install_toolkit(
             for rel_key, link_target in planned.items():
                 dest = paths.opencode_config_dir / rel_key
                 _require_snapshot_match(before[rel_key])
-                if dest.is_dir() and not dest.is_symlink():
-                    shutil.rmtree(dest)
+                if before[rel_key]["kind"] == "dir":
+                    staged = _staged_install_directory(before[rel_key], backup_root)
+                    staged.parent.mkdir(mode=0o700)
+                    dest.rename(staged)
                 if before[rel_key]["kind"] in ("absent", "dir"):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.symlink_to(link_target)
@@ -733,6 +749,17 @@ def install_toolkit(
             except Exception:
                 pass
             raise
+
+        for entry in directory_replacements:
+            staged = _staged_install_directory(entry, backup_root)
+            try:
+                if not staged.parent.is_symlink() and _matches_snapshot(staged, entry):
+                    shutil.rmtree(staged)
+                    staged.parent.rmdir()
+                else:
+                    warnings.append(f"Retained an installation staging directory: {staged.parent}")
+            except OSError:
+                warnings.append(f"Could not clean up installation staging directory: {staged.parent}")
 
         return {
             "release_id": release_id,
@@ -836,6 +863,12 @@ def _matches_snapshot(path: Path, snapshot: dict[str, Any]) -> bool:
 def _require_snapshot_match(entry: dict[str, Any], expected: dict[str, Any] | None = None) -> None:
     if not _matches_snapshot(Path(entry["path"]), entry if expected is None else expected):
         raise RuntimeError(f"Toolkit will not overwrite a path changed outside the install: {entry['path']}")
+
+
+def _staged_install_directory(entry: dict[str, Any], backup_root: Path) -> Path:
+    target = Path(entry["path"])
+    token = sha256_bytes(entry["rel_key"].encode("utf-8"))[:16]
+    return target.parent / f".toolkit-{backup_root.name}-{token}" / "original"
 
 
 def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
@@ -944,20 +977,48 @@ def _restore_install_backup(
     paths: ToolkitPaths, manifest: dict[str, Any], backup_root: Path, *, recovering: bool,
 ) -> int:
     entries = manifest["entries"]
+    staged_directories: dict[str, Path] = {}
     if recovering:
         applied = manifest.get("applied")
         if not isinstance(applied, dict):
             raise RuntimeError("The interrupted install has no verified record of its intended changes.")
         changed = []
         for entry in entries:
-            expected = applied.get(entry["rel_key"])
-            if expected is not None and not _matches_snapshot(Path(entry["path"]), entry):
+            rel = entry["rel_key"]
+            expected = applied.get(rel)
+            if expected is None:
+                continue
+            target = Path(entry["path"])
+            if entry["kind"] == "dir" and expected["kind"] == "symlink":
+                staged = _staged_install_directory(entry, backup_root)
+                if os.path.lexists(staged):
+                    if staged.parent.is_symlink() or not _matches_snapshot(staged, entry):
+                        raise RuntimeError(f"Original directory in recovery staging has changed: {staged}")
+                    if os.path.lexists(target):
+                        _require_snapshot_match(entry, expected)
+                    staged_directories[rel] = staged
+                    changed.append(entry)
+                    continue
+            if not _matches_snapshot(target, entry):
                 _require_snapshot_match(entry, expected)
                 changed.append(entry)
         entries = changed
     for entry in entries:
         if recovering:
-            expected = applied[entry["rel_key"]]
+            rel = entry["rel_key"]
+            expected = applied[rel]
+            if rel in staged_directories:
+                staged = staged_directories[rel]
+                target = Path(entry["path"])
+                if staged.parent.is_symlink() or not _matches_snapshot(staged, entry):
+                    raise RuntimeError(f"Original directory in recovery staging has changed: {staged}")
+                if os.path.lexists(target):
+                    _require_snapshot_match(entry, expected)
+                    target.unlink()
+                staged.rename(target)
+                with contextlib.suppress(OSError):
+                    staged.parent.rmdir()
+                continue
             _require_snapshot_match(entry, expected)
             if expected["kind"] == "absent":
                 # The install only removes stale managed symlinks. Never clobber a newly
@@ -1263,8 +1324,7 @@ def _checked_installation(paths: ToolkitPaths) -> tuple[dict[str, Any], Path]:
     if not isinstance(state, dict):
         raise ValueError("Toolkit state.json must contain a JSON object.")
     _reject_experimental_profile_links(state)
-    if state.get("pending_install_backup"):
-        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
+    _require_completed_install(state)
     if not paths.current_link.is_symlink():
         raise RuntimeError("Missing current release symlink.")
     release_dir = paths.current_link.resolve()
@@ -1400,7 +1460,8 @@ def _mutate_overlay_model(
         _validate_model_ref(model)
 
     with _config_write_lock(paths):
-        _, release_dir = _resolve_active_release(paths)
+        state, release_dir = _resolve_active_release(paths)
+        _require_completed_install(state)
         agents_dir = release_dir / "agents"
         valid_agents = sorted(p.stem for p in agents_dir.glob("*.md")) if agents_dir.is_dir() else []
         if target != "default" and target not in valid_agents:

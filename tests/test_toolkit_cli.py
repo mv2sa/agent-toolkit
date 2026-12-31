@@ -440,6 +440,17 @@ except OSError:
     if recovery != "exception":
         assert paths.current_link.resolve() != first_release
         assert any("interrupted" in issue for issue in run_doctor(paths, check_opencode_cli=False)["issues"])
+        overlay = paths.machine_overlay_file
+        rendered = paths.opencode_config_dir / "opencode.json"
+        before = rendered.read_bytes(), paths.state_file.read_bytes()
+        with pytest.raises(RuntimeError, match="An upgrade was interrupted"):
+            render_opencode_config(paths, force=True)
+        with pytest.raises(RuntimeError, match="An upgrade was interrupted"):
+            set_agent_model(paths, "default", "provider/model", force=True)
+        with pytest.raises(RuntimeError, match="An upgrade was interrupted"):
+            clear_agent_model(paths, "default", force=True)
+        assert not overlay.exists()
+        assert (rendered.read_bytes(), paths.state_file.read_bytes()) == before
         if recovery == "retry":
             install_toolkit(src, paths)
         else:
@@ -459,6 +470,77 @@ except OSError:
     doctor = run_doctor(paths, repo=fresh, check_opencode_cli=False)
     assert doctor["info"]["installation_profile_skills"] == []
     assert "ui-clarity" not in doctor["info"]["effective_skills"]
+
+
+@pytest.mark.parametrize("interrupt", ["exit", "error"])
+def test_directory_replacement_restores_the_original_when_link_creation_stops(tmp_path: Path, interrupt: str):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    set_installation_profile(paths, "ui", enabled=True)
+    first_release = paths.current_link.resolve()
+    destination = paths.opencode_config_dir / "skills/recovery-probe"
+    destination.mkdir()
+    (destination / "SKILL.md").write_text("Original user contents.\n", encoding="utf-8")
+    (destination / "reference").symlink_to("SKILL.md")
+    original_inode = destination.stat().st_ino
+    new_skill = src / "skills/core/recovery-probe/SKILL.md"
+    new_skill.parent.mkdir()
+    new_skill.write_text("New Toolkit contents.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "--", str(new_skill)], cwd=src, check=True)
+    subprocess.run(["git", "commit", "-qm", "Add core skill"], cwd=src, check=True)
+    child = """
+import os
+import sys
+from pathlib import Path
+from lib.toolkit import installer
+
+paths = installer.ToolkitPaths.from_env(Path(sys.argv[1]))
+symlink_to = Path.symlink_to
+
+def stop_before_link(link, target, *args, **kwargs):
+    if link == paths.opencode_config_dir / "skills/recovery-probe":
+        if sys.argv[2] == "exit":
+            os._exit(93)
+        raise OSError("simulated link creation failure")
+    return symlink_to(link, target, *args, **kwargs)
+
+Path.symlink_to = stop_before_link
+try:
+    installer.install_toolkit(Path(sys.argv[3]), paths)
+except OSError:
+    sys.exit(94)
+"""
+    result = subprocess.run([sys.executable, "-c", child, str(paths.home), interrupt, str(src)], cwd=REPO_ROOT)
+    assert result.returncode == (93 if interrupt == "exit" else 94)
+    if interrupt == "exit":
+        assert not destination.exists()
+        rollback_toolkit(paths)
+    assert paths.current_link.resolve() == first_release
+    assert not destination.is_symlink()
+    assert destination.stat().st_ino == original_inode
+    assert (destination / "SKILL.md").read_text(encoding="utf-8") == "Original user contents.\n"
+    assert os.readlink(destination / "reference") == "SKILL.md"
+    assert not list(destination.parent.glob(".toolkit-*"))
+    assert run_doctor(paths, check_opencode_cli=False)["info"]["installation_profile_skills"] == ["ui-clarity"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_install_rejects_symlinked_managed_parent_before_writing(tmp_path: Path, dry_run: bool):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    other = tmp_path / "external-skills"
+    other.mkdir()
+    existing = other / "user.md"
+    existing.write_text("Owned by the user.\n", encoding="utf-8")
+    paths.opencode_config_dir.mkdir(parents=True)
+    (paths.opencode_config_dir / "skills").symlink_to(other)
+    with pytest.raises(RuntimeError, match="symlinked parent directory"):
+        install_toolkit(src, paths, dry_run=dry_run)
+    assert not paths.current_link.exists()
+    assert not paths.state_file.exists()
+    assert list(other.iterdir()) == [existing]
+    assert existing.read_text(encoding="utf-8") == "Owned by the user.\n"
 
 
 @pytest.mark.parametrize("rollback_config", ["same", "different", "legacy-backup"])
@@ -573,6 +655,31 @@ def test_doctor_checks_configured_local_skill_sources(tmp_path: Path):
     set_installation_profile(paths, "ui", enabled=True)
     report = run_doctor(paths, repo=src, check_opencode_cli=False)
     assert any("Duplicate skill IDs discovered: ['ui-clarity']" in issue for issue in report["issues"])
+
+
+def test_doctor_reports_shallow_absolute_skill_source_as_json(tmp_path: Path, monkeypatch, capsys):
+    from lib.toolkit import doctor
+
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    paths.machine_overlay_file.parent.mkdir(parents=True)
+    paths.machine_overlay_file.write_text('{"skills": ["/skills"]}\n', encoding="utf-8")
+    install_toolkit(src, paths)
+    scan = doctor._scan_skill_source
+    is_dir = Path.is_dir
+
+    def scan_shallow(source, issues, *, depth=0):
+        if source == Path("/skills"):
+            yield "ui-clarity", source / "ui-clarity"
+        else:
+            yield from scan(source, issues, depth=depth)
+
+    monkeypatch.setattr(Path, "is_dir", lambda path: path == Path("/skills") or is_dir(path))
+    monkeypatch.setattr(doctor, "_scan_skill_source", scan_shallow)
+    cli = runpy.run_path(str(REPO_ROOT / "bin/toolkit"))["main"]
+    assert cli(["--home", str(paths.home), "doctor", "--skip-cli"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert any("leaked into an unmanaged skill path: /skills/ui-clarity" in issue for issue in report["issues"])
 
 
 def test_profiles_support_symlinked_data_directory(tmp_path: Path, monkeypatch):
