@@ -14,7 +14,7 @@ This first scope covers **inventory and safe decoding** only. Inference accounti
 
 - Verifies the selected path is the Git checkout root, clears inherited `GIT_*` overrides, disables lazy fetching and replacement objects for every Git call, reads only regular committed blobs from one explicit Git revision, and computes first-parent history from NUL-delimited paths with UTF-8 decoding.
 - Rejects committed symlinks, out-of-tree/invalid references, nested study paths outside top-level `site/studies/*.toml`, duplicate archive slugs/runs, family-id collisions, stale archive fragments, unsupported study fragments and conflicting suite disposition metadata.
-- Validates archive, run, setup, study, manifest and summary shapes before use, including all trial collections (`trials`, retry/handoff trials, `track1_trials`, `track2_trials`), string outcomes, boolean flags, non-negative integer count fields, non-negative finite money fields, scalar dates, integer note numbers and overflow-safe numbers. Malformed evidence fails closed with source-specific diagnostics, exit code 2, empty stdout and no traceback.
+- Validates archive, run, setup, study, manifest and summary shapes before use, including all trial collections (`trials`, retry/handoff trials, `track1_trials`, `track2_trials`), string outcomes and trial names, boolean flags, non-negative integer count fields (including `positive_n`/`negative_n` consumed by runner attribution), non-negative finite money fields, scalar dates, true calendar-valid ISO summary timestamps (`timestamp`/`timestamp_utc`), integer note numbers and overflow-safe numbers. Malformed evidence fails closed with source-specific diagnostics, exit code 2, empty stdout and no traceback.
 - Dirty working-tree edits, untracked files and working-tree symlinks cannot affect the committed inventory. Shallow or partial-clone history is marked incomplete/unknown rather than presented as a known change proxy.
 - Requires Python 3.11+ for `tomllib`; the module is imported only when `benchmark-upkeep` runs so other CLI commands still start on older Python versions.
 
@@ -25,7 +25,7 @@ This first scope covers **inventory and safe decoding** only. Inference accounti
 | **Development and upkeep** | Active agent effort (minutes/hours) is recorded as `unknown` (`null`), never zero, because committed reports and manifests do not record it. `recorded_changes` is a Git change proxy over committed `report.md`/`summary.json` files and validated archived setup paths, with report-file dates kept separate from shared runner history and first-parent merge diffs included. This is a change proxy, not effort. |
 | **Frequency** | Committed runs in each Field Notes family (benchmark suite grouping by question), first/last recorded date and basis. Dates come from summary timestamps or the report file's first Git commit date; they are recording dates, not guaranteed evaluation dates. |
 | **Last decision informed** | Latest dated qualification decision linked directly by report evidence or through `site/archive.toml#slug` and top-level `site/studies/*.toml` references, retaining all same-day IDs/states across a family, plus any Field Notes decision text. Field Notes references resolve at family scope and deduplicate against direct links. |
-| **Suite disposition metadata** | Explicit Field Notes `suite_disposition` value and source recorded at family scope (currently none recorded). Scope A reports the metadata only; interpreting it for freeze recommendations belongs to Scope B. |
+| **Suite disposition metadata** | Explicit Field Notes `suite_disposition` value and source resolved at finalized family scope and propagated identically to every archived sibling report (currently none recorded in the repository). Scope A reports the metadata only; interpreting it for freeze recommendations belongs to Scope B. |
 
 ## Delivery split for item 6.3
 
@@ -40,7 +40,7 @@ Outstanding review-finding mapping from the prior draft round (preserved in PR #
 | Priced trial-row subset outranks complete Harbor arm total; inconsistent counts | Scope B | Reconcile against authoritative all-attempt denominator and derive counts from selected evidence |
 | Gaia fallback still double-counts reviewer spend | Scope B | Use only non-overlapping Track 1 spend plus incremental Track 2 author spend; keep remainder unknown |
 | Regression coverage marked known without decoded failure fields | Scope B | Return coverage from the failure decoder; cost-only and mixed rows stay unknown/partial |
-| Study freeze not propagated to every archived family sibling | Scope B | Resolve finalized family suite disposition/source for every member |
+| Study freeze not propagated to every archived family sibling | Scope A metadata; Scope B recommendation | Scope A resolves finalized family suite disposition/source identically to every sibling and covers a two-run JSON regression; Scope B applies it to advisory recommendations |
 
 ## Limits
 

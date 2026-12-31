@@ -2948,6 +2948,48 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
             "grand_total_billed_usd must be a non-negative number",
         ),
         (
+            "summary-positive-n-negative",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"positive_n": -1}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.positive_n must be a non-negative integer",
+        ),
+        (
+            "summary-positive-n-float",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"positive_n": 1.5}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.positive_n must be a non-negative integer",
+        ),
+        (
+            "summary-timestamp-invalid",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"timestamp": "2026-99-99T00:00:00Z"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.timestamp must be a valid ISO date or timestamp",
+        ),
+        (
+            "summary-timestamp-impossible",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"timestamp_utc": "2026-02-30T00:00:00Z"}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.timestamp_utc must be a valid ISO date or timestamp",
+        ),
+        (
+            "summary-timestamp-type",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"timestamp": 123}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.timestamp must be a valid ISO date or timestamp",
+        ),
+        (
+            "summary-trial-name",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"trials": [{"trial_name": 123}]}', encoding="utf-8"
+            ),
+            "report-zero/summary.json.trials[0].trial_name must be a string",
+        ),
+        (
             "study-field",
             lambda r: (
                 (r / "site" / "studies").mkdir(),
@@ -2981,6 +3023,54 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
     )
     huge_report = build_benchmark_upkeep_report(huge_counts)
     assert huge_report["reports"][0]["id"] == "huge"
+
+    valid_meta = _tiny_upkeep_root(
+        tmp_path / "valid-meta",
+        {
+            "valid-date-time": {
+                "timestamp": "2024-02-29T23:59:59Z", "positive_n": 3, "negative_n": 2,
+                "trials": [{"trial_name": "case-1", "outcome": "pass"}],
+            },
+            "valid-date-only": {"timestamp_utc": "2026-02-28"},
+        },
+    )
+    valid_report = {e["id"]: e for e in build_benchmark_upkeep_report(valid_meta)["reports"]}
+    assert valid_report["valid-date-time"]["recorded_at"] == {
+        "status": "known", "date": "2024-02-29", "source": "summary.timestamp"
+    }
+    assert valid_report["valid-date-time"]["runner"]["path"] == "benchmarks/scripts/run_trigger_eval.py"
+    assert valid_report["valid-date-only"]["recorded_at"] == {
+        "status": "known", "date": "2026-02-28", "source": "summary.timestamp_utc"
+    }
+
+    two_run_freeze = _tiny_upkeep_root(
+        tmp_path / "two-run-freeze", {"run-one": None, "run-two": None}
+    )
+    (two_run_freeze / "site").mkdir()
+    (two_run_freeze / "site" / "archive.toml").write_text(
+        'published = 2026-12-30\nrevision = "0000000000000000000000000000000000000000"\n'
+        '[[notes]]\nnumber = 1\nslug = "paired"\ntitle = "Paired"\ntopic = "Test"\n'
+        'decision = "Archive decision"\ndecision_detail = "Two archived runs"\n'
+        'runs = [["run-one", "One"], ["run-two", "Two"]]\n',
+        encoding="utf-8",
+    )
+    (two_run_freeze / "site" / "studies").mkdir()
+    (two_run_freeze / "site" / "studies" / "freeze.toml").write_text(
+        'report = "run-one"\nsuite_disposition = "freeze"\n', encoding="utf-8"
+    )
+    _commit_all(two_run_freeze, "two-run freeze study", "2026-12-02T00:00:00Z")
+    cli = REPO_ROOT / "bin" / "toolkit"
+    proc = subprocess.run(
+        [sys.executable, str(cli), "benchmark-upkeep", "--repo", str(two_run_freeze)],
+        capture_output=True, text=True, check=True,
+    )
+    two_run_json = json.loads(proc.stdout)
+    paired_family = next(f for f in two_run_json["families"] if f["id"] == "paired")
+    expected_meta = {"value": "freeze", "source": "site/studies/freeze.toml"}
+    assert paired_family["suite_disposition"] == expected_meta
+    by_id = {entry["id"]: entry for entry in two_run_json["reports"]}
+    for sibling in ("run-one", "run-two"):
+        assert by_id[sibling]["decision"]["suite_disposition"] == expected_meta
 
     # Field Notes links resolve at family scope; nested studies ignored; stale fragments fail.
     fields_root = _fixture_upkeep_repo(tmp_path / "fields")

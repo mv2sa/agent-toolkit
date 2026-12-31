@@ -45,11 +45,19 @@ def _int(value: Any) -> int | None:
     return value
 
 
-def _date(value: Any) -> str | None:
-    if not isinstance(value, str) or len(value) < 10:
-        return None
-    day = value[:10]
-    return day if day[4] == "-" and day[7] == "-" else None
+def _parse_iso_timestamp(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a valid ISO date or timestamp")
+    raw = value.strip()
+    iso = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+    try:
+        if "T" in iso or " " in iso:
+            parsed = datetime.datetime.fromisoformat(iso)
+            return parsed.date().isoformat()
+        parsed_date = datetime.date.fromisoformat(iso)
+        return parsed_date.isoformat()
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a valid ISO date or timestamp") from exc
 
 
 def _date_field(value: Any, label: str) -> str | None:
@@ -391,6 +399,12 @@ def _load_decisions(
             }
     for family in families.values():
         family["runs"] = sorted(dict.fromkeys(family["runs"]))
+        decision = family.get("decision")
+        if isinstance(decision, dict) and isinstance(decision.get("suite_disposition"), str):
+            for run_id in family["runs"]:
+                if run_id in reports:
+                    reports[run_id]["suite_disposition"] = decision["suite_disposition"]
+                    reports[run_id]["suite_disposition_source"] = decision.get("suite_disposition_source")
     return reports, families, family_refs
 
 
@@ -518,6 +532,8 @@ def _validate_trial_rows(rows: Any, label: str) -> None:
         row_label = f"{label}[{index}]"
         if "outcome" in row and not isinstance(row["outcome"], str):
             raise ValueError(f"{row_label}.outcome must be a string")
+        if "trial_name" in row and not isinstance(row["trial_name"], str):
+            raise ValueError(f"{row_label}.trial_name must be a string")
         if "passed" in row and not isinstance(row["passed"], bool):
             raise ValueError(f"{row_label}.passed must be a boolean")
         if "telemetry_ok" in row and not isinstance(row["telemetry_ok"], bool):
@@ -561,9 +577,12 @@ def _validate_summary(summary: Any, report_id: str) -> None:
         for key, value in counts.items():
             if not isinstance(key, str) or _int(value) is None:
                 raise ValueError(f"{label}.counts.{key} must be a non-negative integer")
-    for key in ("total_trials", "total_attempts", "scored"):
+    for key in ("total_trials", "total_attempts", "scored", "positive_n", "negative_n"):
         if key in summary and _int(summary[key]) is None:
             raise ValueError(f"{label}.{key} must be a non-negative integer")
+    for key in ("timestamp", "timestamp_utc"):
+        if key in summary:
+            _parse_iso_timestamp(summary[key], f"{label}.{key}")
     if "grand_total_billed_usd" in summary:
         _validate_optional_money(summary["grand_total_billed_usd"], f"{label}.grand_total_billed_usd")
     if "unpriced_trigger_attempts" in summary:
@@ -578,8 +597,8 @@ def _validate_summary(summary: Any, report_id: str) -> None:
 def _recorded_at(summary: Any) -> dict[str, Any]:
     if isinstance(summary, dict):
         for key in ("timestamp_utc", "timestamp"):
-            day = _date(summary.get(key))
-            if day:
+            if key in summary:
+                day = _parse_iso_timestamp(summary[key], f"summary.{key}")
                 return {"status": "known", "date": day, "source": f"summary.{key}"}
     return {"status": "unknown", "date": None, "source": None}
 
@@ -713,7 +732,7 @@ def _report_entry(
     runner_path: str | None = None
     if isinstance(setup, dict) and isinstance(setup.get("path"), str):
         runner_path = setup["path"]
-    elif isinstance(summary, dict) and _num(summary.get("positive_n")) is not None:
+    elif isinstance(summary, dict) and _int(summary.get("positive_n")) is not None:
         runner_path = "benchmarks/scripts/run_trigger_eval.py"
     elif isinstance(summary, dict) and isinstance(summary.get("trials"), list) and any(
         isinstance(row, dict) and "trial_name" in row for row in summary["trials"]

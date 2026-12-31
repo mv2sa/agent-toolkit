@@ -2247,6 +2247,8 @@ def test_benchmark_upkeep_scope_a_inventory_docs_and_split_mapping():
         "Scope A",
         "Scope B",
         "Outstanding review-finding mapping",
+        "positive_n",
+        "calendar-valid",
         "Gaia",
         "regression",
         "Python 3.11",
