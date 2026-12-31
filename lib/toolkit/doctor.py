@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .config_merge import redact_text, sha256_file, validate_v2_policies
+from .config_merge import load_jsonc, redact_text, sha256_file, validate_v2_policies
 from .installer import (
     ToolkitPaths,
     _checked_installation,
@@ -49,7 +49,7 @@ def _scan_skill_source(
 
 def discover_effective_skills(
     paths: ToolkitPaths, repo: Path | None = None, *, issues: list[str] | None = None,
-    profile_source: bool = False,
+    config_sources: tuple[Path, ...] = (),
 ) -> dict[str, list[str]]:
     """Discover effective skill IDs across global, compatibility, and ancestor repo paths."""
     found: dict[str, list[str]] = defaultdict(list)
@@ -65,8 +65,7 @@ def discover_effective_skills(
             search_dirs.append(anc / ".opencode" / "skills")
             search_dirs.append(anc / ".claude" / "skills")
             search_dirs.append(anc / ".agents" / "skills")
-    if profile_source:
-        search_dirs.append(paths.profile_registry)
+    search_dirs.extend(config_sources)
 
     seen_dirs: set[Path] = set()
     diagnostics = [] if issues is None else issues
@@ -84,6 +83,37 @@ def discover_effective_skills(
         for skill_id, source in _scan_skill_source(sroot, diagnostics):
             found[skill_id].append(str(source))
     return dict(found)
+
+
+def _local_skill_sources(
+    paths: ToolkitPaths, repo: Path | None, global_sources: list[str], warnings: list[str],
+) -> tuple[Path, ...]:
+    workdir = repo.resolve() if repo is not None else Path.cwd()
+    sources = list(global_sources)
+    if repo is not None:
+        for ancestor in [workdir, *workdir.parents]:
+            for directory in (ancestor, ancestor / ".opencode"):
+                for name in ("opencode.json", "opencode.jsonc"):
+                    config = directory / name
+                    try:
+                        if config.is_file():
+                            project_sources = load_jsonc(config).get("skills")
+                            if isinstance(project_sources, list):
+                                sources.extend(item for item in project_sources if isinstance(item, str))
+                    except (OSError, ValueError) as exc:
+                        warnings.append(f"Could not inspect local skill sources in {config}: {redact_text(str(exc))}")
+    local = []
+    remote = 0
+    for source in sources:
+        if source.lower().startswith(("http://", "https://")):
+            remote += 1
+        elif source.startswith("~/"):
+            local.append(paths.home / source[2:])
+        else:
+            local.append(workdir / source)
+    if remote:
+        warnings.append(f"Doctor did not verify {remote} configured HTTP skill source(s) offline.")
+    return tuple(local)
 
 
 def _is_valid_profile_id(profile: Any) -> bool:
@@ -345,6 +375,7 @@ def run_doctor(
     rcfg = state.get("rendered_config") or {}
     cfg_path = paths.opencode_config_dir / "opencode.json"
     profile_source = False
+    global_skill_sources: list[str] = []
     if not cfg_path.is_file():
         issues.append(f"Rendered config missing: {cfg_path}")
     else:
@@ -361,7 +392,9 @@ def run_doctor(
             issues.append(f"Rendered config is not valid JSON: {redact_text(str(exc))}")
         else:
             sources = rendered_obj.get("skills")
-            profile_source = isinstance(sources, list) and str(paths.profile_registry) in sources
+            if isinstance(sources, list):
+                global_skill_sources = [source for source in sources if isinstance(source, str)]
+                profile_source = str(paths.profile_registry) in global_skill_sources
             for perr in validate_v2_policies(rendered_obj.get("policies")):
                 issues.append(f"Invalid OpenCode V2 policy in {cfg_path.name}: {perr}")
 
@@ -377,8 +410,11 @@ def run_doctor(
 
     # 5. Verify skill isolation & duplicate skill IDs
     installation_skills = _check_installation_profiles(paths, release_dir, profile_source, issues)
+    local_sources = _local_skill_sources(paths, repo, global_skill_sources, warnings)
     effective_skills = discover_effective_skills(
-        paths, repo=repo, issues=issues, profile_source=profile_source and bool(installation_skills)
+        paths, repo=repo, issues=issues, config_sources=tuple(
+            source for source in local_sources if source != paths.profile_registry or installation_skills
+        )
     )
     info["effective_skills"] = sorted(effective_skills.keys())
     info["installation_profile_skills"] = sorted(installation_skills)

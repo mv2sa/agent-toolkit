@@ -22,7 +22,7 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from lib.toolkit.config_merge import redact_value, strip_jsonc  # noqa: E402
+from lib.toolkit.config_merge import redact_value, sha256_file, strip_jsonc  # noqa: E402
 from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
@@ -349,15 +349,21 @@ def test_profiles_reject_release_paths_outside_the_installation(tmp_path: Path):
     assert (paths.profile_registry / "ui").is_symlink()
 
 
-@pytest.mark.parametrize("recovery", ["rollback", "retry", "exception"])
+@pytest.mark.parametrize("recovery", [
+    "rollback", "retry", "exception", "rollback-with-skill-edit", "retry-with-config-edit", "uninstall-with-skill-edit",
+])
 def test_interrupted_profile_upgrade_never_owns_public_skill_paths(tmp_path: Path, monkeypatch, recovery: str):
     src = _make_source_git_repo(tmp_path / "src")
     data = tmp_path / "data"
     data.mkdir()
     alias = tmp_path / "data-alias"
     alias.symlink_to(data)
+    config = tmp_path / "config"
+    config.mkdir()
+    config_alias = tmp_path / "config-alias"
+    config_alias.symlink_to(config)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_alias))
     monkeypatch.setenv("XDG_DATA_HOME", str(alias))
     paths = ToolkitPaths.from_env()
     install_toolkit(src, paths)
@@ -370,7 +376,10 @@ def test_interrupted_profile_upgrade_never_owns_public_skill_paths(tmp_path: Pat
     new_skill = src / "skills/profiles/ui/new-skill/SKILL.md"
     new_skill.parent.mkdir()
     new_skill.write_text("New Toolkit skill.\n", encoding="utf-8")
-    subprocess.run(["git", "add", "--", str(new_skill)], cwd=src, check=True)
+    core_skill = src / "skills/core/recovery-probe/SKILL.md"
+    core_skill.parent.mkdir()
+    core_skill.write_text("New core skill.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "--", str(new_skill), str(core_skill)], cwd=src, check=True)
     subprocess.run(["git", "commit", "-qm", "Add profile skill"], cwd=src, check=True)
     child = """
 import os
@@ -400,8 +409,34 @@ except OSError:
     result = subprocess.run([sys.executable, "-c", child, str(src), recovery], cwd=REPO_ROOT)
     assert result.returncode == (94 if recovery == "exception" else 93)
     alias.unlink()
+    config_alias.unlink()
     monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
     paths = ToolkitPaths.from_env()
+    if "-with-" in recovery:
+        operation, edit_kind = recovery.split("-with-")
+        if edit_kind == "config-edit":
+            edited = paths.opencode_config_dir / "opencode.json"
+            edited.write_text('{"edited": true}\n', encoding="utf-8")
+        else:
+            edited = paths.opencode_config_dir / "skills/recovery-probe/SKILL.md"
+            edited.parent.mkdir()
+            edited.write_text("User edit after interruption.\n", encoding="utf-8")
+        contents = edited.read_bytes()
+        state_before = paths.state_file.read_bytes()
+        current_before = paths.current_link.resolve()
+        with pytest.raises(RuntimeError, match="path changed outside the install"):
+            if operation == "rollback":
+                rollback_toolkit(paths)
+            elif operation == "retry":
+                install_toolkit(src, paths)
+            else:
+                uninstall_toolkit(paths)
+        assert edited.read_bytes() == contents
+        assert paths.state_file.read_bytes() == state_before
+        assert paths.current_link.resolve() == current_before
+        assert paths.attachments_file.read_bytes() == attachments_before
+        return
     if recovery != "exception":
         assert paths.current_link.resolve() != first_release
         assert any("interrupted" in issue for issue in run_doctor(paths, check_opencode_cli=False)["issues"])
@@ -483,6 +518,61 @@ def test_profile_install_preview_uses_requested_ref(tmp_path: Path):
     assert str(paths.profile_registry) in preview["rendered_preview"]["redacted_preview"]["skills"]
     assert paths.state_file.read_bytes() == before
     assert set(paths.releases_dir.iterdir()) == existing_releases
+
+
+def test_rollback_to_pre_feature_config_requires_disabling_profiles(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    install_toolkit(src, paths)
+    config = paths.opencode_config_dir / "opencode.json"
+    old_config = json.loads(config.read_text(encoding="utf-8"))
+    del old_config["skills"]
+    config.write_text(json.dumps(old_config), encoding="utf-8")
+    state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+    state["rendered_config"]["sha256"] = sha256_file(config)
+    state.pop("opencode_config_dir")
+    paths.state_file.write_text(json.dumps(state), encoding="utf-8")
+    paths.profile_registry.rmdir()
+
+    subprocess.run(["git", "commit", "--allow-empty", "-qm", "Upgrade"], cwd=src, check=True)
+    upgrade = install_toolkit(src, paths)
+    set_installation_profile(paths, "ui", enabled=True)
+    before = paths.state_file.read_bytes()
+    with pytest.raises(RuntimeError, match="cannot expose the selected profiles"):
+        rollback_toolkit(paths)
+    assert paths.state_file.read_bytes() == before
+    assert paths.current_link.resolve().name == upgrade["release_id"]
+    assert run_doctor(paths, check_opencode_cli=False)["info"]["installation_profile_skills"] == ["ui-clarity"]
+
+    set_installation_profile(paths, "ui", enabled=False)
+    rollback_toolkit(paths)
+    assert json.loads(config.read_text(encoding="utf-8")) == old_config
+    assert not any(profile["installation_enabled"] for profile in list_profiles(paths)["profiles"])
+
+
+def test_doctor_checks_configured_local_skill_sources(tmp_path: Path):
+    src = _make_source_git_repo(tmp_path / "src")
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    local_skill = paths.home / "local-skills/ui-clarity/SKILL.md"
+    local_skill.parent.mkdir(parents=True)
+    local_skill.write_text("Manually configured UI skill.\n", encoding="utf-8")
+    remote = "https://example.invalid/catalog"
+    paths.machine_overlay_file.parent.mkdir(parents=True)
+    paths.machine_overlay_file.write_text(json.dumps({"skills": ["~/local-skills", remote]}), encoding="utf-8")
+    install_toolkit(src, paths)
+
+    project_skill = src / "custom-skills/sciencejournal-safety/SKILL.md"
+    project_skill.parent.mkdir(parents=True)
+    project_skill.write_text("Manually configured project skill.\n", encoding="utf-8")
+    (src / "opencode.json").write_text('{"skills": ["custom-skills"]}\n', encoding="utf-8")
+    report = run_doctor(paths, repo=src, check_opencode_cli=False)
+    assert any(str(local_skill.parent) in issue for issue in report["issues"])
+    assert any(str(project_skill.parent) in issue for issue in report["issues"])
+    assert any("did not verify 1 configured HTTP skill source" in warning for warning in report["warnings"])
+
+    set_installation_profile(paths, "ui", enabled=True)
+    report = run_doctor(paths, repo=src, check_opencode_cli=False)
+    assert any("Duplicate skill IDs discovered: ['ui-clarity']" in issue for issue in report["issues"])
 
 
 def test_profiles_support_symlinked_data_directory(tmp_path: Path, monkeypatch):

@@ -26,6 +26,7 @@ from .config_merge import (
     deep_merge,
     load_jsonc,
     redact_value,
+    sha256_bytes,
     sha256_file,
     validate_v2_policies,
 )
@@ -52,7 +53,7 @@ class ToolkitPaths:
             xdg_data = h / ".local" / "share"
         return cls(
             home=h,
-            opencode_config_dir=xdg_cfg / "opencode",
+            opencode_config_dir=(xdg_cfg / "opencode").resolve(),
             toolkit_config_dir=xdg_cfg / "agent-toolkit",
             toolkit_data_dir=xdg_data / "agent-toolkit",
         )
@@ -284,6 +285,20 @@ def stage_immutable_release(
     return release_id, dest
 
 
+def _tree_checksums(root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    tree_files: dict[str, str] = {}
+    tree_symlinks: dict[str, str] = {}
+    for parent, dirs, files in os.walk(root, followlinks=False):
+        for name in sorted(dirs) + sorted(files):
+            path = Path(parent) / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                tree_symlinks[rel] = os.readlink(path)
+            elif path.is_file():
+                tree_files[rel] = sha256_file(path)
+    return tree_files, tree_symlinks
+
+
 def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str, Any]:
     """Snapshot a single path safely: record symlink targets without traversing them."""
     if target.is_symlink():
@@ -301,25 +316,15 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
             "path": str(target),
             "rel_key": rel_key,
             "kind": "file",
-            "mode": stat.S_IMODE(target.stat().st_mode),
-            "sha256": sha256_file(target),
+            "mode": stat.S_IMODE(dst.stat().st_mode),
+            "sha256": sha256_file(dst),
         }
     if target.is_dir():
         dst = backup_root / "files" / rel_key
         dst.parent.mkdir(parents=True, exist_ok=True)
         # Preserve nested symlinks rather than traversing arbitrary link targets
         shutil.copytree(target, dst, symlinks=True)
-        tree_files: dict[str, str] = {}
-        tree_symlinks: dict[str, str] = {}
-        for root_s, dirs, files in os.walk(dst, followlinks=False):
-            root_p = Path(root_s)
-            for name in sorted(dirs) + sorted(files):
-                p = root_p / name
-                rel = p.relative_to(dst).as_posix()
-                if p.is_symlink():
-                    tree_symlinks[rel] = os.readlink(p)
-                elif p.is_file():
-                    tree_files[rel] = sha256_file(p)
+        tree_files, tree_symlinks = _tree_checksums(dst)
         return {
             "path": str(target),
             "rel_key": rel_key,
@@ -457,11 +462,32 @@ def _render_opencode_config_unlocked(
     write_state: bool = True,
 ) -> dict[str, Any]:
     rel = release_dir or paths.current_link.resolve()
+    state = _load_json(paths.state_file, {})
+    merged, overlay = _prepare_render(paths, rel, state, force=force)
+    dest = paths.opencode_config_dir / "opencode.json"
+    if dry_run:
+        return {
+            "dest": str(dest),
+            "overlay_used": overlay,
+            "redacted_preview": redact_value(merged),
+            "dry_run": True,
+        }
+    info = _publish_render(paths, json.dumps(merged, indent=2) + "\n", overlay)
+    if write_state:
+        if state.get("release_dir") == str(paths.releases_dir / rel.name):
+            state["release_dir"] = str(rel.resolve())
+        state["rendered_config"] = {"path": info["dest"], "sha256": info["sha256"], "overlay": overlay}
+        _save_json_private(paths.state_file, state)
+    return info
+
+
+def _prepare_render(
+    paths: ToolkitPaths, rel: Path, state: dict[str, Any], *, force: bool,
+) -> tuple[dict[str, Any], str | None]:
     base_cfg = load_jsonc(rel / "configs" / "base.jsonc")
     overlay_path = paths.machine_overlay_file
-    overlay_cfg: dict[str, Any] = {}
-    if overlay_path.is_file():
-        overlay_cfg = load_jsonc(overlay_path)
+    overlay = str(overlay_path) if overlay_path.is_file() else None
+    overlay_cfg = load_jsonc(overlay_path) if overlay else {}
     merged = deep_merge(base_cfg, overlay_cfg)
     skills = merged.get("skills", [])
     if not isinstance(skills, list) or not all(isinstance(item, str) for item in skills):
@@ -469,10 +495,8 @@ def _render_opencode_config_unlocked(
     registry = str(paths.profile_registry)
     if registry not in skills:
         merged["skills"] = [registry, *skills]
-    rendered_text = json.dumps(merged, indent=2) + "\n"
     dest = paths.opencode_config_dir / "opencode.json"
 
-    state = _load_json(paths.state_file, {})
     _reject_experimental_profile_links(state)
     _check_config_root(paths, state)
     prev_hash = (state.get("rendered_config") or {}).get("sha256")
@@ -486,32 +510,19 @@ def _render_opencode_config_unlocked(
         raise RuntimeError(
             f"{dest} has local drift since last toolkit render; run `toolkit doctor` or pass --force."
         )
+    return merged, overlay
 
-    if dry_run:
-        return {
-            "dest": str(dest),
-            "overlay_used": str(overlay_path) if overlay_path.is_file() else None,
-            "redacted_preview": redact_value(merged),
-            "dry_run": True,
-        }
 
+def _publish_render(paths: ToolkitPaths, rendered_text: str, overlay: str | None) -> dict[str, Any]:
+    dest = paths.opencode_config_dir / "opencode.json"
     _enabled_profiles(paths)
     _ensure_private_dir(paths.profile_registry)
     new_hash = atomic_write_private(dest, rendered_text, mode=0o600)
-    if write_state:
-        if state.get("release_dir") == str(paths.releases_dir / rel.name):
-            state["release_dir"] = str(rel.resolve())
-        state["rendered_config"] = {
-            "path": str(dest),
-            "sha256": new_hash,
-            "overlay": str(overlay_path) if overlay_path.is_file() else None,
-        }
-        _save_json_private(paths.state_file, state)
     return {
         "dest": str(dest),
         "sha256": new_hash,
         "mode": "0600",
-        "overlay_used": str(overlay_path) if overlay_path.is_file() else None,
+        "overlay_used": overlay,
     }
 
 
@@ -610,8 +621,9 @@ def install_toolkit(
             prev_state = _load_json(paths.state_file, {})
 
         # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
-        preflight = render_opencode_config(paths, release_dir=release_dir, dry_run=True, force=force)
-        for perr in validate_v2_policies((preflight.get("redacted_preview") or {}).get("policies")):
+        merged, overlay = _prepare_render(paths, release_dir, prev_state, force=force)
+        rendered_text = json.dumps(merged, indent=2) + "\n"
+        for perr in validate_v2_policies((redact_value(merged) or {}).get("policies")):
             warnings.append(f"Invalid OpenCode V2 policy: {perr}")
 
         profiles = _enabled_profiles(paths)
@@ -642,12 +654,22 @@ def install_toolkit(
         for idx, extra in enumerate(extra_backup_paths or []):
             entries.append(_snapshot_target(extra, backup_root, f"__extra__/{idx}/{extra.name}"))
 
+        applied = {rel: {"kind": "symlink", "link_target": str(target)} for rel, target in planned.items()}
+        applied["__toolkit__/current"] = {"kind": "symlink", "link_target": str(release_dir)}
+        applied["opencode.json"] = {"kind": "file", "mode": 0o600, "sha256": sha256_bytes(rendered_text.encode("utf-8"))}
+        for entry in entries:
+            rel = entry["rel_key"]
+            if rel in prev_links and rel not in planned and entry["kind"] == "symlink":
+                applied[rel] = {"kind": "absent"}
+        before = {entry["rel_key"]: entry for entry in entries}
+
         backup_manifest = {
             "backup_id": backup_id,
             "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "previous_release_id": prev_state.get("release_id"),
             "previous_state": prev_state,
             "opencode_config_dir": str(paths.opencode_config_dir.resolve()),
+            "applied": applied,
             "entries": entries,
         }
         atomic_write_private(
@@ -661,28 +683,31 @@ def install_toolkit(
             _save_json_private(paths.state_file, dict(prev_state, pending_install_backup=backup_id))
         try:
             # Switch current pointer atomically
+            _require_snapshot_match(before["__toolkit__/current"])
             _atomic_symlink(release_dir, paths.current_link)
 
             # Remove previously managed links no longer in the new release
             for old_rel in sorted(set(prev_links.keys()) - set(planned.keys())):
-                old_target = paths.opencode_config_dir / old_rel
-                if old_target.is_symlink():
-                    old_target.unlink()
+                if old_rel in applied:
+                    _require_snapshot_match(before[old_rel])
+                    (paths.opencode_config_dir / old_rel).unlink()
 
             # Apply new managed symlinks
             paths.opencode_config_dir.mkdir(parents=True, exist_ok=True)
             for rel_key, link_target in planned.items():
                 dest = paths.opencode_config_dir / rel_key
+                _require_snapshot_match(before[rel_key])
                 if dest.is_dir() and not dest.is_symlink():
                     shutil.rmtree(dest)
-                elif dest.exists() or dest.is_symlink():
-                    dest.unlink()
-                _atomic_symlink(link_target, dest)
+                if before[rel_key]["kind"] in ("absent", "dir"):
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.symlink_to(link_target)
+                else:
+                    _atomic_symlink(link_target, dest)
 
             # Render opencode.json atomically with 0600 (defer state write to final transaction step)
-            render_info = render_opencode_config(
-                paths, release_dir=release_dir, force=force, write_state=False
-            )
+            _require_snapshot_match(before["opencode.json"])
+            render_info = _publish_render(paths, rendered_text, overlay)
 
             new_state = {
                 "schema_version": 1,
@@ -704,7 +729,7 @@ def install_toolkit(
             try:
                 # A link may already target the new release while state still describes the old one.
                 _validate_backup_entries(backup_manifest, backup_root)
-                _restore_install_backup(paths, backup_manifest, backup_root)
+                _restore_install_backup(paths, backup_manifest, backup_root, recovering=True)
             except Exception:
                 pass
             raise
@@ -719,25 +744,27 @@ def install_toolkit(
         }
 
 
-def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
+def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool = False) -> None:
     target = Path(entry["path"])
     kind = entry["kind"]
+    if recovering and not target.is_symlink() and target.is_dir():
+        raise RuntimeError(f"Recovery will not overwrite a directory: {target}")
 
     if kind == "absent":
         if target.is_symlink() or target.is_file():
             target.unlink()
-        elif target.is_dir():
+        elif not recovering and target.is_dir():
             shutil.rmtree(target)
         return
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if kind == "symlink":
-        if target.is_dir() and not target.is_symlink():
+        if not recovering and target.is_dir() and not target.is_symlink():
             shutil.rmtree(target)
         _atomic_symlink(Path(entry["link_target"]), target)
     elif kind == "file":
         src = backup_root / "files" / entry["rel_key"]
-        if target.is_dir() and not target.is_symlink():
+        if not recovering and target.is_dir() and not target.is_symlink():
             shutil.rmtree(target)
         fd, tmp_name = tempfile.mkstemp(prefix=".restore-", dir=str(target.parent))
         os.close(fd)
@@ -757,7 +784,7 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path) -> None:
             shutil.copytree(src, stage, symlinks=True)
             if target.is_symlink() or target.is_file():
                 target.unlink()
-            elif target.is_dir():
+            elif not recovering and target.is_dir():
                 shutil.rmtree(target)
             os.replace(stage, target)
         finally:
@@ -783,17 +810,7 @@ def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> Non
             expected_links = entry.get("tree_symlinks")
             if expected_files is None or expected_links is None:
                 raise RuntimeError(f"Corrupted backup: missing recursive tree checksums for {src}")
-            actual_files: dict[str, str] = {}
-            actual_links: dict[str, str] = {}
-            for root_s, dirs, files in os.walk(src, followlinks=False):
-                root_p = Path(root_s)
-                for name in sorted(dirs) + sorted(files):
-                    p = root_p / name
-                    rel = p.relative_to(src).as_posix()
-                    if p.is_symlink():
-                        actual_links[rel] = os.readlink(p)
-                    elif p.is_file():
-                        actual_files[rel] = sha256_file(p)
+            actual_files, actual_links = _tree_checksums(src)
             if actual_files != expected_files:
                 raise RuntimeError(f"Corrupted backup: directory file tree mismatch for {src}")
             if actual_links != expected_links:
@@ -801,6 +818,24 @@ def _validate_backup_entries(manifest: dict[str, Any], backup_root: Path) -> Non
         elif kind == "symlink":
             if not entry.get("link_target"):
                 raise RuntimeError(f"Corrupted backup: missing link_target for {entry.get('path')}")
+
+
+def _matches_snapshot(path: Path, snapshot: dict[str, Any]) -> bool:
+    kind = snapshot["kind"]
+    if kind == "absent":
+        return not os.path.lexists(path)
+    if path.is_symlink():
+        return kind == "symlink" and os.readlink(path) == snapshot["link_target"]
+    if kind == "file" and path.is_file():
+        return stat.S_IMODE(path.stat().st_mode) == snapshot["mode"] and sha256_file(path) == snapshot["sha256"]
+    if kind == "dir" and path.is_dir():
+        return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"])
+    return False
+
+
+def _require_snapshot_match(entry: dict[str, Any], expected: dict[str, Any] | None = None) -> None:
+    if not _matches_snapshot(Path(entry["path"]), entry if expected is None else expected):
+        raise RuntimeError(f"Toolkit will not overwrite a path changed outside the install: {entry['path']}")
 
 
 def rollback_toolkit(paths: ToolkitPaths, backup_id: str | None = None) -> dict[str, Any]:
@@ -838,34 +873,104 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
     _validate_backup_entries(manifest, backup_root)
     _validate_rollback_destinations(paths, manifest)
 
-    # Remove any currently managed links that were not in the snapshot
-    snap_paths = {e["path"] for e in manifest["entries"]}
-    for rel_key in (state.get("managed_links") or {}):
-        p = paths.opencode_config_dir / rel_key
-        if str(p) not in snap_paths and p.is_symlink():
-            p.unlink()
-
-    _restore_install_backup(paths, manifest, backup_root)
-    return {"rolled_back_to": bid, "restored_entries": len(manifest["entries"])}
+    if not pending:
+        _validate_profile_rollback(paths, manifest, backup_root)
+        # A deliberate rollback may remove links managed by a later completed install.
+        snap_paths = {e["path"] for e in manifest["entries"]}
+        for rel_key in (state.get("managed_links") or {}):
+            p = paths.opencode_config_dir / rel_key
+            if str(p) not in snap_paths and p.is_symlink():
+                p.unlink()
+    restored = _restore_install_backup(paths, manifest, backup_root, recovering=bool(pending))
+    return {"rolled_back_to": bid, "restored_entries": restored}
 
 
 def _validate_rollback_destinations(paths: ToolkitPaths, manifest: dict[str, Any]) -> None:
-    config_dir = str(paths.opencode_config_dir.resolve())
-    if manifest.get("opencode_config_dir", config_dir) != config_dir:
+    config_dir = paths.opencode_config_dir.resolve()
+    if manifest.get("opencode_config_dir", str(config_dir)) != str(config_dir):
         raise RuntimeError("Rollback backup belongs to a different OpenCode config directory.")
-    config_path = str(paths.opencode_config_dir / "opencode.json")
-    if [entry["path"] for entry in manifest["entries"] if entry["rel_key"] == "opencode.json"] != [config_path]:
-        raise RuntimeError("Rollback backup belongs to a different OpenCode config directory.")
-
-
-def _restore_install_backup(paths: ToolkitPaths, manifest: dict[str, Any], backup_root: Path) -> None:
+    seen = set()
     for entry in manifest["entries"]:
-        _restore_entry(entry, backup_root)
+        rel = entry["rel_key"]
+        if rel.startswith("__extra__/"):
+            continue
+        if rel in seen:
+            raise RuntimeError(f"Duplicate managed path in rollback backup: {rel}")
+        seen.add(rel)
+        if rel == "__toolkit__/current":
+            target = paths.current_link
+        else:
+            if not Path(rel).parts or Path(rel).is_absolute() or ".." in Path(rel).parts:
+                raise RuntimeError(f"Invalid managed path in rollback backup: {rel}")
+            _assert_safe_parent(config_dir, rel)
+            target = config_dir / rel
+        archived = Path(entry["path"])
+        if archived.parent.resolve() / archived.name != target:
+            raise RuntimeError("Rollback backup belongs to a different OpenCode config directory or installation.")
+        entry["path"] = str(target)
+    if not {"opencode.json", "__toolkit__/current"} <= seen:
+        raise RuntimeError("Rollback backup is missing the OpenCode config or current release snapshot.")
+
+
+def _validate_profile_rollback(paths: ToolkitPaths, manifest: dict[str, Any], backup_root: Path) -> None:
+    profiles = _enabled_profiles(paths)
+    if not profiles:
+        return
+    entries = {entry["rel_key"]: entry for entry in manifest["entries"]}
+    message = "This backup cannot expose the selected profiles. Disable those profiles before rolling back."
+    config = entries["opencode.json"]
+    if config["kind"] != "file":
+        raise RuntimeError(message)
+    sources = load_jsonc(backup_root / "files" / "opencode.json").get("skills")
+    if not isinstance(sources, list) or str(paths.profile_registry) not in sources:
+        raise RuntimeError(message)
+    current = entries["__toolkit__/current"]
+    if current["kind"] != "symlink":
+        raise RuntimeError(message)
+    release_id = (manifest.get("previous_state") or {}).get("release_id")
+    if not isinstance(release_id, str) or Path(release_id).name != release_id or release_id in ("", ".", ".."):
+        raise RuntimeError(message)
+    release = paths.releases_dir.resolve() / release_id
+    trusted_targets = (str(release), str(paths.releases_dir / release_id))
+    if current["link_target"] not in trusted_targets or release.is_symlink() or not release.is_dir():
+        raise RuntimeError(message)
+    try:
+        _installation_profile_skills(release, profiles)
+    except (RuntimeError, ValueError) as exc:
+        raise RuntimeError(message) from exc
+
+
+def _restore_install_backup(
+    paths: ToolkitPaths, manifest: dict[str, Any], backup_root: Path, *, recovering: bool,
+) -> int:
+    entries = manifest["entries"]
+    if recovering:
+        applied = manifest.get("applied")
+        if not isinstance(applied, dict):
+            raise RuntimeError("The interrupted install has no verified record of its intended changes.")
+        changed = []
+        for entry in entries:
+            expected = applied.get(entry["rel_key"])
+            if expected is not None and not _matches_snapshot(Path(entry["path"]), entry):
+                _require_snapshot_match(entry, expected)
+                changed.append(entry)
+        entries = changed
+    for entry in entries:
+        if recovering:
+            expected = applied[entry["rel_key"]]
+            _require_snapshot_match(entry, expected)
+            if expected["kind"] == "absent":
+                # The install only removes stale managed symlinks. Never clobber a newly
+                # created destination when restoring one.
+                Path(entry["path"]).symlink_to(entry["link_target"])
+                continue
+        _restore_entry(entry, backup_root, recovering=recovering)
     prev_state = manifest.get("previous_state") or {}
     if prev_state:
         _save_json_private(paths.state_file, prev_state)
     else:
         paths.state_file.unlink(missing_ok=True)
+    return len(entries)
 
 
 def uninstall_toolkit(paths: ToolkitPaths, *, detach_all: bool = False) -> dict[str, Any]:

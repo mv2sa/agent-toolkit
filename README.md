@@ -75,8 +75,11 @@ Toolkit stores the selection in its private skill registry and registers it as
 an explicit OpenCode `skills` source. OpenCode uses one definition per skill ID.
 An explicit source takes precedence over a checkout skill of the same ID;
 Toolkit's two scopes point to the same definition. `toolkit doctor` reports
-unmanaged duplicate IDs. Rollback preserves your selection and restores the
-previous release's definitions. Uninstall clears the installation selection.
+unmanaged duplicate IDs, including those in configured local sources. It does
+not fetch HTTP skill catalogs for offline verification. Rollback restores the
+previous release's definitions and keeps your selection when that release
+supports it. Disable incompatible selections before rollback. Uninstall clears
+the installation selection.
 
 ## Lead a roadmap
 
