@@ -2232,31 +2232,25 @@ def test_check_delivery_state_security_and_edge_cases(tmp_path: Path, monkeypatc
     assert any("not a directory" in e for e in missing_res["errors"])
 
 
-def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
+def test_benchmark_upkeep_scope_a_inventory_docs_and_split_mapping():
     from lib.toolkit.benchmark_upkeep import build_benchmark_upkeep_report
 
     doc = (REPO_ROOT / "docs" / "BENCHMARK_UPKEEP.md").read_text(encoding="utf-8")
     for required in (
         "benchmark-upkeep",
+        "inventory and safe decoding",
         "Development and upkeep",
-        "Inference",
         "Frequency",
         "Last decision informed",
-        "Regressions caught",
-        "Estimated savings",
-        "keep_evidence",
-        "reassess_bounded",
-        "assess_suite",
-        "freeze_evidence",
-        "needs_decision_link",
-        "suite_disposition = \"freeze\"",
-        "advisory",
-        "Git revision",
-        "shallow",
-        "partial",
+        "Suite disposition metadata",
+        "Delivery split",
+        "Scope A",
+        "Scope B",
+        "Outstanding review-finding mapping",
+        "Gaia",
+        "regression",
         "Python 3.11",
-        "counts",
-        "minutes",
+        "shallow",
         "unknown",
         "dashboard",
         "manual ledger",
@@ -2269,16 +2263,14 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
     runbook = (REPO_ROOT / "benchmarks" / "RUNBOOK.md").read_text(encoding="utf-8")
     for text in (readme, ledger, backlog, runbook):
         assert "toolkit benchmark-upkeep" in text
-    assert "docs/BENCHMARK_UPKEEP.md" in readme or "BENCHMARK_UPKEEP.md" in readme
-    assert "BENCHMARK_UPKEEP.md" in backlog and "BENCHMARK_UPKEEP.md" in runbook
-    assert "lean-delegation" in doc and "research-skills" in doc
-    assert "issue-44-scope-guidance" in doc
+    assert "BENCHMARK_UPKEEP.md" in readme
+    assert "BENCHMARK_UPKEEP.md" in ledger and "BENCHMARK_UPKEEP.md" in backlog and "BENCHMARK_UPKEEP.md" in runbook
 
     report = build_benchmark_upkeep_report(REPO_ROOT)
     assert report["scope"]["live_calls"] == "none"
     assert report["scope"]["manual_entry_required"] is False
     assert report["scope"]["unknowns_are_null_not_zero"] is True
-    assert report["scope"]["recommendations_advisory"] is True
+    assert "follow-up" in report["scope"]["follow_up_scope"]
     assert report["scope"]["revision"] == subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
     ).strip()
@@ -2287,23 +2279,12 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
     families = {entry["id"]: entry for entry in report["families"]}
     reports = {entry["id"]: entry for entry in report["reports"]}
     for entry in report["families"]:
-        for field in (
-            "frequency",
-            "development_upkeep",
-            "inference",
-            "last_decision_informed",
-            "regressions_caught",
-            "estimated_savings",
-            "disposition",
-        ):
+        for field in ("frequency", "development_upkeep", "decisions", "last_decision_informed", "suite_disposition"):
             assert field in entry, f"family {entry['id']} missing {field}"
         assert entry["development_upkeep"]["active_agent_effort"]["status"] == "unknown"
         assert entry["development_upkeep"]["active_agent_effort"]["minutes"] is None
-        assert entry["disposition"]["advisory"] is True
-        if entry["disposition"]["action"] == "freeze_evidence":
-            assert entry["decision"].get("suite_disposition") == "freeze"
-            assert entry["suite_disposition"]["value"] == "freeze"
-            assert entry["suite_disposition"]["source"]
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in entry
     for entry in report["reports"]:
         for relative in entry["paths"].values():
             if relative:
@@ -2311,31 +2292,13 @@ def test_benchmark_upkeep_docs_and_dispositions_match_committed_evidence():
         linked = entry["decision"]["qualification_decisions"]
         for item in linked:
             assert item["state"] in {"qualified", "experimental", "maintainer_exception", "rejected", "retired"}
-        assert entry["disposition"]["advisory"] is True
-        if entry["disposition"]["action"] == "freeze_evidence":
-            assert entry["decision"]["suite_disposition"]["value"] == "freeze"
-            assert entry["decision"]["suite_disposition"]["source"]
+        for removed in ("inference", "regressions_caught", "estimated_savings", "disposition"):
+            assert removed not in entry
     family_runs = [run for family in report["families"] for run in family["runs"]]
     assert len(family_runs) == len(report["reports"])
     assert set(family_runs) == set(reports)
-
-    for family_id in ("lean-delegation", "research-skills"):
-        assert families[family_id]["disposition"]["action"] == "assess_suite"
-    for family_id in (
-        "explicit-leadership",
-        "ui-clarity",
-        "documentation-tool-overhead",
-        "study/docs-access",
-    ):
-        assert families[family_id]["disposition"]["action"] == "reassess_bounded"
-    assert families["issue-44-scope-guidance"]["disposition"]["action"] == "needs_decision_link"
-    assert families["study/review-checklist"]["disposition"]["action"] == "keep_evidence"
-    assert reports["reviewer-unbounded-eval"]["disposition"]["action"] == "keep_evidence"
-    assert reports["ui-clarity/copy-pass-study"]["family"] == "ui-clarity"
-
-    totals = report["totals"]
-    known = set(totals["inference"]["unknown_cost_reports"])
-    assert not (known & set(totals["inference"]["explicit_zero_cost_reports"]))
-    assert "ui-clarity" in known and "issue-44-scope-guidance" in known
-    assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
-    assert totals["estimated_savings"]["known_reports"] + totals["estimated_savings"]["unknown_reports"] == totals["reports"]
+    assert families["lean-delegation"]["last_decision_informed"]["states"] == ["rejected"]
+    assert families["research-skills"]["last_decision_informed"]["states"] == ["rejected"]
+    assert reports["reviewer-unbounded-eval"]["decision"]["qualification_decisions"]
+    assert reports["issue-44-scope-guidance"]["last_decision_informed"]["status"] == "unknown"
+    assert "accounting" in doc.lower() and "recommendation" in doc.lower()
