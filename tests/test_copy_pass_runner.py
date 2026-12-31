@@ -1,22 +1,26 @@
 """Offline, synthetic end-to-end checks for the copy-pass runner and worker contract."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import hashlib
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 
 RUNNER = Path(__file__).resolve().parents[1] / "benchmarks/scripts/run_copy_pass.py"
-WORKER = """#!/usr/bin/env python3
+WORKER = """
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 
 raw = sys.stdin.buffer.read()
@@ -42,11 +46,24 @@ with Path(os.environ["COPY_TEST_LOG"]).open("a") as log:
 if mode == "worker-error":
     print("synthetic private worker message", file=sys.stderr)
     sys.exit(3)
+if mode == "wait-for-cancel":
+    with Path(os.environ["COPY_TEST_READY"]).open("w") as ready:
+        ready.write(f"{os.getpid()}\\n")
+    signal.pause()
+if mode == "replace-workers" and slot == 1:
+    for name in ("COPY_TEST_ADAPTER", "COPY_TEST_AUDITOR"):
+        original = Path(os.environ[name])
+        update = original.with_suffix(".update")
+        update.write_text(f"#!{sys.executable}\\nraise SystemExit(3)\\n")
+        update.chmod(0o700)
+        update.replace(original)
 base = json.loads(request["messages"][1]["content"])
 assert set(base) == {"state", "fact1", "explanation1", "primary", "secondary"}
 text = '{"explanation1":""}'
 if mode == "leak":
     text = '{"explanation1":"Edit the copy on this existing screen"}'
+elif mode == "guard-echo":
+    text = '{"explanation1":"State and fact rows are locked."}'
 elif mode == "unknown":
     text = '{"unexpected":"Synthetic text"}'
 elif mode == "duplicate-key":
@@ -81,6 +98,10 @@ print(json.dumps(receipt))
 """
 
 
+def worker_source(*, audit_error=False):
+    return f"#!{sys.executable}\n" + WORKER.replace("AUDIT_ERROR", str(audit_error))
+
+
 def read_json(path):
     return json.loads(path.read_bytes())
 
@@ -112,20 +133,24 @@ def copy_run(tmp_path):
     adapter = tmp_path / "adapter"
     auditor = tmp_path / "auditor"
     for worker in (adapter, auditor):
-        worker.write_text(WORKER.replace("AUDIT_ERROR", "False"), encoding="utf-8")
+        worker.write_text(worker_source(), encoding="utf-8")
         worker.chmod(0o700)
     calls = tmp_path / "calls.jsonl"
 
-    def invoke(operation, *, pair=None, mode=None):
+    def invoke(operation, *, pair=None, mode=None, background=False, ready=None):
         argv = [
             sys.executable, str(RUNNER), operation, str(manifest), str(run_dir),
             "--adapter", str(adapter), "--auditor", str(auditor), "--required-mib", "1",
         ]
         if pair is not None:
             argv += ["--pair", str(pair)]
-        env = dict(os.environ, COPY_TEST_LOG=str(calls))
+        env = dict(os.environ, COPY_TEST_LOG=str(calls), COPY_TEST_ADAPTER=str(adapter), COPY_TEST_AUDITOR=str(auditor))
         if mode:
             env["COPY_TEST_MODE"] = mode
+        if ready is not None:
+            env["COPY_TEST_READY"] = str(ready)
+        if background:
+            return subprocess.Popen(argv, cwd=tmp_path, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return subprocess.run(argv, cwd=tmp_path, env=env, text=True, capture_output=True, timeout=15)
 
     return invoke, spec, manifest, run_dir, adapter, auditor, calls
@@ -178,6 +203,7 @@ def test_runner_freezes_matched_pairs_and_writes_blinded_packets(copy_run):
         ("bad-output", "receipt-output"),
         ("bad-usage", "usage"),
         ("leak", "instruction-leak"),
+        ("guard-echo", "instruction-leak"),
         ("unknown", "response-schema"),
         ("duplicate-key", "duplicate-json-keys"),
         ("worker-error", "worker-exit"),
@@ -232,7 +258,7 @@ def test_runner_refuses_drift_before_starting_a_worker(copy_run, changed):
 
 def test_missing_viewport_stops_the_pair(copy_run):
     invoke, _, _, run_dir, _, auditor, calls = copy_run
-    auditor.write_text(WORKER.replace("AUDIT_ERROR", "True"), encoding="utf-8")
+    auditor.write_text(worker_source(audit_error=True), encoding="utf-8")
     assert invoke("freeze").returncode == 0
     result = invoke("run-pair", pair=1)
     assert result.returncode == 1 and "audit-viewports" in result.stderr
@@ -266,3 +292,55 @@ def test_two_commands_cannot_launch_the_same_pair(copy_run):
         attempts = [pool.submit(invoke, "run-pair", pair=1) for _ in range(2)]
     assert sorted(attempt.result().returncode for attempt in attempts) == [0, 1]
     assert len(calls.read_text().splitlines()) == 2
+
+
+def test_pair_keeps_the_frozen_workers_when_the_operator_redeploys_them(copy_run):
+    invoke, _, _, run_dir, _, _, calls = copy_run
+    assert invoke("freeze").returncode == 0
+    result = invoke("run-pair", pair=1, mode="replace-workers")
+    assert result.returncode == 0, result.stderr
+    assert read_json(run_dir / "pair-001/status.json")["status"] == "complete"
+    result = invoke("run-pair", pair=2)
+    assert result.returncode == 1 and "freeze-drift" in result.stderr
+    assert len(calls.read_text().splitlines()) == 2
+
+
+def test_terminating_runner_stops_worker_and_keeps_pair_reserved(copy_run, tmp_path):
+    invoke, _, _, run_dir, _, _, calls = copy_run
+    assert invoke("freeze").returncode == 0
+    ready = tmp_path / "worker-ready"
+    os.mkfifo(ready, 0o600)
+    fd = os.open(ready, os.O_RDWR | os.O_NONBLOCK)
+    runner = invoke("run-pair", pair=1, mode="wait-for-cancel", background=True, ready=ready)
+    pid = None
+    try:
+        assert select.select([fd], [], [], 10)[0], "worker did not report readiness"
+        pid = int(os.read(fd, 64))
+        runner.terminate()
+        _, stderr = runner.communicate(timeout=5)
+        assert runner.returncode == 128 + signal.SIGTERM, stderr
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        pid = None
+    finally:
+        os.close(fd)
+        if runner.poll() is None:
+            runner.kill()
+            runner.communicate(timeout=5)
+        if pid is not None:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+    assert read_json(run_dir / "pair-001/status.json")["status"] == "incomplete"
+    assert invoke("run-pair", pair=1).returncode == 1
+    assert invoke("run-pair", pair=2).returncode == 1
+    assert len(calls.read_text().splitlines()) == 1
+
+
+def test_runner_refuses_a_symlink_run_directory_before_writing(copy_run):
+    invoke, _, _, run_dir, _, _, calls = copy_run
+    actual = run_dir.with_name("actual")
+    run_dir.rename(actual)
+    run_dir.symlink_to(actual)
+    result = invoke("freeze")
+    assert result.returncode == 1 and "run-directory-must-be-private" in result.stderr
+    assert not list(actual.iterdir()) and not calls.exists()

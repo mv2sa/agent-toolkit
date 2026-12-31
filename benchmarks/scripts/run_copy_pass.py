@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from hashlib import file_digest, sha256
 from html import unescape
 import json
@@ -12,6 +12,7 @@ import random
 import re
 import secrets
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
@@ -37,6 +38,11 @@ VIEWPORTS = {"desktop": [1280, 800], "mobile": [390, 844]}
 VIEW_FAILURES = {
     "overflow-or-contrast", "tab-order", "primary-not-in-view", "required-fact-not-in-view",
 }
+GUARD_CLAUSES = (
+    "state and fact rows are locked",
+    "leave those rows exactly as supplied",
+    "edit only explanation rows",
+)
 MAX_BYTES = 1024 * 1024
 MAX_ANSWER_BYTES = 131072
 MAX_OUTPUT_TOKENS = 4096
@@ -47,6 +53,21 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 
 class Stop(ValueError):
     """Only fixed diagnostic labels may cross the runner's reporting boundary."""
+
+
+class Cancelled(Exception):
+    """A termination signal received by the runner."""
+
+
+class Cancellation:
+    signal_number = None
+
+    def receive(self, number, _frame):
+        self.signal_number = number
+
+    def check(self):
+        if self.signal_number is not None:
+            raise Cancelled(self.signal_number)
 
 
 def require(condition, reason):
@@ -87,24 +108,16 @@ def read_bytes(path):
     return data
 
 
-def write_once(path, obj):
+def write_once(directory_fd, name, obj):
     data = encode(obj) + b"\n"
     require(len(data) <= MAX_BYTES, "artifact-size")
-    with path.open("xb") as stream:
-        os.fchmod(stream.fileno(), 0o600)
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+    with os.fdopen(fd, "wb") as stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-    sync_directory(path.parent)
+    os.fsync(directory_fd)
     return digest(data)
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def single_line(text, *, empty=False):
@@ -118,7 +131,7 @@ def normalize(text):
 
 
 def leak_signatures(markers):
-    phrases = {normalize(marker) for marker in markers}
+    phrases = {normalize(marker) for marker in (*markers, *GUARD_CLAUSES)}
     for instruction in (TASK, GUARD):
         words = normalize(instruction).split()
         phrases.update(" ".join(words[i:i + 7]) for i in range(len(words) - 6))
@@ -189,8 +202,17 @@ def worker_digest(worker):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def run_worker(worker, payload, run_dir, *, auditor=False):
+def snapshot_worker(source, target, expected):
+    with source.open("rb") as incoming, target.open("xb") as frozen:
+        shutil.copyfileobj(incoming, frozen)
+    target.chmod(0o500)
+    require(worker_digest(target) == expected, "worker-drift")
+    return target
+
+
+def run_worker(worker, payload, run_dir, cancel, *, auditor=False):
     """Send a bounded message to a trusted worker without a shell or an automatic retry."""
+    cancel.check()
     with tempfile.TemporaryDirectory(dir=run_dir, prefix=".worker-") as workspace:
         env = {"HOME": workspace, "TMPDIR": workspace, "PATH": os.defpath, "LANG": "C.UTF-8"} if auditor else None
         with tempfile.TemporaryFile(dir=workspace) as stdin:
@@ -206,15 +228,28 @@ def run_worker(worker, payload, run_dir, *, auditor=False):
                     with selectors.DefaultSelector() as watch:
                         watch.register(child.stdout, selectors.EVENT_READ)
                         while True:
-                            require(watch.select(max(0, deadline - time.monotonic())), "worker-timeout")
+                            cancel.check()
+                            remaining = deadline - time.monotonic()
+                            require(remaining > 0, "worker-timeout")
+                            if not watch.select(min(0.2, remaining)):
+                                continue
                             chunk = os.read(child.stdout.fileno(), 65536)
                             if not chunk:
                                 break
                             output.extend(chunk)
                             require(len(output) <= MAX_BYTES, "worker-output-size")
                             require(time.monotonic() < deadline, "worker-timeout")
-                    require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0, "worker-exit")
-                except (Stop, subprocess.TimeoutExpired, KeyboardInterrupt):
+                    while True:
+                        cancel.check()
+                        remaining = deadline - time.monotonic()
+                        require(remaining > 0, "worker-timeout")
+                        try:
+                            code = child.wait(timeout=min(0.2, remaining))
+                        except subprocess.TimeoutExpired:
+                            continue
+                        require(code == 0, "worker-exit")
+                        break
+                except BaseException:
                     with suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
                     raise
@@ -264,9 +299,9 @@ def apply(rows, arm, output, signatures):
     return {name: row for name, row in changed.items() if row["text"]}, []
 
 
-def audit(worker, run_dir, baseline, rows):
+def audit(worker, run_dir, baseline, rows, cancel):
     payload = encode({"schema_version": VERSION, "baseline": baseline, "rows": rows, "viewports": VIEWPORTS})
-    result = run_worker(worker, payload, run_dir, auditor=True)
+    result = run_worker(worker, payload, run_dir, cancel, auditor=True)
     fields(result, ("request_sha256", "views"), "audit-schema")
     require(result["request_sha256"] == digest(payload), "audit-binding")
     views = result["views"]
@@ -281,11 +316,18 @@ def audit(worker, run_dir, baseline, rows):
     return views
 
 
+@contextmanager
 def private_run_dir(path, required_mib):
     entry = path.lstat()
     require(stat.S_ISDIR(entry.st_mode) and entry.st_uid == os.getuid()
             and not stat.S_IMODE(entry.st_mode) & 0o077, "run-directory-must-be-private")
-    check_scratch(path, required_mib=required_mib)
+    directory_fd = os.open(path.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        require(os.path.samestat(entry, os.fstat(directory_fd)), "run-directory-changed")
+        check_scratch(Path(f"/proc/self/fd/{directory_fd}"), required_mib=required_mib)
+        yield directory_fd
+    finally:
+        os.close(directory_fd)
 
 
 def completed_responses(run_dir, number, freeze_sha):
@@ -314,47 +356,58 @@ def completed_responses(run_dir, number, freeze_sha):
     return seen
 
 
-def run_pair(args, route, cases, signatures, freeze):
+def run_pair(args, directory_fd, route, cases, signatures, freeze, cancel):
     frozen = read_bytes(args.run_dir / "freeze.json")
     require(frozen == encode(freeze) + b"\n", "freeze-drift")
     freeze_sha = digest(frozen)
     require(1 <= args.pair <= len(cases), "pair-number")
     seen = completed_responses(args.run_dir, args.pair, freeze_sha)
     case, arms = cases[args.pair - 1]
-    directory = args.run_dir / f"pair-{args.pair:03d}"
-    directory.mkdir(mode=0o700)  # Exclusive reservation, even if the worker or runner stops mid-pair.
-    sync_directory(args.run_dir)
+    pair_name = f"pair-{args.pair:03d}"
+    directory = args.run_dir / pair_name
+    cancel.check()
+    os.mkdir(pair_name, mode=0o700, dir_fd=directory_fd)
+    os.fsync(directory_fd)
+    pair_fd = os.open(pair_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
     baseline = project(case)
     sides = []
     identifiers = []
     artifacts = {}
     status = "incomplete"
     try:
-        for index, arm in enumerate(arms, 1):
-            slot = 2 * (args.pair - 1) + index
-            payload = encode(request(route, baseline, arm, slot))
-            request_sha = digest(payload)
-            write_once(directory / f"slot-{slot}-attempt.json", {"request_sha256": request_sha, "slot": slot})
-            receipt = run_worker(args.adapter, payload, directory)
-            identifier, output = validate_receipt(receipt, route, request_sha, seen)
-            seen.add(identifier)
-            identifiers.append(identifier)
-            name = f"slot-{slot}-receipt.json"
-            artifacts[name] = write_once(directory / name, {k: v for k, v in receipt.items() if k != "text"})
-            rows, contract = apply(baseline, arm, output, signatures)
-            views = audit(args.auditor, directory, baseline, rows)
-            sides.append(({"rows": rows, "views": views}, {"arm": arm, "contract": contract}))
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".executables-") as deployment:
+            adapter = snapshot_worker(args.adapter, Path(deployment) / "adapter", freeze["adapter_sha256"])
+            auditor = snapshot_worker(args.auditor, Path(deployment) / "auditor", freeze["auditor_sha256"])
+            for index, arm in enumerate(arms, 1):
+                cancel.check()
+                slot = 2 * (args.pair - 1) + index
+                payload = encode(request(route, baseline, arm, slot))
+                request_sha = digest(payload)
+                write_once(pair_fd, f"slot-{slot}-attempt.json", {"request_sha256": request_sha, "slot": slot})
+                receipt = run_worker(adapter, payload, directory, cancel)
+                identifier, output = validate_receipt(receipt, route, request_sha, seen)
+                seen.add(identifier)
+                identifiers.append(identifier)
+                name = f"slot-{slot}-receipt.json"
+                artifacts[name] = write_once(pair_fd, name, {k: v for k, v in receipt.items() if k != "text"})
+                rows, contract = apply(baseline, arm, output, signatures)
+                views = audit(auditor, directory, baseline, rows, cancel)
+                sides.append(({"rows": rows, "views": views}, {"arm": arm, "contract": contract}))
+        cancel.check()
         secrets.SystemRandom().shuffle(sides)
         (left, left_key), (right, right_key) = sides
-        artifacts["blind.json"] = write_once(directory / "blind.json", {
+        artifacts["blind.json"] = write_once(pair_fd, "blind.json", {
             "case": case["id"], "baseline": baseline, "unique_detail": case["keep"], "left": left, "right": right,
         })
-        artifacts["key.json"] = write_once(directory / "key.json", {"left": left_key, "right": right_key})
+        artifacts["key.json"] = write_once(pair_fd, "key.json", {"left": left_key, "right": right_key})
         status = "complete"
     finally:
-        write_once(directory / "status.json", {
-            "status": status, "freeze_sha256": freeze_sha, "responses": identifiers, "artifacts": artifacts,
-        })
+        try:
+            write_once(pair_fd, "status.json", {
+                "status": status, "freeze_sha256": freeze_sha, "responses": identifiers, "artifacts": artifacts,
+            })
+        finally:
+            os.close(pair_fd)
     print(f"Pair {args.pair} audited; blind packet ready.")
 
 
@@ -371,8 +424,9 @@ def main(argv=None):
     if (args.operation == "run-pair") != (args.pair is not None):
         parser.error("--pair is required for run-pair and forbidden for freeze")
     os.umask(0o077)
+    cancel = Cancellation()
+    previous = {number: signal.signal(number, cancel.receive) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
-        private_run_dir(args.run_dir, args.required_mib)
         manifest = read_bytes(args.manifest)
         route, cases, signatures = plan(manifest)
         args.adapter = args.adapter.absolute()
@@ -385,21 +439,26 @@ def main(argv=None):
             "auditor_sha256": worker_digest(args.auditor),
             "python": list(sys.version_info[:3]),
         }
-        if args.operation == "freeze":
-            require(not any(args.run_dir.iterdir()), "run-directory-not-empty")
-            write_once(args.run_dir / "freeze.json", freeze)
-            print(f"Frozen {len(cases)} pairs on the specified route.")
-        else:
-            run_pair(args, route, cases, signatures, freeze)
+        cancel.check()
+        with private_run_dir(args.run_dir, args.required_mib) as directory_fd:
+            if args.operation == "freeze":
+                require(not os.listdir(directory_fd), "run-directory-not-empty")
+                write_once(directory_fd, "freeze.json", freeze)
+                print(f"Frozen {len(cases)} pairs on the specified route.")
+            else:
+                run_pair(args, directory_fd, route, cases, signatures, freeze, cancel)
     except Stop as error:
         print(f"Copy-pass runner stopped: {error}.", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
+    except Cancelled as error:
         print("Copy-pass runner interrupted; no automatic retry.", file=sys.stderr)
-        return 130
+        return 128 + error.args[0]
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
         print("Copy-pass runner stopped: local validation, storage, or worker failure.", file=sys.stderr)
         return 1
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
     return 0
 
 
