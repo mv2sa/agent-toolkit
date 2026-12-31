@@ -2937,6 +2937,20 @@ def test_benchmark_upkeep_snapshot_validation_history_and_crash_cases(
             "track2_trials[0].outcome must be a string",
         ),
         (
+            "summary-track1-array-arm",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track1_trials": [{"arm": ["a"]}]}', encoding="utf-8"
+            ),
+            "track1_trials[0].arm must be a string",
+        ),
+        (
+            "summary-track1-float-attempts",
+            lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
+                '{"track1_trials": [{"attempts": 1.5}]}', encoding="utf-8"
+            ),
+            "track1_trials[0].attempts must be a non-negative integer",
+        ),
+        (
             "summary-outcome-array",
             lambda r: (r / "benchmarks" / "reports" / "report-zero" / "summary.json").write_text(
                 '{"trials": [{"outcome": ["pass"]}]}', encoding="utf-8"
@@ -3549,6 +3563,14 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
                 ],
                 "arms": {"treatment": {"scored": 2}},
             },
+            "passed-only-rows-over-incomplete-arm-counts": {
+                "trials": [
+                    {"passed": True, "cost_usd": 1.0},
+                    {"passed": True, "cost_usd": 2.0},
+                    {"passed": True, "cost_usd": 3.0},
+                ],
+                "arms": {"treatment": {"total_attempts": 2, "scored": 2}},
+            },
         },
     )
     counts_build = build_benchmark_upkeep_report(counts_root)
@@ -3587,6 +3609,12 @@ def test_benchmark_upkeep_partial_costs_trials_suite_freeze_and_same_day_decisio
     assert grand_over_incomplete_arm["estimated_usd"] == 9.0
     assert grand_over_incomplete_arm["counts"] == {
         "declared": None, "attempted": 3, "valid": 3, "priced": 3,
+    }
+    passed_only = counts_reports[
+        "passed-only-rows-over-incomplete-arm-counts"
+    ]["inference"]
+    assert passed_only["counts"] == {
+        "declared": None, "attempted": 3, "valid": None, "priced": 3,
     }
 
     nested = _tiny_upkeep_root(tmp_path / "nested", {"parent": {"model": "provider/m#high"}, "parent/child": None})
@@ -3798,17 +3826,74 @@ def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_p
                     "a": {"total_combined_usd": 4.0, "valid_n": 2, "infra_errors": 0},
                 },
                 "track1_trials": [
-                    {"telemetry_ok": False},
-                    {"unpriced_models": ["provider/model"]},
+                    {"arm": "a", "telemetry_ok": False},
+                    {"arm": "a", "unpriced_models": ["provider/model"]},
                 ],
                 "track2_trials": [
-                    {"author_billed_usd": 0.5},
-                    {"author_billed_usd": 0.5},
+                    {"arm": "a", "author_billed_usd": 0.5},
+                    {"arm": "a", "author_billed_usd": 0.5},
                 ],
             },
             "track1-flags-without-track2-map": {
                 "grand_total_billed_usd": 2.0,
                 "track1_trials": [{"telemetry_ok": False}],
+            },
+            "track1-overlap-arm-row-flags": {
+                "track1_by_arm": {
+                    "a": {
+                        "total_billed_usd": 3.0, "total_attempts": 1,
+                        "telemetry_ok": False,
+                    },
+                    "b": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [{"arm": "a", "telemetry_ok": False}],
+            },
+            "track1-flagged-row-without-arm-total": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                    "b": {"total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [{"arm": "b", "telemetry_ok": False}],
+            },
+            "track1-flagged-row-without-arm-id": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [{"telemetry_ok": False}],
+            },
+            "track1-row-flags-priced-arm": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 2},
+                    "b": {"total_billed_usd": 2.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {},
+                "track1_trials": [
+                    {"arm": "a", "attempts": 2, "telemetry_ok": False},
+                ],
+            },
+            "track2-flagged-arm-author-row": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {
+                    "b": {
+                        "total_combined_usd": 4.0, "total_attempts": 1,
+                        "telemetry_ok": False,
+                    },
+                },
+                "track2_trials": [{"arm": "b", "author_billed_usd": 0.5}],
+            },
+            "track2-flagged-arm-unmatched-author-row": {
+                "track1_by_arm": {
+                    "a": {"total_billed_usd": 1.0, "total_attempts": 1},
+                },
+                "track2_by_arm": {
+                    "b": {"total_combined_usd": 4.0, "total_attempts": 1, "telemetry_ok": False},
+                },
+                "track2_trials": [{"author_billed_usd": 0.5}],
             },
         },
     )
@@ -3827,6 +3912,33 @@ def test_benchmark_upkeep_deferred_accounting_coverage_and_freeze_findings(tmp_p
     assert single_track_inf["status"] == "partial"
     assert single_track_inf["estimated_usd"] == 2.0
     assert any("track 1 trial row(s)" in note for note in single_track_inf["notes"])
+    gaia_by_arm = {
+        e["id"]: e["inference"] for e in build_benchmark_upkeep_report(gaia_track1_flags)["reports"]
+    }
+    overlap_flags = gaia_by_arm["track1-overlap-arm-row-flags"]
+    assert overlap_flags["status"] == "partial"
+    assert overlap_flags["estimated_usd"] == 1.0
+    assert overlap_flags["counts"]["attempted"] == 2
+    assert overlap_flags["counts"]["priced"] == 1
+    no_total_flag = gaia_by_arm["track1-flagged-row-without-arm-total"]
+    assert no_total_flag["estimated_usd"] == 1.0
+    assert no_total_flag["counts"]["attempted"] == 2
+    assert no_total_flag["counts"]["priced"] == 1
+    unmatched_track1_flag = gaia_by_arm["track1-flagged-row-without-arm-id"]
+    assert unmatched_track1_flag["status"] == "partial"
+    assert unmatched_track1_flag["counts"]["priced"] is None
+    priced_arm_flag = gaia_by_arm["track1-row-flags-priced-arm"]
+    assert priced_arm_flag["estimated_usd"] == 3.0
+    assert priced_arm_flag["counts"]["attempted"] == 3
+    assert priced_arm_flag["counts"]["priced"] == 1
+    flagged_track2_arm = gaia_by_arm["track2-flagged-arm-author-row"]
+    assert flagged_track2_arm["status"] == "partial"
+    assert flagged_track2_arm["estimated_usd"] == 1.0
+    assert flagged_track2_arm["counts"]["attempted"] == 2
+    assert flagged_track2_arm["counts"]["priced"] == 1
+    unmatched_track2_flag = gaia_by_arm["track2-flagged-arm-unmatched-author-row"]
+    assert unmatched_track2_flag["status"] == "partial"
+    assert unmatched_track2_flag["counts"]["priced"] is None
 
     # Regression coverage requires an inspected supported field; cost-only/mixed records are not known zero.
     coverage_root = _tiny_upkeep_root(

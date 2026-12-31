@@ -579,6 +579,10 @@ def _validate_trial_rows(rows: Any, label: str) -> None:
             raise ValueError(f"{row_label}.outcome must be a string")
         if "trial_name" in row and not isinstance(row["trial_name"], str):
             raise ValueError(f"{row_label}.trial_name must be a string")
+        if "arm" in row and not isinstance(row["arm"], str):
+            raise ValueError(f"{row_label}.arm must be a string")
+        if "attempts" in row and _int(row["attempts"]) is None:
+            raise ValueError(f"{row_label}.attempts must be a non-negative integer")
         if "passed" in row and not isinstance(row["passed"], bool):
             raise ValueError(f"{row_label}.passed must be a boolean")
         _validate_pricing_flags(row, row_label)
@@ -930,8 +934,14 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             f"{track2_flagged} track 2 trial row(s) report unpriced models or missing telemetry"
         )
     if has_tracks:
-        t1_arms = [arm for arm in track1.values() if isinstance(arm, dict)]
-        t2_arms = [arm for arm in track2.values() if isinstance(arm, dict)]
+        t1_arm_items = [
+            (name, arm) for name, arm in track1.items() if isinstance(arm, dict)
+        ]
+        t2_arm_items = [
+            (name, arm) for name, arm in track2.items() if isinstance(arm, dict)
+        ]
+        t1_arms = [arm for _, arm in t1_arm_items]
+        t2_arms = [arm for _, arm in t2_arm_items]
         t1_attempts = [_arm_attempts(arm) for arm in t1_arms]
         t2_attempts = [_arm_attempts(arm) for arm in t2_arms]
         track1_scope = (
@@ -1005,7 +1015,21 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
         t1_costs: list[float | None] = []
         t1_priced_covered = 0
         t1_attempt_unknown = False
-        for arm in t1_arms:
+        track1_flagged_by_arm: dict[str, int] = {}
+        track1_unmatched_flagged = 0
+        for row in track1_trials_rows:
+            if _row_pricing_complete(row):
+                continue
+            arm_name = row.get("arm")
+            if isinstance(arm_name, str) and arm_name in track1:
+                row_attempts = _int(row.get("attempts"))
+                track1_flagged_by_arm[arm_name] = (
+                    track1_flagged_by_arm.get(arm_name, 0)
+                    + (row_attempts if row_attempts is not None else 1)
+                )
+            else:
+                track1_unmatched_flagged += 1
+        for arm_name, arm in t1_arm_items:
             cost = _num(arm.get("total_billed_usd")) if _row_pricing_complete(arm) else None
             t1_costs.append(cost)
             if cost is not None:
@@ -1013,7 +1037,8 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                 if attempts is None:
                     t1_attempt_unknown = True
                 else:
-                    t1_priced_covered += attempts
+                    flagged_rows = track1_flagged_by_arm.get(arm_name, 0)
+                    t1_priced_covered += max(attempts - flagged_rows, 0)
         t1_known = [cost for cost in t1_costs if cost is not None]
         t1_complete = (
             bool(t1_arms) and len(t1_known) == len(t1_arms)
@@ -1028,15 +1053,25 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             t1_covered: int | None = None
         elif not t1_arms:
             t1_covered = 0
+        elif track1_unmatched_flagged and t1_priced_covered:
+            t1_covered = None
         else:
-            t1_covered = (
-                max(t1_priced_covered - track1_flagged, 0)
-                if any(cost is not None for cost in t1_costs) else 0
-            )
-        author_values = [
-            _num(row.get("author_billed_usd")) if _row_pricing_complete(row) else None
-            for row in track2_trials_rows
-        ]
+            t1_covered = t1_priced_covered if any(cost is not None for cost in t1_costs) else 0
+        track2_flagged_arms = {
+            name for name, arm in t2_arm_items if not _row_pricing_complete(arm)
+        }
+        track2_unmatched_priced_row = False
+        author_values: list[float | None] = []
+        for row in track2_trials_rows:
+            value = _num(row.get("author_billed_usd")) if _row_pricing_complete(row) else None
+            arm_name = row.get("arm")
+            if value is not None and track2_flagged_arms:
+                if not isinstance(arm_name, str) or arm_name not in track2:
+                    track2_unmatched_priced_row = True
+                    value = None
+                elif arm_name in track2_flagged_arms:
+                    value = None
+            author_values.append(value)
         author_known = [value for value in author_values if value is not None]
         author_complete = (
             bool(track2_trials_rows)
@@ -1044,7 +1079,10 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
             and len(track2_trials_rows) == track2_scope
             and len(author_known) == len(track2_trials_rows)
         ) or (not track2_trials_rows and track2_scope == 0)
-        t2_covered = len(author_known) if track2_scope is not None or author_known else 0
+        t2_covered = (
+            None if track2_unmatched_priced_row else
+            len(author_known) if track2_scope is not None or author_known else 0
+        )
         if t1_covered is not None and t2_covered is not None:
             track_priced_total = min(t1_covered + t2_covered, track_total_attempts) if track_total_attempts is not None else t1_covered + t2_covered
         if t1_known or author_known:
@@ -1089,6 +1127,16 @@ def _inference(summary: Any, has_summary: bool) -> dict[str, Any]:
                     )
                 else:
                     extra.append("track 1 total_billed_usd is unavailable")
+            if t1_covered is None:
+                extra.append(
+                    "track 1 priced attempt coverage is unknown because row pricing flags "
+                    "cannot be matched to arm attempts"
+                )
+            if track2_unmatched_priced_row:
+                extra.append(
+                    "track 2 author priced coverage is unknown because priced rows lack a "
+                    "matching arm while a track arm reports missing telemetry"
+                )
             coverage = (
                 t1_covered + t2_covered
                 if t1_covered is not None and t2_covered is not None else None
