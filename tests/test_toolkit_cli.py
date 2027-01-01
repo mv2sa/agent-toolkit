@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import io
 import json
 import os
+import re
 import runpy
 import shutil
 import sqlite3
@@ -349,6 +353,282 @@ def test_profiles_reject_release_paths_outside_the_installation(tmp_path: Path):
     paths.current_link.symlink_to(src)
     check_drift("Current release must point to a directory inside Toolkit's releases directory.")
     assert (paths.profile_registry / "ui").is_symlink()
+
+
+class _Killed(BaseException):
+    """Stands in for SIGKILL: once raised, no later filesystem change happens either."""
+
+
+class _InterruptedWrites:
+    """Count filesystem changes and stop a command after `after` of them.
+
+    A file whose opening is stopped is left empty, as when the disk fills up between opening and writing.
+    "kill" refuses every later change, so cleanup handlers cannot run. "fail" refuses one change, like a full disk.
+    """
+
+    CALLS = ("replace", "rename", "symlink", "unlink", "remove", "mkdir", "rmdir")
+
+    def __init__(self, monkeypatch, after: int | None = None, mode: str = "kill"):
+        self.monkeypatch, self.after, self.mode, self.count = monkeypatch, after, mode, 0
+
+    def _wrap(self, real, changes=lambda *args, **kwargs: True):
+        def call(*args, **kwargs):
+            if not changes(*args, **kwargs):
+                return real(*args, **kwargs)
+            position, self.count = self.count, self.count + 1
+            if position == self.after and real is self.real_open:
+                real(*args, **kwargs).close()
+            if self.mode == "kill" and self.after is not None and position >= self.after:
+                raise _Killed
+            if self.mode == "fail" and position == self.after:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(*args, **kwargs)
+        return call
+
+    def __enter__(self):
+        self.patch = self.monkeypatch.context()
+        patch = self.patch.__enter__()
+        self.real_open = None
+        for name in self.CALLS:
+            patch.setattr(os, name, self._wrap(getattr(os, name)))
+        self.real_open = io.open
+        patch.setattr(io, "open", self._wrap(io.open, lambda file, mode="r", *_, **__: set(mode) & set("wax+")))
+        return self
+
+    def __exit__(self, *exc):
+        return self.patch.__exit__(*exc)
+
+
+_USER_TEXT = ("My instructions.\n", '{"mine": true}\n', "My notes.\n", "My own skill.\n")
+_TOOLKIT_LITTER = re.compile(r"(^|/)\.(toolkit-|restore-|[^/]+\.tmp\.\d+|opencode\.json\.\w{8}$)[^/]*(/|$)")
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _interruption_fixture(root: Path, operation: str, extra_backup_paths: tuple[Path, ...] = ()):
+    """Build a small installation that stops just before `operation`, and return it with the commands to run."""
+    src, checkout, paths = root / "src", root / "checkout", ToolkitPaths.from_env(root / "home")
+    config = paths.opencode_config_dir
+
+    def commit(message):
+        for args in (["add", "-A"], ["-c", "user.name=CI", "-c", "user.email=ci@local", "commit", "-qm", message]):
+            subprocess.run(["git", "-C", str(src), *args], check=True)
+
+    for repo in (src, checkout):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    _write(src / "global/AGENTS.md", "Toolkit v1.\n")
+    _write(src / "skills/core/kept/SKILL.md", "Kept.\n")
+    _write(src / "skills/core/retired/SKILL.md", "Retired in v2.\n")
+    _write(src / "skills/profiles/ui/ui-skill/SKILL.md", "UI.\n")
+    _write(src / "skills/profiles/other/other-skill/SKILL.md", "Other.\n")
+    _write(src / "configs/base.jsonc", '{"version": 1}\n')
+    _write(src / "agents/reviewer.md", "---\ndescription: Reviews.\n---\n")
+    commit("v1")
+    for rel, text in zip(("AGENTS.md", "opencode.json", "notes.txt", "skills/added/SKILL.md"), _USER_TEXT):
+        _write(config / rel, text)
+    if operation == "rollback to linked config":
+        (config / "opencode.json").rename(paths.home / "dotfiles.json")
+        (config / "opencode.json").symlink_to(paths.home / "dotfiles.json")
+    for name in ("one", "two"):
+        _write(root / "extra" / name, "Backed up.\n")
+    _write(checkout / ".git/info/exclude", "my-scratch-folder\n")
+
+    backups = []
+    commands = {
+        "install": lambda: backups.append(install_toolkit(
+            src, paths, extra_backup_paths=[root / "extra", *extra_backup_paths]
+        )["backup_id"]),
+        "rollback": lambda: rollback_toolkit(paths),
+        "rollback to first": lambda: rollback_toolkit(paths, backups[0]),
+        "rollback to linked config": lambda: rollback_toolkit(paths, backups[0]),
+        "rollback after uninstall": lambda: rollback_toolkit(paths),
+        "uninstall": lambda: uninstall_toolkit(paths, detach_all=True),
+        "attach": lambda: attach_profile(paths, checkout, "ui"),
+        "attach other": lambda: attach_profile(paths, checkout, "other"),
+        "detach": lambda: detach_profile(paths, checkout),
+        "enable": lambda: set_installation_profile(paths, "ui", enabled=True),
+        "disable": lambda: set_installation_profile(paths, "ui", enabled=False),
+        "model": lambda: set_agent_model(paths, "reviewer", "provider/model"),
+        "model --force": lambda: set_agent_model(paths, "reviewer", "provider/model", force=True),
+    }
+    if operation != "install":
+        commands["install"]()
+    if operation in ("detach", "uninstall"):
+        commands["attach"]()
+    if operation in ("disable", "uninstall"):
+        commands["enable"]()
+    if operation == "upgrade" or operation.startswith("rollback"):
+        shutil.rmtree(src / "skills/core/retired")
+        _write(src / "skills/core/added/SKILL.md", "Added in v2.\n")
+        _write(src / "global/AGENTS.md", "Toolkit v2.\n")
+        _write(src / "configs/base.jsonc", '{"version": 2}\n')
+        commit("v2")
+    if operation.startswith("rollback"):
+        commands["install"]()
+        for name in ("one", "two"):
+            _write(root / "extra" / name, "Changed later.\n")
+    if operation == "rollback after uninstall":
+        commands["uninstall"]()
+    commands["upgrade"] = commands["install"]
+    return paths, checkout, commands
+
+
+def _observable_state(paths: ToolkitPaths, checkout: Path) -> dict[str, object]:
+    """Files and links a user or OpenCode can see, without Toolkit's own leftover temporary files."""
+    seen: dict[str, object] = {}
+    for root in (paths.opencode_config_dir, paths.profile_registry, checkout / ".opencode", checkout.parent / "extra"):
+        for parent, dirs, files in os.walk(root):
+            for path in (Path(parent) / name for name in dirs + files):
+                if _TOOLKIT_LITTER.search(path.relative_to(root).as_posix()):
+                    continue
+                if path.is_symlink() or path.is_file():
+                    seen[str(path)] = os.readlink(path) if path.is_symlink() else path.read_text(encoding="utf-8")
+    current = paths.current_link
+    seen["current"] = os.readlink(current) if current.is_symlink() else None
+    seen["exclude"] = (checkout / ".git/info/exclude").read_text(encoding="utf-8").strip()
+    state = json.loads(paths.state_file.read_text(encoding="utf-8")) if paths.state_file.is_file() else {}
+    seen["state"] = {key: state.get(key) for key in ("release_id", "managed_links")}
+    seen["pending"] = sorted(key for key in state if key.startswith("pending"))
+    return seen
+
+
+@pytest.mark.parametrize("operation, follow_ups", [
+    ("install", ("install", "rollback", "uninstall")),
+    ("upgrade", ("upgrade", "rollback", "uninstall")),
+    ("rollback", ("rollback", "install", "uninstall")),
+    ("rollback to first", ("rollback to first", "rollback", "install", "uninstall")),
+    ("rollback to linked config", ("rollback to linked config", "install", "uninstall")),
+    ("rollback after uninstall", ("rollback", "install", "uninstall")),
+    ("uninstall", ("uninstall",)),
+    ("attach", ("attach", "attach other", "detach", "uninstall")),
+    ("detach", ("detach", "attach", "uninstall")),
+    ("enable", ("enable", "disable")),
+    ("disable", ("disable", "enable")),
+    ("model", ("model --force", "rollback", "uninstall")),
+])
+def test_every_interruption_point_is_recoverable(tmp_path: Path, monkeypatch, operation: str, follow_ups):
+    """Whatever command comes next must act as if the interrupted one had either not started or finished."""
+    live, saved = tmp_path / "live", tmp_path / "saved"
+    live.mkdir()
+    paths, checkout, commands = _interruption_fixture(live, operation)
+    subprocess.run(["cp", "-a", str(live), str(saved)], check=True)
+
+    def reset():
+        subprocess.run(["chmod", "-R", "u+w", str(live)], check=True)
+        shutil.rmtree(live)
+        subprocess.run(["cp", "-a", str(saved), str(live)], check=True)
+
+    def outcome(command: str):
+        error = None
+        try:
+            commands[command]()
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        return {"error": error, **_observable_state(paths, checkout)}
+
+    def lost_user_text():
+        kept = {p.read_bytes() for p in paths.home.rglob("*") if p.is_file() and not p.is_symlink()}
+        return [text for text in _USER_TEXT if text.encode() not in kept]
+
+    with _InterruptedWrites(monkeypatch) as full_run:
+        finished = outcome(operation)
+    assert finished["error"] is None, finished["error"]
+    accepted = {}
+    for command in follow_ups:
+        reset()
+        from_start = outcome(command)
+        reset()
+        commands[operation]()
+        accepted[command] = [from_start, outcome(command)]
+        if command == "rollback":
+            accepted[command].append(finished)
+
+    problems = []
+    for mode in ("kill", "fail"):
+        for after in range(full_run.count):
+            for command in follow_ups:
+                reset()
+                with _InterruptedWrites(monkeypatch, after, mode), contextlib.suppress(_Killed, OSError):
+                    commands[operation]()
+                lost = lost_user_text()
+                result = outcome(command)
+                if result not in accepted[command] or lost or lost_user_text():
+                    detail = result["error"] or "inconsistent result"
+                    problems.append(f"{mode} after {after}/{full_run.count}, then {command}: {detail} {lost or ''}")
+    assert not problems, "\n".join(problems)
+
+
+def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(tmp_path: Path, monkeypatch):
+    extra = tmp_path / "extra.txt"
+    extra.write_text("Before.\n", encoding="utf-8")
+    paths, checkout, commands = _interruption_fixture(tmp_path, "rollback", (extra,))
+    extra.write_text("After.\n", encoding="utf-8")
+    current_release = os.readlink(paths.current_link)
+    after = 0
+    while os.readlink(paths.current_link) == current_release:
+        with _InterruptedWrites(monkeypatch, after), contextlib.suppress(_Killed):
+            commands["rollback"]()
+        after += 1
+    unfinished = json.loads(paths.state_file.read_text(encoding="utf-8"))["pending_rollback_backup"]
+
+    for command in ("attach", "enable", "model"):
+        with pytest.raises(RuntimeError, match="A rollback was interrupted"):
+            commands[command]()
+    with pytest.raises(ValueError, match="A rollback was interrupted"):
+        resolve_manifest_path(paths)
+    assert "A rollback was interrupted. Run `toolkit rollback` to finish it." in run_doctor(
+        paths, check_opencode_cli=False
+    )["issues"]
+    with pytest.raises(RuntimeError, match="without a backup ID first"):
+        commands["rollback to first"]()
+
+    config = paths.opencode_config_dir
+    for edited in (config / "opencode.json", config / "AGENTS.md", config / "skills/added", extra):
+        original = edited.with_name("original")
+        os.rename(edited, original)
+        _write(edited, "Mine now.\n")
+        for command in ("rollback", "install", "uninstall"):
+            with pytest.raises(RuntimeError, match="changed after the rollback was interrupted"):
+                commands[command]()
+            assert edited.read_text(encoding="utf-8") == "Mine now.\n"
+        os.replace(original, edited)
+    (tmp_path / "extra/my empty folder").mkdir()
+    with pytest.raises(RuntimeError, match="changed after the rollback was interrupted"):
+        commands["rollback"]()
+    (tmp_path / "extra/my empty folder").rmdir()
+    (config / "opencode.json").rename(config / "moved-aside.json")
+    assert rollback_toolkit(paths, unfinished)["rolled_back_to"] == unfinished
+    assert "pending_rollback_backup" not in json.loads(paths.state_file.read_text(encoding="utf-8"))
+    assert (config / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v1.\n"
+    assert json.loads((config / "opencode.json").read_text(encoding="utf-8"))["version"] == 1
+    assert extra.read_text(encoding="utf-8") == "Before.\n"
+
+
+def test_attach_never_recreates_a_link_over_a_tracked_path(tmp_path: Path):
+    paths, checkout, commands = _interruption_fixture(tmp_path, "attach")
+    commands["attach"]()
+    link = checkout / ".opencode/skills/ui-skill"
+    subprocess.run(["git", "-C", str(checkout), "add", "-f", str(link)], check=True)
+    link.unlink()
+    with pytest.raises(RuntimeError, match="git-tracked"):
+        commands["attach other"]()
+    assert not os.path.lexists(link)
+
+
+def test_attach_refuses_to_hide_a_recorded_skill_the_release_no_longer_has(tmp_path: Path):
+    paths, checkout, commands = _interruption_fixture(tmp_path, "attach")
+    commands["attach"]()
+    (checkout / ".opencode/skills/ui-skill").unlink()
+    (tmp_path / "src/skills/profiles/ui/ui-skill").rename(tmp_path / "src/skills/profiles/ui/renamed-skill")
+    install_toolkit(tmp_path / "src", paths, allow_working_tree=True)
+    with pytest.raises(RuntimeError, match="toolkit detach --profile ui"):
+        commands["attach other"]()
+    detach_profile(paths, checkout, profile="ui")
+    commands["attach other"]()
+    assert run_doctor(paths, repo=checkout, check_opencode_cli=False)["ok"]
 
 
 @pytest.mark.parametrize("recovery", [

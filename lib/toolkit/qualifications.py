@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .installer import ToolkitPaths, _release_path
+from .installer import ToolkitPaths, _release_path, _require_completed_install
 
 QUALIFICATION_SCHEMA_VERSION = 1
 SUPPORTED_MANIFEST_SCHEMA_VERSION = 2
@@ -204,8 +204,10 @@ def resolve_manifest_path(paths: ToolkitPaths | None = None) -> tuple[Path, str 
         raise ValueError("active toolkit state.json is missing release_id")
     if not link_present:
         raise ValueError("active toolkit release link is missing; run `toolkit install`")
-    if state.get("pending_install_backup"):
-        raise ValueError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
+    try:
+        _require_completed_install(state)
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
     if not current_link.is_symlink():
         raise ValueError("active toolkit release link is not a symlink")
     target = os.readlink(current_link)

@@ -288,6 +288,10 @@ def _tree_checksums(root: Path) -> tuple[dict[str, str], dict[str, str]]:
     return tree_files, tree_symlinks
 
 
+def _tree_directories(root: Path) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir() and not p.is_symlink())
+
+
 def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str, Any]:
     """Snapshot a single path safely: record symlink targets without traversing them."""
     if target.is_symlink():
@@ -320,6 +324,7 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
             "kind": "dir",
             "tree_files": tree_files,
             "tree_symlinks": tree_symlinks,
+            "tree_dirs": _tree_directories(dst),
         }
     return {"path": str(target), "rel_key": rel_key, "kind": "absent"}
 
@@ -365,6 +370,12 @@ def _check_config_root(paths: ToolkitPaths, state: dict[str, Any]) -> None:
 def _require_completed_install(state: dict[str, Any]) -> None:
     if state.get("pending_install_backup"):
         raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
+    if state.get("pending_rollback_backup"):
+        raise RuntimeError("A rollback was interrupted. Run `toolkit rollback` to finish it.")
+
+
+def _has_unfinished_change(state: dict[str, Any]) -> bool:
+    return bool(state.get("pending_install_backup") or state.get("pending_rollback_backup"))
 
 
 def _profile_registry_target(paths: ToolkitPaths, profile: str) -> Path:
@@ -674,7 +685,7 @@ def install_toolkit(
         prev_state = _load_json(paths.state_file, {})
         _reject_experimental_profile_links(prev_state)
         _check_config_root(paths, prev_state)
-        if prev_state.get("pending_install_backup"):
+        if _has_unfinished_change(prev_state):
             _rollback_toolkit_unlocked(paths)
             prev_state = _load_json(paths.state_file, {})
         _check_current_release_link(paths, prev_state)
@@ -828,6 +839,13 @@ def install_toolkit(
         }
 
 
+def _remove_directory(target: Path) -> None:
+    """Move a directory aside before deleting it, so an interruption never leaves part of it in place."""
+    trash = Path(tempfile.mkdtemp(prefix=".restore-old-", dir=str(target.parent)))
+    os.replace(target, trash / "tree")
+    shutil.rmtree(trash)
+
+
 def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool = False) -> None:
     target = Path(entry["path"])
     kind = entry["kind"]
@@ -840,18 +858,18 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool
         if target.is_symlink() or target.is_file():
             target.unlink()
         elif is_directory:
-            shutil.rmtree(target)
+            _remove_directory(target)
         return
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if kind == "symlink":
         if is_directory:
-            shutil.rmtree(target)
+            _remove_directory(target)
         _atomic_symlink(Path(entry["link_target"]), target)
     elif kind == "file":
         src = backup_root / "files" / entry["rel_key"]
         if is_directory:
-            shutil.rmtree(target)
+            _remove_directory(target)
         fd, tmp_name = tempfile.mkstemp(prefix=".restore-", dir=str(target.parent))
         os.close(fd)
         try:
@@ -871,7 +889,7 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool
             if target.is_symlink() or target.is_file():
                 target.unlink()
             elif is_directory:
-                shutil.rmtree(target)
+                _remove_directory(target)
             os.replace(stage, target)
         finally:
             shutil.rmtree(stage.parent, ignore_errors=True)
@@ -915,7 +933,10 @@ def _matches_snapshot(path: Path, snapshot: dict[str, Any]) -> bool:
     if kind == "file" and path.is_file():
         return stat.S_IMODE(path.stat().st_mode) == snapshot["mode"] and sha256_file(path) == snapshot["sha256"]
     if kind == "dir" and path.is_dir():
-        return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"])
+        # Backups made before `tree_dirs` existed cannot tell whether an empty folder was added.
+        return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"]) and (
+            "tree_dirs" not in snapshot or _tree_directories(path) == snapshot["tree_dirs"]
+        )
     return False
 
 
@@ -941,13 +962,18 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
     _reject_experimental_profile_links(state)
     _check_config_root(paths, state)
     pending = state.get("pending_install_backup")
-    if pending is not None and (not isinstance(pending, str) or not re.fullmatch(r"\d{8}T\d{6}Zx*", pending)):
-        raise RuntimeError("Invalid interrupted-upgrade backup ID in Toolkit state.")
-    if pending and backup_id and backup_id != pending:
-        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` without a backup ID first.")
-    bid = backup_id or pending or state.get("last_backup_id")
+    resuming = state.get("pending_rollback_backup")
+    for kind, unfinished in (("upgrade", pending), ("rollback", resuming)):
+        if unfinished is not None and (
+            not isinstance(unfinished, str) or not re.fullmatch(r"\d{8}T\d{6}Zx*", unfinished)
+        ):
+            raise RuntimeError(f"Invalid interrupted-{kind} backup ID in Toolkit state.")
+        if unfinished and backup_id and backup_id != unfinished:
+            raise RuntimeError(f"An earlier {kind} was interrupted. Run `toolkit rollback` without a backup ID first.")
+    bid = backup_id or pending or resuming or state.get("last_backup_id")
     if not bid:
-        backups = sorted(p.name for p in paths.backups_dir.iterdir() if p.is_dir()) if paths.backups_dir.is_dir() else []
+        # An install that stops while copying its backup leaves a directory without a manifest.
+        backups = sorted(p.parent.name for p in paths.backups_dir.glob("*/backup-manifest.json"))
         if not backups:
             raise FileNotFoundError("No toolkit backups available for rollback.")
         bid = backups[-1]
@@ -966,15 +992,24 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
     _validate_rollback_destinations(paths, manifest)
 
     if not pending:
-        _check_current_release_link(paths, state)
+        managed = state.get("managed_links") or {}
+        started_from = state.get("pending_rollback_started_from") or {}
+        already_restored = _restored_before_interruption(manifest, started_from) if resuming else set()
+        managed = {rel: target for rel, target in managed.items() if rel not in already_restored}
+        if "__toolkit__/current" not in already_restored:
+            _check_current_release_link(paths, state)
         release = _backup_release(paths, manifest)
         _validate_profile_rollback(paths, manifest, backup_root, release)
         _validate_checkout_release(paths, release)
-        managed = state.get("managed_links") or {}
         _check_owned_links(paths.opencode_config_dir, managed)
         # A deliberate rollback may remove links managed by a later completed install.
         snap_paths = {e["path"] for e in manifest["entries"]}
         manifest["entries"] = _completed_rollback_entries(manifest, managed)
+        if not resuming:
+            _save_json_private(paths.state_file, dict(
+                state, pending_rollback_backup=bid,
+                pending_rollback_started_from={e["rel_key"]: _describe_path(Path(e["path"])) for e in manifest["entries"]},
+            ))
         for rel, target in managed.items():
             if str(paths.opencode_config_dir / rel) not in snap_paths:
                 _remove_owned_link(paths.opencode_config_dir, rel, target)
@@ -1066,17 +1101,47 @@ def _validate_checkout_release(paths: ToolkitPaths, release: Path | None) -> Non
             )
 
 
+def _describe_path(path: Path) -> dict[str, Any]:
+    """Describe a path without copying it, in the form `_matches_snapshot` compares."""
+    if path.is_symlink():
+        return {"kind": "symlink", "link_target": os.readlink(path)}
+    if path.is_file():
+        return {"kind": "file", "mode": stat.S_IMODE(path.stat().st_mode), "sha256": sha256_file(path)}
+    if path.is_dir():
+        tree_files, tree_symlinks = _tree_checksums(path)
+        return {
+            "kind": "dir", "tree_files": tree_files, "tree_symlinks": tree_symlinks, "tree_dirs": _tree_directories(path),
+        }
+    return {"kind": "absent"}
+
+
+def _restored_before_interruption(manifest: dict[str, Any], started_from: dict[str, Any]) -> set[str]:
+    """Return paths an interrupted rollback already restored; refuse any that someone else changed since."""
+    restored = set()
+    for entry in manifest["entries"]:
+        rel, target = entry["rel_key"], Path(entry["path"])
+        if _matches_snapshot(target, entry):
+            restored.add(rel)
+        # A missing path has no content to lose, and moving a changed file aside is how to continue.
+        elif os.path.lexists(target) and not _matches_snapshot(target, started_from.get(rel) or {"kind": "absent"}):
+            raise RuntimeError(
+                f"{target} changed after the rollback was interrupted. "
+                "Move it aside, then run `toolkit rollback` again."
+            )
+    return restored
+
+
 def _completed_rollback_entries(manifest: dict[str, Any], managed: dict[str, str]) -> list[dict[str, Any]]:
     entries = []
     for entry in manifest["entries"]:
         rel = entry["rel_key"]
         target = Path(entry["path"])
-        if rel == "opencode.json":
-            _check_rendered_config_destination(target)
-        elif rel != "__toolkit__/current" and not rel.startswith("__extra__/"):
+        if rel != "__toolkit__/current" and not rel.startswith("__extra__/"):
             if _matches_snapshot(target, entry):
                 continue
-            if os.path.lexists(target) and rel not in managed:
+            if rel == "opencode.json":
+                _check_rendered_config_destination(target)
+            elif os.path.lexists(target) and rel not in managed:
                 raise RuntimeError(f"Rollback will not overwrite an unowned path: {target}")
         entries.append(entry)
     return entries
@@ -1157,7 +1222,7 @@ def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False
     state = _load_json(paths.state_file, {})
     _reject_experimental_profile_links(state)
     _check_config_root(paths, state)
-    if state.get("pending_install_backup"):
+    if _has_unfinished_change(state):
         _rollback_toolkit_unlocked(paths)
         state = _load_json(paths.state_file, {})
     profiles = _enabled_profiles(paths)
@@ -1285,7 +1350,10 @@ def _update_git_exclude(
         kept.append(EXCLUDE_BEGIN)
         kept.extend(sorted(combined))
         kept.append(EXCLUDE_END)
-    exclude_file.write_text("\n".join(kept).rstrip("\n") + ("\n" if kept else ""), encoding="utf-8")
+    atomic_write_private(
+        exclude_file.resolve(), "\n".join(kept).rstrip("\n") + ("\n" if kept else ""),
+        mode=stat.S_IMODE(exclude_file.stat().st_mode) if exclude_file.is_file() else 0o644,
+    )
 
 
 def _assert_safe_parent(root: Path, rel_posix: str) -> None:
@@ -1340,26 +1408,37 @@ def _attach_profile_unlocked(
             raise RuntimeError(f"Refusing to overwrite unowned existing path: {dest}")
         planned[rel_posix] = paths.current_link / "skills" / "profiles" / profile / sdir.name
 
+    # An interrupted attach can leave other links recorded but missing. They are recreated below if that is possible.
+    missing = {rel: rec for rel, rec in owned_paths.items() if rel not in planned and not os.path.lexists(repo / rel)}
+    for rel_posix, record in missing.items():
+        if _git_is_tracked(repo, rel_posix):
+            raise RuntimeError(f"Refusing to overwrite git-tracked path: {repo / rel_posix}")
+        if not Path(record["target"]).exists():
+            raise RuntimeError(
+                f"{repo / rel_posix} is attached but missing, and the installed release no longer has that skill. "
+                f"Run `toolkit detach --profile {record['profile']} {repo}` first."
+            )
+
     if dry_run:
         return {"dry_run": True, "repo": repo_key, "profile": profile, "planned": sorted(planned.keys())}
 
     for rel_posix, target in planned.items():
-        _assert_safe_parent(repo, rel_posix)
-        dest = repo / rel_posix
-        if rel_posix in owned_paths and _check_owned_link(repo, rel_posix, owned_paths[rel_posix]["target"]).is_symlink():
-            _atomic_symlink(target, dest)
-        else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.symlink_to(target)
+        if rel_posix in owned_paths and owned_paths[rel_posix]["target"] != str(target):
+            _remove_owned_link(repo, rel_posix, owned_paths[rel_posix]["target"])
 
+    # Journal links before creating them, so an interrupted attach can be retried or detached.
     profiles = sorted(set(repo_rec.get("profiles") or []) | {profile})
-    managed = dict(repo_rec.get("managed_paths") or {})
-    for rel_posix, target in planned.items():
-        managed[rel_posix] = {"profile": profile, "target": str(target)}
-
+    managed = {**owned_paths, **{rel: {"profile": profile, "target": str(t)} for rel, t in planned.items()}}
     attachments[repo_key] = {"profiles": profiles, "managed_paths": managed}
     _save_json_private(paths.attachments_file, attachments)
     _update_git_exclude(repo, list(managed.keys()), attachments=attachments)
+
+    for rel_posix in [*planned, *missing]:
+        target = managed[rel_posix]["target"]
+        dest = _check_owned_link(repo, rel_posix, target)
+        if not dest.is_symlink():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.symlink_to(target)
     return {"repo": repo_key, "profile": profile, "attached": sorted(planned.keys())}
 
 
@@ -1394,8 +1473,9 @@ def _detach_profile_unlocked(
     else:
         attachments.pop(repo_key, None)
 
-    _save_json_private(paths.attachments_file, attachments)
+    # Journal last, so an interrupted detach can be retried.
     _update_git_exclude(repo, list(remaining.keys()), attachments=attachments)
+    _save_json_private(paths.attachments_file, attachments)
     return {"repo": repo_key, "removed": sorted(removed)}
 
 
