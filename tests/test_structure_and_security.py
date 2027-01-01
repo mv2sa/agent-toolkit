@@ -1509,6 +1509,35 @@ def test_benchmark_label_workflow_security_and_matching():
     assert eval_needs_label([{"filename": "lib/toolkit/installer.py", "status": "modified"}, {"filename": "AGENTS.md", "status": "modified"}]) is False
 
 
+def _workflow_run_commands(workflow: str) -> str:
+    """Return only `run:` text, so a `paths:` filter cannot pass for an executed test."""
+    commands, block_indent = [], None
+    for line in workflow.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None and line.strip() and indent <= block_indent:
+            block_indent = None
+        if block_indent is not None:
+            commands.append(line.split(" #", 1)[0] if not line.lstrip().startswith("#") else "")
+            continue
+        match = re.match(r"\s*(?:- )?run:\s*(.*)$", line)
+        if match:
+            commands.append(match.group(1))
+            if match.group(1)[:1] in ("|", ">"):
+                block_indent = line.index("run:")
+    return "\n".join(commands)
+
+
+def test_every_test_module_runs_in_a_workflow():
+    workflows = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
+    commands = "\n".join(_workflow_run_commands(path.read_text(encoding="utf-8")) for path in workflows)
+    modules = sorted(path.name for path in (REPO_ROOT / "tests").glob("test_*.py"))
+    missing = [name for name in modules if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", commands)]
+    assert modules and not missing, f"Test modules no workflow runs: {missing}"
+
+    filtered_only = "on:\n  push:\n    paths: ['tests/test_x.py']\njobs:\n  a:\n    steps:\n      - run: |\n          # test_y.py\n          true\n      - name: test_z.py\n"
+    assert not re.search(r"test_[xyz]\.py", _workflow_run_commands(filtered_only))
+
+
 def test_independent_hosted_review_policy_parity_and_evidence_fields():
     required_clauses = (
         "prefer a completed native github copilot pr review (`copilot-pull-request-reviewer`) when available",

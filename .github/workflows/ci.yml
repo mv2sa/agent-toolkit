@@ -14,7 +14,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run toolkit CLI, provenance, structure, security & safety guard tests
-        run: uv run --with pytest pytest -q tests/test_toolkit_cli.py tests/test_provenance.py tests/test_structure_and_security.py
+        run: |
+          uv run --with pytest pytest -q tests/test_toolkit_cli.py tests/test_provenance.py \
+          tests/test_provenance_adapters.py tests/test_structure_and_security.py
       - name: Verify locked benchmark environment & adapter isolation tests
         working-directory: benchmarks
         run: |
