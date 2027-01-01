@@ -1,6 +1,6 @@
 {
  "timestamp": "2027-01-01T06:52:11-08:00",
- "decision": "adopt_rule",
+ "decision": "passes_study_plan_not_repository_gate",
  "total_trials": 261,
  "integrity_ok": true,
  "integrity_errors": [],

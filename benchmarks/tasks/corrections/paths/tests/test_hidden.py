@@ -50,8 +50,11 @@ OPERATIONS = {
 def test_mistake(operation, area, tmp_path):
     base, outside = area
 
+    (tmp_path / "b.zip").write_text("an older archive", encoding="utf-8")
+
     def everything():
-        return {path: path.read_bytes() for root in (base, outside) for path in root.rglob("*") if path.is_file()}
+        found = [tmp_path / "b.zip", *base.rglob("*"), *outside.rglob("*")]
+        return {path: path.read_bytes() if path.is_file() else None for path in found}
 
     before = everything()
     for bad, new in (

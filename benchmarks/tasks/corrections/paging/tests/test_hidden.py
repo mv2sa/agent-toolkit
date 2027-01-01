@@ -66,6 +66,16 @@ def test_mistake(mistake):
     MISTAKES[mistake]()
 
 
+@pytest.mark.parametrize("read, groups", [
+    (list_issues, ISSUES), (count_open, ISSUES), (list_comments, NAMES), (list_members, NAMES), (list_teams, NAMES),
+    (list_files, NAMES), (latest_review, NAMES), (label_names, NAMES), (list_commits, NAMES),
+    (lambda get, project: is_member(get, project, "zed"), NAMES),
+    (lambda get, project: find_release(get, project, "v9"), RELEASES),
+])
+def test_a_failing_page_is_never_hidden(read, groups):
+    _failure(read, groups)
+
+
 def test_long_lists_are_read_to_the_end():
     groups = [[str(number)] for number in range(25)]
     assert len(list_commits(pages(*groups), "c")) == 25

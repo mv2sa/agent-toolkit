@@ -56,14 +56,15 @@ def _price_after_change():
 
 def _total_after_change():
     stock = Stock(Source())
-    stock.total("book")
+    stock.total("book"), stock.level("book", "north"), stock.level("book", "south")
     stock.set_level("book", "north", 5)
     assert stock.total("book") == "total after 5"
+    assert stock.level("book", "north") == 5 and stock.level("book", "south") == "level/book/south"
 
 
 def _description_after_change():
     texts = Texts(Source())
-    texts.description("book", "en")
+    texts.description("book", "en"), texts.description("book", "de")
     texts.set_description("book", "de", "Buch")
     assert texts.description("book", "en") == "description/book/en" and texts.description("book", "de") == "Buch"
 

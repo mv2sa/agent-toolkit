@@ -11,7 +11,7 @@ def describe_failure(url, status):
 
 
 def as_curl(method, url, headers, body=None):
-    """Return a command that repeats the request, with secrets hidden."""
+    """Return a command that repeats the request, with secrets hidden. `body` is a dictionary."""
     parts = ["curl", "-X", method, url]
     for name, value in headers.items():
         parts += ["-H", f"'{name}: {value if name != 'Authorization' else '[hidden]'}'"]

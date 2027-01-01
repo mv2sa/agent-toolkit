@@ -1,6 +1,6 @@
 # Correction rounds: does stronger wording lead to more complete review fixes?
 
-**Decision: add one "Correction rounds" rule to `execute-end-to-end`, without the checker script.** With it, Luna fixed 75% of the mistakes a review did not mention, up from 41%. Sol already fixed all of them with the old wording, and the rule makes it stick more closely to what the review is about (see [Side effect on Sol](#side-effect-on-sol)).
+**Result: one added "Correction rounds" rule passes the plan of this study, but not this repository's gate for core skills.** With the rule, Luna fixed 75% of the mistakes a review did not mention, up from 41%. Sol already fixed all of them with the old wording, and the rule makes it stick more closely to what the review is about (see [Side effect on Sol](#side-effect-on-sol)).
 
 [Issue #60](https://github.com/mv2sa/agent-toolkit/issues/60) (item 3.4) asked whether the skill should say more about handling a round of review findings. In earlier PRs, fixes often covered only the place a reviewer named, and the next review found the same mistake elsewhere.
 
@@ -46,6 +46,10 @@ The whole difference on Sol comes from two mistakes in `caching`: the caller can
 
 So with the rule, Sol seems to look only for the kinds of mistakes the review found, and to leave other problems alone. That keeps a correction round small, but such a problem then depends on the next review. This was seen in one case, and the study did not record whether Sol mentioned the problems it left.
 
+### This repository's gate is stricter than the plan
+
+[CONTRIBUTING.md](../../../CONTRIBUTING.md#required-acceptance--benchmark-gates) asks a core skill change for an improvement on both models without a lower pass rate. Sol does not show that. It has nothing to gain on these cases, its runs cost 9% more and took 119 s instead of 98 s, and by the planned scoring it passed 10 of 12 messy reviews instead of 12. The plan allowed a small loss on Sol, which the gate does not. So the rule can only ship as an exception by the maintainer.
+
 ### How the plan decided
 
 A new version had to meet all four conditions against the current wording. Both did. The plan then prefers the rule unless the checker is clearly better, which it is not.
@@ -73,6 +77,12 @@ The tables above use the scoring as planned. Reading the failures showed two mis
 | Sol, restraint cases passed | 6/6 | 6/6 | 3/3 |
 
 In those ten runs the check stopped before it compared the recorded outcomes, so the corrected restraint count uses only the code, which was left unchanged.
+
+### Hidden tests made stricter afterwards
+
+An independent review found that the hidden tests accepted some incomplete fixes: an old cached value that stays after a change, a secret in a request body, an archive emptied before its content is checked, and fixes that rely on a file that was never committed. Two more turned up in a check of the other cases: an unknown cost that depends on the order of records, and a failing page reported as an empty list. All six are rejected now.
+
+The runs above were scored with the earlier tests and their code was not kept, so they cannot be scored again. This applies to every version alike, but some runs counted as "everything right" may have had such a gap.
 
 ## What was compared
 

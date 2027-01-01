@@ -21,7 +21,7 @@ RESULT = [*KNOWN, record("b", ok=None)]
 MISTAKES = {
     "reported-total": lambda: total_cost(COST) is None,
     "reported-success-rate": lambda: success_rate(RESULT) is None,
-    "unreported-by-team": lambda: cost_by_team(COST) == {"a": 1.0, "b": None, "c": 0},
+    "unreported-by-team": lambda: cost_by_team(COST) == cost_by_team(COST[::-1]) == {"a": 1.0, "b": None, "c": 0},
     "unreported-budget": lambda: budget_left(COST, 10) is None,
     "unreported-cheapest": lambda: cheapest_team(COST) is None,
     "unreported-average": lambda: average_seconds(SECONDS) is None,

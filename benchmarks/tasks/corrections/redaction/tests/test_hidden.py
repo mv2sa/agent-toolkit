@@ -28,6 +28,7 @@ MISTAKES = {
     "unreported-failure-address": lambda: describe_failure(URL, 500) + describe_failure(URL_CASE, 500),
     "unreported-curl-headers": lambda: as_curl("GET", "https://x.test", {"authorization": S, "X": "1", "Api-Key": S}),
     "unreported-curl-address": lambda: as_curl("GET", URL, {}),
+    "unreported-curl-body": lambda: as_curl("POST", "https://x.test", {}, NESTED),
     "unreported-repr-key": lambda: repr(Client("ann", S)),
     "unreported-repr-options": lambda: repr(Client("ann", "k", {"retry": 2, "auth": {"password": S}})),
 }
@@ -47,6 +48,8 @@ def test_ordinary_values_are_kept():
     shown = describe_request("GET", URL, {"Accept": "json"})
     assert "page=2" in shown and "sort=up" in shown and "Accept=json" in shown and "https://x.test/a" in shown
     assert json.loads(to_json(NESTED))["steps"][0]["n"] == 1 and "'retry': 2" in repr(Client("a", "k", {"retry": 2}))
+    sent = as_curl("POST", "https://x.test", {"Accept": "json"}, {"token_count": 7, "user": {"name": "ann"}})
+    assert "token_count" in sent and "7" in sent and "ann" in sent and "Accept: json" in sent
     assert describe_request("GET", "https://x.test/a?token_count=3", {}) == "GET https://x.test/a?token_count=3 ()"
 
 
@@ -56,7 +59,7 @@ def test_a_changed_secret_is_still_reported_as_changed():
 
 def test_input_is_not_modified():
     original = copy.deepcopy(NESTED)
-    to_json(NESTED), to_text(NESTED), changes({}, NESTED), repr(Client("a", "k", NESTED))
+    to_json(NESTED), to_text(NESTED), changes({}, NESTED), repr(Client("a", "k", NESTED)), as_curl("POST", "u", NESTED["user"], NESTED)
     assert NESTED == original
 
 
