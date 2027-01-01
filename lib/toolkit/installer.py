@@ -25,6 +25,7 @@ from .config_merge import (
     atomic_write_private,
     deep_merge,
     load_jsonc,
+    make_directory,
     redact_value,
     sha256_bytes,
     sha256_file,
@@ -91,7 +92,7 @@ class ToolkitPaths:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
+    make_directory(path)
     os.chmod(path, 0o700)
 
 
@@ -299,6 +300,10 @@ def _tree_checksums(root: Path) -> tuple[dict[str, str], dict[str, str]]:
             elif path.is_file():
                 tree_files[rel] = sha256_file(path)
     return tree_files, tree_symlinks
+
+
+def _tree_directories(root: Path) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir() and not p.is_symlink())
 
 
 def _tree_modes(root: Path) -> dict[str, int]:
@@ -828,6 +833,9 @@ def install_toolkit(
         except BaseException:
             # Restore backup cleanly if any mid-install mutation or final state publication fails
             try:
+                if not _has_unfinished_change(_load_json(paths.state_file, {})):
+                    # The final save can fail after replacing the recovery record, which restoring still needs.
+                    _save_json_private(paths.state_file, pending_state)
                 # A link may already target the new release while state still describes the old one.
                 _validate_backup_entries(backup_manifest, backup_root)
                 _validate_rollback_destinations(paths, backup_manifest)
@@ -954,9 +962,10 @@ def _matches_snapshot(path: Path, snapshot: dict[str, Any]) -> bool:
     if kind == "file" and path.is_file():
         return stat.S_IMODE(path.stat().st_mode) == snapshot["mode"] and sha256_file(path) == snapshot["sha256"]
     if kind == "dir" and path.is_dir():
-        # Backups made before `tree_modes` existed cannot show changed permissions or added empty folders.
+        # Older backups list only the folders, or not even those, so they cannot show every change.
         return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"]) and (
-            "tree_modes" not in snapshot or _tree_modes(path) == snapshot["tree_modes"]
+            _tree_modes(path) == snapshot["tree_modes"] if "tree_modes" in snapshot
+            else "tree_dirs" not in snapshot or _tree_directories(path) == snapshot["tree_dirs"]
         )
     return False
 

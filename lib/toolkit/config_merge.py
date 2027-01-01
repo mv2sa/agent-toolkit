@@ -191,9 +191,17 @@ def sync_directory(path: Path) -> None:
         os.sync()
 
 
+def make_directory(path: Path) -> None:
+    """Create a folder and its missing parents, so that a power cut cannot lose them with a file saved inside."""
+    missing = [folder for folder in (path, *path.parents) if not folder.exists()]
+    path.mkdir(parents=True, exist_ok=True)
+    for folder in reversed(missing):
+        sync_directory(folder.parent)
+
+
 def atomic_write_private(path: Path, content: str, mode: int = 0o600) -> str:
     """Atomically write UTF-8 text with private permissions and fsync."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(path.parent)
     data = content.encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     tmp_path = Path(tmp_name)

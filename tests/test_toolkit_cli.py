@@ -33,6 +33,8 @@ from lib.toolkit.doctor import run_doctor  # noqa: E402
 from lib.toolkit.qualifications import QUALIFICATION_STATES, resolve_manifest_path  # noqa: E402
 from lib.toolkit.installer import (  # noqa: E402
     ToolkitPaths,
+    _matches_snapshot,
+    _snapshot_target,
     attach_profile,
     clear_agent_model,
     detach_profile,
@@ -678,6 +680,7 @@ class _DiskOrder:
     def fsync(self, fd):
         path = os.readlink(f"/proc/self/fd/{fd}")
         self.unwritten.discard(path)
+        self.changed = [name for name in self.changed if os.path.dirname(name) != path]
         if self.unsaved and path == str(Path(self.unsaved).parent):
             self.unsaved = None
 
@@ -704,7 +707,7 @@ def test_records_and_the_changes_they_describe_survive_a_power_cut_in_order(
             after += 1
         assert any(key.startswith("pending") for key in json.loads(paths.state_file.read_text(encoding="utf-8")))
     with monkeypatch.context() as patch:
-        order = _DiskOrder(patch, (paths.state_file, paths.attachments_file))
+        order = _DiskOrder(patch, (paths.state_file, paths.attachments_file, paths.machine_overlay_file))
         commands[resumed_by or operation]()
     assert order.seen
     assert not order.problems, "\n".join(order.problems)
@@ -724,7 +727,7 @@ def test_a_record_that_cannot_be_made_permanent_stops_the_command(tmp_path: Path
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "fsync", fsync)
-        order = _DiskOrder(patch, (paths.state_file, paths.attachments_file))
+        order = _DiskOrder(patch, (paths.state_file, paths.attachments_file, paths.machine_overlay_file))
         with contextlib.nullcontext() if works else pytest.raises(OSError, match=os.strerror(error)):
             commands["upgrade"]()
     if works:
@@ -733,6 +736,50 @@ def test_a_record_that_cannot_be_made_permanent_stops_the_command(tmp_path: Path
         assert _observable_state(paths, checkout) == before
         commands["upgrade"]()
     assert (paths.opencode_config_dir / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v2.\n"
+
+
+def test_an_interruption_while_undoing_a_failed_final_save_is_recoverable(tmp_path: Path, monkeypatch):
+    """The record that ends an upgrade can replace the recovery record and still fail to be made permanent."""
+    real, after, finished = os.fsync, 0, False
+    while not finished:
+        root = tmp_path / str(after)
+        root.mkdir()
+        paths, checkout, commands = _interruption_fixture(root, "upgrade")
+        before = _observable_state(paths, checkout)
+        with monkeypatch.context() as patch:
+            undoing = _InterruptedWrites(patch, after)
+
+            def fsync(fd):
+                state = json.loads(paths.state_file.read_text(encoding="utf-8"))
+                replaced = state["release_id"] != before["state"]["release_id"]
+                if stat.S_ISDIR(os.fstat(fd).st_mode) and replaced and not hasattr(undoing, "patch"):
+                    undoing.__enter__()
+                    raise OSError(errno.EIO, "Input/output error")
+                real(fd)
+
+            patch.setattr(os, "fsync", fsync)
+            with contextlib.suppress(_Killed, OSError):
+                commands["upgrade"]()
+            finished = undoing.count <= after
+            undoing.__exit__(None, None, None)
+        if not finished:
+            commands["rollback"]()
+        assert _observable_state(paths, checkout) == before, f"interrupted after {after} changes"
+        after += 1
+    assert after > 5
+
+
+@pytest.mark.parametrize("field", ["tree_modes", "tree_dirs", None])
+def test_folder_snapshots_from_every_version_are_compared_as_far_as_they_go(tmp_path: Path, field: str | None):
+    folder = tmp_path / "folder"
+    _write(folder / "sub/file", "Text.\n")
+    snapshot = _snapshot_target(folder, tmp_path / "backup", "folder")
+    modes = snapshot.pop("tree_modes")
+    if field:
+        snapshot[field] = modes if field == "tree_modes" else ["sub"]
+    assert _matches_snapshot(folder, snapshot)
+    (folder / "empty").mkdir()
+    assert _matches_snapshot(folder, snapshot) == (field is None)
 
 
 @pytest.mark.parametrize("state, message", [
