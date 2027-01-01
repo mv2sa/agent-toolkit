@@ -23,6 +23,8 @@ sys.path.insert(0, str(REPO_ROOT))
 from lib.toolkit.installer import ToolkitPaths  # noqa: E402
 import lib.toolkit.provenance as provenance_module  # noqa: E402
 from lib.toolkit.provenance import (  # noqa: E402
+    _build_provenance_context,
+    _toolkit_source_commit_sha,
     append_local_provenance_ledger,
     collect_pr_provenance,
     compute_digest12,
@@ -32,7 +34,6 @@ from lib.toolkit.provenance import (  # noqa: E402
     render_upstream_models_markdown,
     round_coarse_1k,
     validate_pr_provenance_body,
-    _context_asset_files,
 )
 
 
@@ -99,6 +100,29 @@ def _write_context_release(
     )
     paths.current_link.symlink_to(str(release_root))
     return release_root
+
+
+def test_source_commit_probe_does_not_refresh_stale_git_index(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, _, head = _init_git_repo(repo)
+    tracked = repo / "app.py"
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", str(tracked)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(repo), "update-index", "--cacheinfo", f"100644,{blob},app.py"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    index_path = repo / ".git" / "index"
+    stale_index = index_path.read_bytes()
+
+    assert _toolkit_source_commit_sha(repo) == head
+    assert index_path.read_bytes() == stale_index
 
 
 def _make_readonly_opencode_db(db_path: Path) -> str:
@@ -305,7 +329,7 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     assert res["context"]["current"]["head_sha"] == head
     assert res["context"]["current"]["toolkit"]["version"] == "1.3.0"
     assert res["context"]["current"]["runtimes"] == [{"name": "opencode", "version": None}]
-    assert [item["id"] for item in res["context"]["current"]["specialists"]] == ["security-reviewer"]
+    assert res["context"]["current"]["specialists"] is None
     assert res["context"]["current"]["skills"] is None
     assert res["context"]["current"]["policies"] is None
     assert res["context_digest"] == compute_digest12(res["context"])
@@ -339,39 +363,32 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     assert val["contextDigest"] == res["context_digest"]
 
 
-def test_context_specialists_require_verified_installed_release_files(tmp_path: Path):
+def test_toolkit_version_and_commit_come_from_running_source_not_active_release(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
     paths = ToolkitPaths.from_env(tmp_path / "home")
-    assert _context_asset_files(paths)[0] == {}
-
-    release_root = _write_context_release(
+    _write_context_release(
         paths,
-        {
-            "agents/build.md": "---\nname: build\n---\nBuild.\n",
-            "agents/security-reviewer.md": "---\nname: security-reviewer\n---\nReview.\n",
-        },
+        {"agents/build.md": "---\nname: build\n---\nOlder installed definition.\n"},
         commit_sha="b" * 40,
     )
-    files, commit_sha = _context_asset_files(paths)
-    assert set(files) == {"agents/build.md", "agents/security-reviewer.md"}
-    assert commit_sha == "b" * 40
+    running_source_sha = "c" * 40
+    monkeypatch.setattr(
+        provenance_module,
+        "_toolkit_source_commit_sha",
+        lambda source_root: running_source_sha,
+    )
 
-    (release_root / "agents" / "security-reviewer.md").write_text("drifted\n", encoding="utf-8")
-    files, commit_sha = _context_asset_files(paths)
-    assert set(files) == {"agents/build.md"}
-    assert commit_sha == "b" * 40
+    result = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, paths=paths)
 
-    outside = tmp_path / "outside.md"
-    outside.write_text("---\nname: reviewer\n---\nReview.\n", encoding="utf-8")
-    (release_root / "agents" / "reviewer.md").symlink_to(outside)
-    manifest_path = release_root / "release-manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["files"]["agents/reviewer.md"] = hashlib.sha256(outside.read_bytes()).hexdigest()
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    files, _ = _context_asset_files(paths)
-    assert "agents/reviewer.md" not in files
+    assert result["context"]["current"]["toolkit"] == {
+        "version": "1.3.0",
+        "commit_sha": running_source_sha,
+    }
+    assert result["context"]["current"]["specialists"] is None
 
 
-def test_context_specialists_use_effective_terminal_message_agents(tmp_path: Path, monkeypatch):
+def test_context_specialists_stay_unknown_without_definition_load_evidence(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     _, merge_base, _ = _init_git_repo(repo)
     paths = ToolkitPaths.from_env(tmp_path / "home")
@@ -447,8 +464,19 @@ def test_context_specialists_use_effective_terminal_message_agents(tmp_path: Pat
         db_path=tmp_path / "unused.db",
         paths=paths,
     )
-    assert [item["id"] for item in result["context"]["current"]["specialists"]] == ["build"]
+    assert result["context"]["current"]["specialists"] is None
     assert result["payload"]["current"]["merge_base_sha"] == merge_base
+
+    collected["messages"][0]["external"] = "codex"
+    collected["messages"][0]["agent"] = "reviewer"
+    external_result = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=[root_id],
+        db_path=tmp_path / "unused.db",
+        paths=paths,
+    )
+    assert external_result["context"]["current"]["specialists"] is None
 
 
 def test_shared_known_answer_fixture_matches_consumer_and_context_is_optional():
@@ -524,6 +552,41 @@ def test_shared_known_answer_fixture_matches_consumer_and_context_is_optional():
     assert session_result["ok"], session_result
     assert session_result["contextStatus"] == "invalid"
 
+    external_session_id = "01234567-89ab-cdef-0123-456789abcdef"
+    external_session = copy.deepcopy(context)
+    external_session["current"]["toolkit"]["version"] = external_session_id
+    raw_external_body = render_pr_provenance_markdown(payload, context_payload=external_session)
+    raw_external_result = validate_pr_provenance_body(raw_external_body)
+    assert raw_external_result["ok"], raw_external_result
+    assert raw_external_result["digest"] == fixture["expected"]["core_digest"]
+    assert raw_external_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in raw_external_result["contextErrors"])
+
+    escaped_session_id = "".join(f"\\u{ord(char):04x}" for char in external_session_id)
+    escaped_external_json = json.dumps(external_session).replace(external_session_id, escaped_session_id)
+    escaped_external_body = render_pr_provenance_markdown(payload) + (
+        f"\n<!-- {provenance_module.PROVENANCE_CONTEXT_MARKER}\n{escaped_external_json}\n-->\n"
+    )
+    escaped_external_result = validate_pr_provenance_body(escaped_external_body)
+    assert escaped_external_result["ok"], escaped_external_result
+    assert escaped_external_result["digest"] == fixture["expected"]["core_digest"]
+    assert escaped_external_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in escaped_external_result["contextErrors"])
+
+    later_payload = copy.deepcopy(payload)
+    later_payload["current"]["head_sha"] = "d" * 40
+    later_payload["current"]["recorded_at"] = "2027-01-02T00:00:00Z"
+    later_payload["revisions"] = [
+        {
+            "head_sha": payload["current"]["head_sha"],
+            "recorded_at": payload["current"]["recorded_at"],
+        }
+    ]
+    for prior_body in (raw_external_body, escaped_external_body):
+        later_context = _build_provenance_context(later_payload, prior_body=prior_body)
+        assert later_context["revisions"] == []
+        assert external_session_id not in json.dumps(later_context)
+
     duplicate_context = body + "\n<!-- pr-provenance-context:v1\n{}\n-->\n"
     duplicate_result = validate_pr_provenance_body(duplicate_context)
     assert duplicate_result["ok"], duplicate_result
@@ -597,6 +660,91 @@ def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
     )
     assert valid_rev2["ok"], valid_rev2
     assert valid_rev2["contextStatus"] == "present"
+
+
+def test_collector_keeps_history_at_exact_context_byte_limit(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setattr(provenance_module, "_toolkit_source_commit_sha", lambda source_root: None)
+
+    prior = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)
+    prior_current = copy.deepcopy(prior["context"]["current"])
+    entries_by_field: dict[str, list[dict[str, str]]] = {}
+    for field, prefix, count in (
+        ("specialists", "specialist", 64),
+        ("skills", "skill", 100),
+        ("policies", "policy", 16),
+    ):
+        entries = [{"id": f"{prefix}-{index:03d}", "version": "v"} for index in range(count)]
+        prior_current[field] = entries
+        entries_by_field[field] = entries
+
+    next_current = {
+        "head_sha": "d" * 40,
+        "recorded_at": "2027-01-02T00:00:00Z",
+        "toolkit": {"version": "1.3.0", "commit_sha": None},
+        "runtimes": None,
+        "specialists": None,
+        "skills": None,
+        "policies": None,
+    }
+    candidate = {
+        "schema_version": 1,
+        "trust": "author_claimed",
+        "current": next_current,
+        "revisions": [prior_current],
+    }
+    target = provenance_module.PROVENANCE_CONTEXT_MAX_BYTES
+    remaining = target - len(json.dumps(candidate, indent=2, ensure_ascii=False).encode("utf-8"))
+    assert remaining > 0
+    for entries in entries_by_field.values():
+        for item in entries:
+            extension = min(79, remaining)
+            item["version"] = "v" * (1 + extension)
+            remaining -= extension
+            if remaining == 0:
+                break
+        if remaining == 0:
+            break
+    assert remaining == 0
+    assert len(json.dumps(candidate, indent=2, ensure_ascii=False).encode("utf-8")) == target
+
+    prior_context = {
+        "schema_version": 1,
+        "trust": "author_claimed",
+        "current": prior_current,
+        "revisions": [],
+    }
+    prior_body = render_pr_provenance_markdown(prior["payload"], context_payload=prior_context)
+    prior_validation = validate_pr_provenance_body(prior_body)
+    assert prior_validation["ok"], prior_validation
+    assert prior_validation["contextStatus"] == "present"
+
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    (repo / "app.py").write_text("print('exact context boundary')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "boundary fix"], check=True, env=env)
+    current = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        manual_only=True,
+        prior_body=prior_body,
+    )
+
+    serialized_context = json.dumps(current["context"], indent=2, ensure_ascii=False).encode("utf-8")
+    assert len(serialized_context) == target
+    assert len(current["context"]["revisions"]) == 1
+    rendered = render_pr_provenance_markdown(current["payload"], context_payload=current["context"])
+    validated = validate_pr_provenance_body(rendered)
+    assert validated["ok"], validated
+    assert validated["contextStatus"] == "present"
+    assert validated["contextDigest"] == current["context_digest"]
 
 
 def test_private_local_ledger_0600_and_symlink_refusal(tmp_path: Path):

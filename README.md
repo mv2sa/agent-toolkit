@@ -53,7 +53,8 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
   --review-pass code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high
 ./bin/toolkit provenance validate --body-file /tmp/opencode/pr.md
 #    The separate pr-provenance-context:v1 block is author-claimed metadata; it does not
-#    alter the v1 core digest. Unknown runtime versions and unobserved skills/policies stay null.
+#    alter the v1 core digest. Unknown runtime versions and current specialist versions without load-time hash evidence,
+#    plus unobserved skills/policies, stay null.
 #    Upstream repos (Profile B — compact ## Models used without hidden JSON + private local ledger;
 #    add --dev / --review-pass when running outside an OpenCode session):
 ./bin/toolkit provenance collect --format upstream --dev openai/gpt-6.3-astra#high --record-local --pr-ref upstream/repo#42 --scope upstream_local

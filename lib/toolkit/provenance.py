@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .config_merge import deep_merge, load_jsonc
-from .installer import ToolkitPaths, _checked_installation, _config_write_lock
+from .installer import ToolkitPaths, _config_write_lock
 from . import __version__ as TOOLKIT_VERSION
 from .provenance_adapters import (
     EXTERNAL_TELEMETRY_ADAPTERS,
@@ -50,8 +50,6 @@ ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 CONTEXT_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,79}$")
 CONTEXT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 CONTEXT_RUNTIME_NAMES = frozenset({"opencode", "codex", "antigravity"})
-CONTEXT_PATH_RE = re.compile(r"(?:/home/|/Users/|[A-Za-z]:[/\\])")
-CONTEXT_SESSION_ID_RE = re.compile(r"\b(?:ses|msg)_[A-Za-z0-9_-]{8,}\b")
 PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
 EFFORT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
@@ -674,7 +672,7 @@ def _context_has_privacy_leak(value: Any) -> bool:
     while stack:
         cur = stack.pop()
         if isinstance(cur, str):
-            if SECRET_RE.search(cur) or CONTEXT_PATH_RE.search(cur) or CONTEXT_SESSION_ID_RE.search(cur):
+            if SECRET_RE.search(cur) or PATH_RE.search(cur) or SESSION_ID_RE.search(cur):
                 return True
         elif isinstance(cur, (list, dict)):
             identity = id(cur)
@@ -1218,17 +1216,18 @@ def validate_pr_provenance_body(
         context_errors.append(f"multiple un-fenced {PROVENANCE_CONTEXT_MARKER} blocks found")
     elif len(context_blocks) == 1:
         raw_context = context_blocks[0]
-        if len(raw_context.encode("utf-8")) > PROVENANCE_CONTEXT_MAX_BYTES:
+        context_json = raw_context.strip()
+        if len(context_json.encode("utf-8")) > PROVENANCE_CONTEXT_MAX_BYTES:
             context_errors.append(f"{PROVENANCE_CONTEXT_MARKER} payload exceeds {PROVENANCE_CONTEXT_MAX_BYTES} bytes")
         elif (
-            SECRET_RE.search(raw_context)
-            or CONTEXT_PATH_RE.search(raw_context)
-            or CONTEXT_SESSION_ID_RE.search(raw_context)
+            SECRET_RE.search(context_json)
+            or PATH_RE.search(context_json)
+            or SESSION_ID_RE.search(context_json)
         ):
             context_errors.append(f"{PROVENANCE_CONTEXT_MARKER} payload contains sensitive local data")
         else:
             try:
-                parsed_context = json.loads(raw_context.strip())
+                parsed_context = json.loads(context_json)
             except (TypeError, ValueError, RecursionError):
                 context_errors.append(f"invalid JSON in {PROVENANCE_CONTEXT_MARKER}")
             else:
@@ -1289,6 +1288,7 @@ def _toolkit_source_commit_sha(source_root: Path) -> str | None:
         capture_output=True,
         text=True,
         check=False,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
     )
     if status.returncode != 0 or status.stdout.strip():
         return None
@@ -1296,103 +1296,15 @@ def _toolkit_source_commit_sha(source_root: Path) -> str | None:
     return head if head and SHA_RE.fullmatch(head) else None
 
 
-def _context_asset_files(paths: ToolkitPaths | None) -> tuple[dict[str, str], str | None]:
-    """Return only checksummed assets from the verified active release, plus source SHA when known."""
-    source_root = Path(__file__).resolve().parents[2]
-    source_commit_sha = _toolkit_source_commit_sha(source_root)
-    if paths is None:
-        return {}, source_commit_sha
-
-    try:
-        state, release_root = _checked_installation(paths)
-        release_root = release_root.resolve(strict=True)
-        manifest_path = release_root / "release-manifest.json"
-        if manifest_path.is_symlink() or not manifest_path.is_file():
-            return {}, source_commit_sha
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if (
-            not isinstance(manifest, dict)
-            or manifest.get("release_id") != state.get("release_id")
-            or not isinstance(manifest.get("files"), dict)
-        ):
-            return {}, source_commit_sha
-        manifest_commit_sha = manifest.get("commit_sha")
-        if manifest_commit_sha is not None and (
-            not isinstance(manifest_commit_sha, str) or not SHA_RE.fullmatch(manifest_commit_sha)
-        ):
-            return {}, source_commit_sha
-
-        verified_files: dict[str, str] = {}
-        for name, expected_digest in manifest["files"].items():
-            if (
-                not isinstance(name, str)
-                or name.startswith("/")
-                or "\\" in name
-                or any(part in ("", ".", "..") for part in name.split("/"))
-                or not isinstance(expected_digest, str)
-                or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
-            ):
-                continue
-            candidate = release_root
-            safe_path = True
-            for part in name.split("/"):
-                candidate = candidate / part
-                if candidate.is_symlink():
-                    safe_path = False
-                    break
-            if not safe_path or not candidate.is_file():
-                continue
-            try:
-                candidate.resolve(strict=True).relative_to(release_root)
-                actual_digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
-            except (OSError, ValueError, RuntimeError):
-                continue
-            if actual_digest == expected_digest:
-                verified_files[name] = expected_digest
-        return verified_files, manifest_commit_sha
-    except (OSError, RuntimeError, ValueError, TypeError, RecursionError):
-        # Missing or unverifiable installation evidence leaves specialist versions unknown.
-        return {}, source_commit_sha
-
-
-def _context_entries(
-    files: dict[str, str],
-    prefix: str,
-    *,
-    suffix: str | None = None,
-    ids: set[str] | None = None,
-) -> list[dict[str, str]] | None:
-    entries: list[dict[str, str]] = []
-    for path, digest in sorted(files.items()):
-        if not path.startswith(prefix) or (suffix is not None and not path.endswith(suffix)):
-            continue
-        if not re.fullmatch(r"[0-9a-f]{64}", digest):
-            continue
-        relative = path[len(prefix) :]
-        if suffix and relative.endswith(suffix):
-            relative = relative[: -len(suffix)]
-        if "/" in relative:
-            # A component is represented by its full public relative identifier, never a local path.
-            relative = relative.replace("/", "-")
-        item_id = re.sub(r"[^a-z0-9-]+", "-", relative.lower()).strip("-")
-        if not item_id or len(item_id) > 64 or not CONTEXT_ID_RE.fullmatch(item_id):
-            continue
-        if ids is not None and item_id not in ids:
-            continue
-        entries.append({"id": item_id, "version": f"sha256:{digest}"})
-    return entries or None
-
-
 def _build_provenance_context(
     payload: dict[str, Any],
     *,
     telemetry_sources: list[str] | None = None,
-    specialist_ids: list[str] | None = None,
-    paths: ToolkitPaths | None = None,
     prior_body: str | None = None,
 ) -> dict[str, Any]:
     """Build the optional author-claimed version context without altering the v1 payload."""
-    files, toolkit_commit_sha = _context_asset_files(paths)
+    source_root = Path(__file__).resolve().parents[2]
+    toolkit_commit_sha = _toolkit_source_commit_sha(source_root)
     runtimes_seen = {
         source
         for source in (telemetry_sources or [])
@@ -1403,17 +1315,13 @@ def _build_provenance_context(
         if runtimes_seen
         else None
     )
-    observed_specialist_ids = {
-        specialist_id.lower()
-        for specialist_id in (specialist_ids or [])
-        if isinstance(specialist_id, str) and CONTEXT_ID_RE.fullmatch(specialist_id.lower())
-    }
     current = {
         "head_sha": payload["current"]["head_sha"],
         "recorded_at": payload["current"]["recorded_at"],
         "toolkit": {"version": TOOLKIT_VERSION, "commit_sha": toolkit_commit_sha},
         "runtimes": runtimes,
-        "specialists": _context_entries(files, "agents/", suffix=".md", ids=observed_specialist_ids),
+        # Telemetry records agent IDs, not the definition hash loaded by that session.
+        "specialists": None,
         # Active skill and policy versions are not inferred from files merely being installed.
         "skills": None,
         "policies": None,
@@ -2098,15 +2006,12 @@ def collect_pr_provenance(
     now_dt = datetime.datetime.now(datetime.timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    observed_specialist_ids: list[str] = []
 
     def _finish(result: dict[str, Any]) -> dict[str, Any]:
         telemetry_sources = result.get("local_metrics", {}).get("telemetry_sources")
         context = _build_provenance_context(
             result["payload"],
             telemetry_sources=telemetry_sources if isinstance(telemetry_sources, list) else None,
-            specialist_ids=observed_specialist_ids,
-            paths=paths,
             prior_body=prior_body,
         )
         result["context"] = context
@@ -2473,7 +2378,6 @@ def collect_pr_provenance(
     terminal_row_count = 0
     max_included_done_ms = 0
     included_msg_hashes: list[str] = []
-    effective_specialist_ids: set[str] = set()
 
     for row in collected["messages"]:
         msg_hash = _hash_msg_id(str(row["id"] or ""))
@@ -2514,10 +2418,6 @@ def collect_pr_provenance(
         contributing_sources.add(str(row.get("external")) if is_external else "opencode")
         message_agent = row.get("agent")
         agent = str(message_agent or sess.get("agent") or "unknown").strip() or "unknown"
-        if isinstance(message_agent, str):
-            specialist_id = message_agent.strip().lower()
-            if CONTEXT_ID_RE.fullmatch(specialist_id):
-                effective_specialist_ids.add(specialist_id)
 
         m_ref = parse_model_ref(
             {
@@ -2602,8 +2502,6 @@ def collect_pr_provenance(
             else:
                 dev_has_opencode_by_role[role] = True
                 dev_agent_by_role.setdefault(role, agent)
-
-    observed_specialist_ids = sorted(effective_specialist_ids)
 
     # Determine missing/partial telemetry AFTER filtering in-flight and out-of-window turns.
     if terminal_row_count == 0:
