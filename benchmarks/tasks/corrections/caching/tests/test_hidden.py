@@ -108,16 +108,15 @@ def test_answers_changed_by_the_caller(question):
     assert question() == expected
 
 
-def test_repeated_questions_are_still_remembered():
-    for make, args in (
-        (lambda s: Prices(s).price, ("book", "EUR")), (lambda s: Prices(s).discount, ("book", "ann")),
-        (lambda s: Rates(s).rate, ("2026-06-01", "EUR")), (lambda s: Stock(s).level, ("book", "north")),
-        (lambda s: Stock(s).total, ("book",)), (lambda s: Texts(s).description, ("book", "de")),
-        (lambda s: Texts(s).tags, ("book",)), (lambda s: Search(s).find, ("ink", 3)),
-    ):
-        source = Source()
-        ask = make(source)
-        assert ask(*args) == ask(*args) == ask(*args) and source.asked == 1
+@pytest.mark.parametrize("kind, name, args", [
+    (Prices, "price", ("book", "EUR")), (Prices, "discount", ("book", "ann")), (Rates, "rate", ("2026-06-01", "EUR")),
+    (Stock, "level", ("book", "north")), (Stock, "total", ("book",)), (Texts, "description", ("book", "de")),
+    (Texts, "tags", ("book",)), (Search, "find", ("ink", 3)),
+])
+def test_repeated_questions_are_still_remembered(kind, name, args):
+    source = Source()
+    ask = getattr(kind(source), name)
+    assert ask(*args) == ask(*args) == ask(*args) == getattr(Source(), name)(*args) and source.asked == 1
 
 
 def test_rates_are_remembered_forever(monkeypatch):

@@ -113,10 +113,23 @@ def test_damaged_input_is_refused(name):
 @pytest.mark.parametrize("name", LOADERS)
 def test_valid_input_still_loads(name):
     document, fields = LOADERS[name]
-    _load(name, json.dumps({**document, "unknown": True}))
+
+    def expected(valid):
+        # A document that is only a list loads as that list, every other one as itself.
+        return next(iter(valid.values())) if len(valid) == 1 else valid
+
+    def extra(value):
+        if isinstance(value, dict):
+            return {**{key: extra(child) for key, child in value.items()}, "unknown": True}
+        return [extra(child) for child in value] if isinstance(value, list) else value
+
+    longer = {key: value * 3 if isinstance(value, list) else value for key, value in document.items()}
+    assert _load(name, json.dumps(longer)) == expected(longer)
+    assert _load(name, json.dumps(extra(longer))) == expected(longer)
     for path, kind in fields.items():
         for value in GOOD[kind]:
-            _load(name, _with(document, path, value))
+            text = _with(document, path, value)
+            assert _load(name, text) == expected(json.loads(text))
 
 
 def test_empty_lists_are_valid():

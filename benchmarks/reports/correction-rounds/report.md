@@ -80,7 +80,7 @@ In those ten runs the check stopped before it compared the recorded outcomes, so
 
 ### Hidden tests made stricter afterwards
 
-An independent review found that the hidden tests accepted some incomplete fixes: an old cached value that stays after a change, a secret in a request body, an archive emptied before its content is checked, and fixes that rely on a file that was never committed. Two more turned up in a check of the other cases: an unknown cost that depends on the order of records, and a failing page reported as an empty list. All six are rejected now.
+Independent reviews found that the hidden tests accepted some incomplete fixes. Examples are an old cached value that stays after a change, a secret in a request body, an archive emptied before every name in it is checked, a loader that returns no records, and a fix that relies on a file that was never committed. Files in the delivered code could also end the test run early. These gaps are closed, and each known wrong fix is now rejected. Two rules in the cases became clearer: absolute names and `..` parts are never allowed in `paths`, and a request body in `redaction` is a dictionary.
 
 The runs above were scored with the earlier tests and their code was not kept, so they cannot be scored again. This applies to every version alike, but some runs counted as "everything right" may have had such a gap.
 

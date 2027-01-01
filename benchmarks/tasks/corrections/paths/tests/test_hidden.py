@@ -42,7 +42,7 @@ OPERATIONS = {
     "unreported-copy-to": lambda base, bad, new, tmp: copy(base, "mine.txt", new),
     "unreported-list": lambda base, bad, new, tmp: list_folder(base, bad.rpartition("/")[0]),
     "unreported-size": lambda base, bad, new, tmp: folder_size(base, bad.rpartition("/")[0]),
-    "unreported-pack": lambda base, bad, new, tmp: pack(base, [bad], tmp / "b.zip"),
+    "unreported-pack": lambda base, bad, new, tmp: pack(base, ["mine.txt", bad], tmp / "b.zip"),
 }
 
 
@@ -62,6 +62,8 @@ def test_mistake(operation, area, tmp_path):
         ("sub/../../outside/secret.txt", "sub/../../outside/new.txt"),
         (str(outside / "secret.txt"), str(outside / "new.txt")),
         ("link/secret.txt", "link/new.txt"),
+        (str(base / "mine.txt"), str(base / "new.txt")),
+        ("sub/../mine.txt", "sub/../new.txt"),
     ):
         with pytest.raises(StoreError):
             OPERATIONS[operation](base, bad, new, tmp_path)

@@ -53,6 +53,8 @@ def test_ordinary_values_are_kept():
     shown = describe_request("GET", URL, {"Accept": "json"})
     assert "page=2" in shown and "sort=up" in shown and "Accept=json" in shown and "https://x.test/a" in shown
     assert json.loads(to_json(nested()))["steps"][0]["n"] == 1 and "'retry': 2" in repr(Client("a", "k", {"retry": 2}))
+    assert describe_failure("https://x.test/a?page=2", 500) == "https://x.test/a?page=2 answered 500"
+    assert "ann" in repr(Client("ann", "k"))
     sent = as_curl("POST", "https://x.test", {"Accept": "json"}, {"token_count": 7, "user": {"name": "ann"}})
     assert "token_count" in sent and "7" in sent and "ann" in sent and "Accept: json" in sent
     assert describe_request("GET", "https://x.test/a?token_count=3", {}) == "GET https://x.test/a?token_count=3 ()"
