@@ -834,6 +834,13 @@ def install_toolkit(
         }
 
 
+def _remove_directory(target: Path) -> None:
+    """Move a directory aside before deleting it, so an interruption never leaves part of it in place."""
+    trash = Path(tempfile.mkdtemp(prefix=".restore-old-", dir=str(target.parent)))
+    os.replace(target, trash / "tree")
+    shutil.rmtree(trash)
+
+
 def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool = False) -> None:
     target = Path(entry["path"])
     kind = entry["kind"]
@@ -846,18 +853,18 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool
         if target.is_symlink() or target.is_file():
             target.unlink()
         elif is_directory:
-            shutil.rmtree(target)
+            _remove_directory(target)
         return
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if kind == "symlink":
         if is_directory:
-            shutil.rmtree(target)
+            _remove_directory(target)
         _atomic_symlink(Path(entry["link_target"]), target)
     elif kind == "file":
         src = backup_root / "files" / entry["rel_key"]
         if is_directory:
-            shutil.rmtree(target)
+            _remove_directory(target)
         fd, tmp_name = tempfile.mkstemp(prefix=".restore-", dir=str(target.parent))
         os.close(fd)
         try:
@@ -877,7 +884,7 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool
             if target.is_symlink() or target.is_file():
                 target.unlink()
             elif is_directory:
-                shutil.rmtree(target)
+                _remove_directory(target)
             os.replace(stage, target)
         finally:
             shutil.rmtree(stage.parent, ignore_errors=True)
@@ -1388,6 +1395,15 @@ def _attach_profile_unlocked(
             raise RuntimeError(f"Refusing to overwrite unowned existing path: {dest}")
         planned[rel_posix] = paths.current_link / "skills" / "profiles" / profile / sdir.name
 
+    # An interrupted attach can leave other links recorded but missing. They are recreated below if that is possible.
+    missing = {rel: rec for rel, rec in owned_paths.items() if rel not in planned and not os.path.lexists(repo / rel)}
+    for rel_posix, record in missing.items():
+        if not Path(record["target"]).exists():
+            raise RuntimeError(
+                f"{repo / rel_posix} is attached but missing, and the installed release no longer has that skill. "
+                f"Run `toolkit detach --profile {record['profile']} {repo}` first."
+            )
+
     if dry_run:
         return {"dry_run": True, "repo": repo_key, "profile": profile, "planned": sorted(planned.keys())}
 
@@ -1402,14 +1418,12 @@ def _attach_profile_unlocked(
     _save_json_private(paths.attachments_file, attachments)
     _update_git_exclude(repo, list(managed.keys()), attachments=attachments)
 
-    for rel_posix, record in managed.items():
-        # An interrupted attach of another profile can leave its links recorded but missing.
-        if rel_posix not in planned and (os.path.lexists(repo / rel_posix) or not Path(record["target"]).exists()):
-            continue
-        dest = _check_owned_link(repo, rel_posix, record["target"])
+    for rel_posix in [*planned, *missing]:
+        target = managed[rel_posix]["target"]
+        dest = _check_owned_link(repo, rel_posix, target)
         if not dest.is_symlink():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.symlink_to(record["target"])
+            dest.symlink_to(target)
     return {"repo": repo_key, "profile": profile, "attached": sorted(planned.keys())}
 
 

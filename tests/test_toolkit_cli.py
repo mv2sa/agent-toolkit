@@ -403,7 +403,7 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _interruption_fixture(root: Path, operation: str, extra_backup_paths: list[Path] | None = None):
+def _interruption_fixture(root: Path, operation: str, extra_backup_paths: tuple[Path, ...] = ()):
     """Build a small installation that stops just before `operation`, and return it with the commands to run."""
     src, checkout, paths = root / "src", root / "checkout", ToolkitPaths.from_env(root / "home")
     config = paths.opencode_config_dir
@@ -424,11 +424,13 @@ def _interruption_fixture(root: Path, operation: str, extra_backup_paths: list[P
     commit("v1")
     for rel, text in zip(("AGENTS.md", "opencode.json", "notes.txt", "skills/added/SKILL.md"), _USER_TEXT):
         _write(config / rel, text)
+    for name in ("one", "two"):
+        _write(root / "extra" / name, "Backed up.\n")
 
     backups = []
     commands = {
         "install": lambda: backups.append(install_toolkit(
-            src, paths, extra_backup_paths=extra_backup_paths
+            src, paths, extra_backup_paths=[root / "extra", *extra_backup_paths]
         )["backup_id"]),
         "rollback": lambda: rollback_toolkit(paths),
         "rollback to first": lambda: rollback_toolkit(paths, backups[0]),
@@ -456,6 +458,8 @@ def _interruption_fixture(root: Path, operation: str, extra_backup_paths: list[P
         commit("v2")
     if operation.startswith("rollback"):
         commands["install"]()
+        for name in ("one", "two"):
+            _write(root / "extra" / name, "Changed later.\n")
     if operation == "rollback after uninstall":
         commands["uninstall"]()
     commands["upgrade"] = commands["install"]
@@ -465,7 +469,7 @@ def _interruption_fixture(root: Path, operation: str, extra_backup_paths: list[P
 def _observable_state(paths: ToolkitPaths, checkout: Path) -> dict[str, object]:
     """Files and links a user or OpenCode can see, without Toolkit's own leftover temporary files."""
     seen: dict[str, object] = {}
-    for root in (paths.opencode_config_dir, paths.profile_registry, checkout / ".opencode"):
+    for root in (paths.opencode_config_dir, paths.profile_registry, checkout / ".opencode", checkout.parent / "extra"):
         for parent, dirs, files in os.walk(root):
             for path in (Path(parent) / name for name in dirs + files):
                 if _TOOLKIT_LITTER.search(path.relative_to(root).as_posix()):
@@ -549,7 +553,7 @@ def test_every_interruption_point_is_recoverable(tmp_path: Path, monkeypatch, op
 def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(tmp_path: Path, monkeypatch):
     extra = tmp_path / "extra.txt"
     extra.write_text("Before.\n", encoding="utf-8")
-    paths, checkout, commands = _interruption_fixture(tmp_path, "rollback", [extra])
+    paths, checkout, commands = _interruption_fixture(tmp_path, "rollback", (extra,))
     extra.write_text("After.\n", encoding="utf-8")
     current_release = os.readlink(paths.current_link)
     after = 0
@@ -586,6 +590,19 @@ def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(
     assert (config / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v1.\n"
     assert json.loads((config / "opencode.json").read_text(encoding="utf-8"))["version"] == 1
     assert extra.read_text(encoding="utf-8") == "Before.\n"
+
+
+def test_attach_refuses_to_hide_a_recorded_skill_the_release_no_longer_has(tmp_path: Path):
+    paths, checkout, commands = _interruption_fixture(tmp_path, "attach")
+    commands["attach"]()
+    (checkout / ".opencode/skills/ui-skill").unlink()
+    (tmp_path / "src/skills/profiles/ui/ui-skill").rename(tmp_path / "src/skills/profiles/ui/renamed-skill")
+    install_toolkit(tmp_path / "src", paths, allow_working_tree=True)
+    with pytest.raises(RuntimeError, match="toolkit detach --profile ui"):
+        commands["attach other"]()
+    detach_profile(paths, checkout, profile="ui")
+    commands["attach other"]()
+    assert run_doctor(paths, repo=checkout, check_opencode_cli=False)["ok"]
 
 
 @pytest.mark.parametrize("recovery", [
