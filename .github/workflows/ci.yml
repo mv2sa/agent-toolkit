@@ -20,4 +20,4 @@ jobs:
         run: |
           uv sync --locked
           # Field Notes tests need full Git history and run in pages.yml.
-          uv run pytest -q ../tests --ignore=../tests/test_field_notes.py
+          uv run --locked --no-build pytest -q ../tests --ignore=../tests/test_field_notes.py
