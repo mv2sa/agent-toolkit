@@ -131,14 +131,27 @@ def test_interrupted_review_uses_the_limit_but_covers_nothing(delivery):
 
 def test_uncommitted_changes_are_not_clean(delivery):
     repo, record = delivery
+    (repo / "notes.txt").write_text("Mine.\n", encoding="utf-8")
+    result = check_corrections(repo, record)
+    assert result["status"] == "clean" and result["untracked"] == ["notes.txt"]
     (repo / "a.py").write_text("3\n", encoding="utf-8")
     assert check_corrections(repo, record)["next"] == ["Commit your changes. Only committed work is checked."]
 
 
+def test_passing_test_must_have_run_on_the_exact_commit(delivery):
+    repo, record = delivery
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=CI", "-c", "user.email=ci@local", "commit", "-qm", "same", "--allow-empty"],
+        check=True,
+    )
+    result = check_corrections(repo, record)
+    assert result["unreviewed_paths"] == [] and "current commit" in result["findings"][0]["missing"]
+
+
 @pytest.mark.parametrize("counts, signals", [
     ([2, 1, 0], []), ([2, 0, 0], []), ([7], []), ([2, 3], []),
-    ([5, 2, 3], ["blocking findings rose from 2 to 3 in review 3"]),
-    ([7, 4, 9, 5], ["blocking findings rose from 4 to 9 in review 3"]),
+    ([5, 2, 3], ["blocking findings rose from 2 to 3 in round 3"]),
+    ([7, 4, 9, 5], ["blocking findings rose from 4 to 9 in round 3"]),
 ])
 def test_redesign_signal_on_recorded_review_histories(tmp_path: Path, counts, signals):
     repo = tmp_path / "repo"
@@ -161,7 +174,11 @@ def test_returning_cause_or_file_asks_for_a_redesign(delivery):
     first.update(id="first", root_cause="shell parsing")
     second.update(id="second", root_cause="shell parsing", path="b.py", revision=record["reviews"][1]["revision"])
     record["findings"] = [first, second]
-    assert check_corrections(repo, record)["redesign"] == ["root cause 'shell parsing' came back in 2 reviews"]
+    assert check_corrections(repo, record)["redesign"] == ["root cause 'shell parsing' came back in 2 rounds"]
+
+    second["revision"] = first["revision"]
+    record["reviews"][1]["revision"] = first["revision"]
+    assert check_corrections(repo, record)["redesign"] == []
 
 
 def test_finding_report_is_the_full_list_and_its_gaps_stay_visible(delivery):
@@ -179,6 +196,8 @@ def test_finding_report_is_the_full_list_and_its_gaps_stay_visible(delivery):
 
     report["findings"].pop()
     assert check_corrections(repo, record, report)["status"] == "clean"
+    extra = {"id": "extra", "severity": "P1", "path": "b.py", "revision": reviewed}
+    assert check_corrections(repo, {**record, "findings": [*record["findings"], extra]}, report)["status"] == "incomplete"
     with pytest.raises(ValueError, match="unique"):
         check_corrections(repo, {**record, "findings": record["findings"] * 2}, report)
     with pytest.raises(ValueError, match="repeats"):

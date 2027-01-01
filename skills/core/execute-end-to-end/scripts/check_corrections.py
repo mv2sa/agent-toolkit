@@ -14,8 +14,10 @@ Evidence by status:
   deferred   reason, and accepted_by unless the severity is P2, medium or low
   duplicate  of: <finding id>
 
-`--findings` also reads a `review_finding_report` from mv2sa/.github `scripts/review-findings.py`. Its findings are
-then the full list, and the record only says how each one was handled.
+`--findings` also reads a `review_finding_report` from mv2sa/.github `scripts/review-findings.py`. The record then says
+how each reported finding was handled, and may add findings the report does not have.
+
+Only committed work is checked. `untracked` lists other files, which may belong to this change or to someone else.
 
 Exit codes: 0 clean, 1 incomplete, 2 unusable input.
 """
@@ -29,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from check_delivery_state import _run_git
+from check_delivery_state import _json_safe, _parse_porcelain_z, _run_git
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 NOTE_SEVERITIES = {"p2", "medium", "low"}
@@ -87,7 +89,7 @@ def _fixed(finding: dict[str, Any], changes: _Changes) -> str | None:
     test = finding.get("test") if isinstance(finding.get("test"), dict) else {}
     if not _text(test.get("command")) or type(test.get("exit_code")) is not int or test["exit_code"] != 0:
         return "no passing test is recorded"
-    if changes.since(test.get("revision")) != set():
+    if test.get("revision") != changes.head:
         return "the recorded test did not run on the current commit"
     if not _paths(finding.get("swept")):
         return "no files are listed as checked for the same cause"
@@ -118,10 +120,12 @@ def _settle(finding: dict[str, Any], by_id: dict[str, dict[str, Any]], changes: 
 
 def _redesign_signals(reviews: list[dict[str, Any]], findings: list[dict[str, Any]]) -> list[str]:
     """Spot corrections that are not converging, while there is still time to change the approach."""
-    rounds = [[f for f in findings if f.get("revision") == review.get("revision")] for review in reviews]
+    # Two reviews of the same revision are one round, because nothing was corrected in between.
+    revisions = [r["revision"] for r in reviews if _text(r.get("revision"))]
+    rounds = [[f for f in findings if f.get("revision") == revision] for revision in dict.fromkeys(revisions)]
     blocking = [sum(map(_blocking, found)) for found in rounds]
     signals = [
-        f"blocking findings rose from {before} to {after} in review {number}"
+        f"blocking findings rose from {before} to {after} in round {number}"
         for number, (before, after) in enumerate(zip(blocking[1:], blocking[2:]), start=3) if after > before
     ]
     for field, needed in (("root_cause", 2), ("path", 3)):
@@ -129,12 +133,12 @@ def _redesign_signals(reviews: list[dict[str, Any]], findings: list[dict[str, An
         for name in sorted(names):
             seen = sum(any(_text(f.get(field)) == name for f in found) for found in rounds)
             if seen >= needed:
-                signals.append(f"{field.replace('_', ' ')} {name!r} came back in {seen} reviews")
+                signals.append(f"{field.replace('_', ' ')} {name!r} came back in {seen} rounds")
     return signals
 
 
 def _merge_report(report: Any, handled: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
-    """Take the finding list from a 3.2 report and only the handling from the record."""
+    """Take reported facts from a 3.2 report, and the handling and any extra findings from the record."""
     if not isinstance(report, dict) or report.get("record_kind") != "review_finding_report":
         raise ValueError("--findings must be a review_finding_report")
     if not isinstance(report.get("findings"), list) or not all(isinstance(f, dict) for f in report["findings"]):
@@ -200,7 +204,8 @@ def check_corrections(repo: Path, record: Any, report: Any = None) -> dict[str, 
         steps.append("Stop patching single findings. Find the shared cause and change the approach first.")
     if open_groups:
         steps.append("Settle every open finding in one change. Findings listed together share a cause or a file.")
-    if _git(repo, "status", "--porcelain", "--untracked-files=no").strip():
+    uncommitted, untracked = _parse_porcelain_z(_git(repo, "status", "--porcelain", "-z").encode("utf-8", "surrogateescape"))
+    if uncommitted:
         steps.append("Commit your changes. Only committed work is checked.")
     if not source_complete:
         steps.append("Get the missing review output. The finding list is incomplete, so silence does not mean clean.")
@@ -216,6 +221,7 @@ def check_corrections(repo: Path, record: Any, report: Any = None) -> dict[str, 
         "findings": rows,
         "fix_together": [{"group": group, "findings": ids} for group, ids in open_groups.items()],
         "unreviewed_paths": sorted(uncovered),
+        "untracked": sorted(map(_json_safe, untracked)),
         "reviews": {"used": len(reviews), "cap": cap},
         "redesign": redesign,
         "next": steps,
