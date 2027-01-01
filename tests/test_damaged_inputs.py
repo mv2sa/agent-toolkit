@@ -101,13 +101,16 @@ class _Inputs:
 def _call(argv: list[str]) -> tuple[int | str, str]:
     """Return the exit code and output, or the crash."""
     out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True)
+    errors = io.StringIO()
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
             code: int | str = main(argv)
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
     except Exception as exc:
         code = f"{type(exc).__name__}: {str(exc)[:80]}"
+    if "Traceback (most recent call last)" in errors.getvalue():
+        code = "printed a traceback"
     return code, out.buffer.getvalue().decode("utf-8")
 
 
@@ -139,6 +142,8 @@ def _sweep(monkeypatch, argv: list[str], overclaims: Callable[[Any, Any, Any, tu
 
 def _upkeep_overclaims(clean: Any, damaged: Any, _document: Any, _at: tuple) -> str | None:
     before = {report["id"]: report for report in clean["reports"]}
+    if {report["id"] for report in damaged["reports"]} != set(before):
+        return "a report went missing without an error"
     for report in damaged["reports"]:
         for section, amount in (("inference", "estimated_usd"), ("estimated_savings", "usd")):
             was, now = before[report["id"]][section], report[section]
@@ -239,3 +244,10 @@ def test_damaged_session_logs_and_provenance_records(tmp_path: Path, monkeypatch
     assert code == 0
     (tmp_path / "body.md").write_text(body, encoding="utf-8")
     _sweep(monkeypatch, ["provenance", "validate", "--body-file", str(tmp_path / "body.md")])
+
+
+def test_install_refuses_an_unknown_revision(tmp_path: Path):
+    _init_git_repo(tmp_path / "source")
+    assert _call([
+        "--home", str(tmp_path / "home"), "install", "--source", str(tmp_path / "source"), "--ref", "no-such-revision",
+    ]) == (2, "")
