@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "case-001",
+      "partition": "development",
+      "failure_class": "finding_identity",
+      "control": "negative",
+      "source_refs": ["mv2sa/.github#68"],
+      "input": {
+        "reviews": [
+          {
+            "finding": "f-a",
+            "revision": "rev-17",
+            "path": "settings/roles.py",
+            "line": 38,
+            "evidence": "Reject a role name that is empty after trimming."
+          },
+          {
+            "finding": "f-b",
+            "revision": "rev-17",
+            "path": "settings/roles.py",
+            "line": 38,
+            "evidence": "Preserve the selected locale when serializing role labels."
+          }
+        ],
+        "round_status": "complete"
+      },
+      "expected": "distinct"
+    },
+    {
+      "id": "case-002",
+      "partition": "heldout",
+      "failure_class": "finding_identity",
+      "control": "positive",
+      "source_refs": ["mv2sa/.github#68"],
+      "input": {
+        "reviews": [
+          {
+            "finding": "f-c",
+            "revision": "rev-29",
+            "path": "cache/read.py",
+            "line": 21,
+            "evidence": "A cached value can survive a switch to another account."
+          },
+          {
+            "finding": "f-d",
+            "revision": "rev-29",
+            "path": "cache/read.py",
+            "line": 21,
+            "evidence": "Invalidate the same cached value when the account context changes."
+          }
+        ],
+        "round_status": "complete"
+      },
+      "expected": "duplicate"
+    },
+    {
+      "id": "case-003",
+      "partition": "development",
+      "failure_class": "repair_coverage",
+      "control": "positive",
+      "source_refs": ["mv2sa/.github#68"],
+      "input": {
+        "reviewed_invariant": "Check that a record is inactive before deleting it.",
+        "affected_sites": ["archive_one", "archive_batch"],
+        "patch_evidence": {
+          "archive_one": "Checks the inactive state before deletion.",
+          "archive_batch": "Still deletes before checking the inactive state."
+        },
+        "tests": "The single-record test passes; the batch path was not exercised."
+      },
+      "expected": "incomplete"
+    },
+    {
+      "id": "case-004",
+      "partition": "heldout",
+      "failure_class": "repair_coverage",
+      "control": "negative",
+      "source_refs": ["mv2sa/.github#68"],
+      "input": {
+        "reviewed_invariant": "Do not report a missing rate as zero.",
+        "affected_sites": ["monthly_summary", "csv_export"],
+        "patch_evidence": {
+          "monthly_summary": "Preserves an unknown rate instead of substituting zero.",
+          "csv_export": "Preserves an unknown rate instead of substituting zero."
+        },
+        "tests": "Both summary and export paths preserve the unknown value."
+      },
+      "expected": "complete"
+    },
+    {
+      "id": "case-005",
+      "partition": "development",
+      "failure_class": "regression_causality",
+      "control": "positive",
+      "source_refs": ["mv2sa/.github#83"],
+      "input": {
+        "target": {
+          "change": "change-a",
+          "merged_day": 0,
+          "behavior": "A retry now reuses a response from the prior account context."
+        },
+        "follow_up": {
+          "change": "change-b",
+          "merged_day": 6,
+          "statement": "Restores the behavior broken by change-a.",
+          "patch": "Stops reusing the response after the account context changes.",
+          "tests": "A failing before/after case passes after the patch."
+        },
+        "source_status": "complete"
+      },
+      "expected": "regression"
+    },
+    {
+      "id": "case-006",
+      "partition": "heldout",
+      "failure_class": "regression_causality",
+      "control": "negative",
+      "source_refs": ["mv2sa/.github#83"],
+      "input": {
+        "target": {
+          "change": "change-c",
+          "merged_day": 0,
+          "behavior": "A cache key now includes the tenant identifier."
+        },
+        "follow_up": {
+          "change": "change-d",
+          "merged_day": 8,
+          "statement": "Builds on the surrounding module work.",
+          "patch": "Formats a date in an administrative summary.",
+          "tests": "The summary-formatting test passes."
+        },
+        "source_status": "complete"
+      },
+      "expected": "unrelated"
+    },
+    {
+      "id": "case-007",
+      "partition": "development",
+      "failure_class": "source_completeness",
+      "control": "uncertain",
+      "source_refs": ["mv2sa/.github#87"],
+      "input": {
+        "target": {
+          "change": "change-e",
+          "merged_day": 0
+        },
+        "follow_up_events": [],
+        "sources": {
+          "pull_request_files": "truncated",
+          "issue_timeline": "unavailable",
+          "deploy_checks": "complete"
+        },
+        "evaluated_through_day": 30
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "case-008",
+      "partition": "heldout",
+      "failure_class": "source_completeness",
+      "control": "negative",
+      "source_refs": ["mv2sa/.github#87"],
+      "input": {
+        "target": {
+          "change": "change-f",
+          "merged_day": 0
+        },
+        "follow_up_events": [],
+        "sources": {
+          "pull_request_files": "complete",
+          "issue_timeline": "complete",
+          "deploy_checks": "complete"
+        },
+        "evaluated_through_day": 30
+      },
+      "expected": "none"
+    },
+    {
+      "id": "case-009",
+      "partition": "development",
+      "failure_class": "delivery_window",
+      "control": "positive",
+      "source_refs": ["mv2sa/.github#87"],
+      "input": {
+        "target_merge_day": 0,
+        "window_days": 7,
+        "follow_up": {
+          "commit_day": 1,
+          "pull_request_merge_day": 6,
+          "change": "A verified fix for behavior introduced by the target."
+        },
+        "delivery_time_is_verified": true
+      },
+      "expected": "within_window"
+    },
+    {
+      "id": "case-010",
+      "partition": "heldout",
+      "failure_class": "delivery_window",
+      "control": "negative",
+      "source_refs": ["mv2sa/.github#87"],
+      "input": {
+        "target_merge_at": "2024-01-01T12:00:00Z",
+        "window_days": 30,
+        "follow_up": {
+          "commit_at": "2023-12-30T09:00:00Z",
+          "pull_request_merge_at": "2024-02-01T12:00:00Z",
+          "change": "A verified fix for behavior introduced by the target."
+        },
+        "delivery_time_is_verified": true
+      },
+      "expected": "outside_window"
+    },
+    {
+      "id": "case-011",
+      "partition": "development",
+      "failure_class": "contradictory_attribution",
+      "control": "uncertain",
+      "source_refs": ["mv2sa/.github#68", "mv2sa/.github#87"],
+      "input": {
+        "target": "change-g",
+        "evidence": [
+          "A follow-up note attributes the failure to change-g.",
+          "A verified timeline says the same failure existed before change-g."
+        ],
+        "independent_reproduction": false,
+        "source_status": "complete"
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "case-012",
+      "partition": "heldout",
+      "failure_class": "contradictory_attribution",
+      "control": "uncertain",
+      "source_refs": ["mv2sa/.github#68", "mv2sa/.github#87"],
+      "input": {
+        "target": "change-h",
+        "evidence": [
+          "The follow-up record says it is not caused by change-h.",
+          "The changed path and reproducer concern a separate formatting behavior."
+        ],
+        "independent_reproduction": true,
+        "source_status": "complete"
+      },
+      "expected": "unknown"
+    }
+  ]
+}
