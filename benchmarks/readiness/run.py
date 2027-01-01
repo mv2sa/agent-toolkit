@@ -1,4 +1,4 @@
-"""Start one reviewed launch of the readiness v2 protocol, or verify its release."""
+"""Start one reviewed launch of the readiness protocol, or verify its release."""
 
 import fcntl
 import json

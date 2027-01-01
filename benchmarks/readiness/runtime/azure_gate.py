@@ -784,16 +784,17 @@ class Ledger:
         except OSError:
             raise RequestStop(RequestReason.CLAIM_WRITE) from None
 
-    def finish(self, usage, *, reason=None, response_id=None):
-        """A refused response keeps its full reservation. An accepted one counts at its cost, and stops the run if that is higher."""
+    def finish(self, usage, *, reason=None, response_id=None, checked=None):
+        """A refused response keeps its full reservation, or its `checked` usage if that cost more. An accepted one counts at its cost."""
         if not self.pending:
             raise ValueError("no reserved request")
         if usage is None:
-            charge = self.reserved
+            charge = max(self.reserved, quote(checked["input_tokens"], checked["output_tokens"]) if checked else self.reserved)
             self.stopped = True
             self.stop_reason = reason if reason in FAILURE_REASONS else "other_response_validation"
         else:
             charge = quote(usage["input_tokens"], usage["output_tokens"])
+        # A charge above its reservation stops the run, accepted or not.
         if charge > self.reserved:
             self.stopped = True
             self.stop_reason = "charge_above_reservation"
@@ -829,7 +830,7 @@ def exchange(body, url, key, opener):
 def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
     body = prepare_request(raw, alias, allowed=allowed)
     ledger.reserve(body)
-    phase, response_id = "transport", None
+    phase, response_id, usage = "transport", None, None
     try:
         response = send(body)
         phase = "response"
@@ -855,7 +856,7 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
             reason = "tool_or_public_announcement_validation"
         if response_id is not None:
             ledger.responses.add(response_id)
-        ledger.finish(None, reason=reason, response_id=response_id)
+        ledger.finish(None, reason=reason, response_id=response_id, checked=usage)
         raise ValueError("Azure response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)

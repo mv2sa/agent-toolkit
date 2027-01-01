@@ -10,7 +10,7 @@ from readiness_git import REGISTRY_TOOL_NAMES
 
 ROOT = Path(__file__).resolve().parent
 CANARY = ROOT.parent
-PIN = "e7ff37073d033406d45e9305c85abe9cf22d50fcfe801806e478e9c9fa940cac"
+PIN = "b9e0cedc19afc4b4ddba32305cdbb1e8fd055dfb6cc2fe4dfe4106c78f817ad8"
 SCHEDULE = (("R2", "a"), ("R2", "b"), ("R5", "b"), ("R5", "a"))
 
 

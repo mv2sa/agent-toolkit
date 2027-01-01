@@ -528,7 +528,7 @@ class AzureGate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.guarded_call(request("after stop"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
 
-    def test_refused_response_keeps_its_full_reservation(self):
+    def test_refused_response_keeps_its_reservation_or_a_higher_checked_charge(self):
         def reject(_):
             raise ValueError("fixture announcement")
 
@@ -550,8 +550,12 @@ class AzureGate(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observe)
                     status = json.loads((ledger.claims / "1.1.status").read_bytes())
-                    self.assertEqual((ledger.stopped, ledger.stop_reason, status["reason"]), (True, reason, reason))
-                    self.assertEqual((ledger.cost, Decimal(status["maximum_usd"])), (ledger.reserved, ledger.reserved))
+                    # Only a complete, validated reply proves its charge. A failed one keeps the reservation.
+                    proven = tokens == 90_000 and stream != failed
+                    expected = "charge_above_reservation" if proven else reason
+                    charge = gate.quote(90_000, 15) if proven else ledger.reserved
+                    self.assertEqual((ledger.stopped, ledger.stop_reason, status["reason"]), (True, expected, expected))
+                    self.assertEqual((ledger.cost, Decimal(status["maximum_usd"])), (charge, charge))
                     # A complete response that is refused still uses up its identity.
                     self.assertEqual(status.get("response_id") in ledger.responses, stream != failed)
 

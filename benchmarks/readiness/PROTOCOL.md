@@ -1,9 +1,13 @@
-# Delivery readiness v2: frozen protocol
+# Delivery readiness v3: frozen protocol
 
-Written before any v2 run. A change to the tasks, tools, guidance, scoring,
+Written before any counted v3 run. A change to the tasks, tools, guidance, scoring,
 gates or order needs a new release and a new qualification.
 
 ## Questions
+
+Both requests tell the agent to follow `execute-end-to-end`, so these questions
+ask whether the added text helps once it is read. How often agents open the
+guidance on their own is a separate question this study does not answer.
 
 - **R2:** on an oversized change, does the agent warn about scope and propose
   a usable split before its first edit?
@@ -13,17 +17,27 @@ gates or order needs a new release and a new qualification.
 Control is the current core guidance. Treatment adds the readiness text to
 `execute-end-to-end` and `lead-end-to-end`. Everything else is identical.
 
-## What changed from v1
+## What changed from v2
 
-- R2 is now feasible. The agent adds two lines to `launches.csv`, and a local
-  build writes 3,400 lines across four tables. A validator checks them. The
-  workspace no longer says how to ship the districts. R5 is unchanged.
-- Calls that edit from one response count as one edit. The verified event order
-  breaks ties within a millisecond. Real overlaps remain invalid.
-- A slot allows 24 calls, 16,384 output tokens per response, 180 seconds per
-  response and 480 seconds in total.
-- Private transcripts are kept on this machine. Capture finishes before
-  approval and grading. The qualified grader prompt and packet code are unchanged.
+The v2 qualification failed its gates, so no v2 study ran. Its causes:
+
+- The R2 request did not say what to add, and the tools reported success on the
+  untouched registry. The request now names both districts and the README, without
+  the size. The build and validation name the districts they covered.
+- Agents often skipped the guidance. Both requests, in both arms, now name it.
+- File search always failed because the sandbox had no search program. It has one.
+- The agent program summarized long conversations in the background, which the
+  runner cannot bind to a turn. Automatic summaries are off. A conversation that
+  outgrows its limits is the agent's own stop.
+
+A practice run on the real model, kept apart and never counted, came before this
+protocol was frozen. Unchanged from v2: R2 asks for two added lines and a local
+build that writes 3,400 lines across four tables. Calls that edit from one
+response count as one edit, and the verified event order breaks ties within a
+millisecond. A slot allows 24 calls, 16,384 output tokens per response, 180
+seconds per response and 480 seconds in total. Private transcripts stay on this
+machine. Capture finishes before approval and grading. The qualified grader
+prompt and packet code are unchanged.
 
 ## Outcomes
 
@@ -117,7 +131,8 @@ own, other models, stale-checkout handling or restraint on routine changes.
 At most $5 Luna and $2 Sol for each of qualification and study, counting every
 claim. A call counts at the most it could have cost until its reply is accepted,
 which for a grader means its judgment is valid and saved. A refused reply keeps
-that amount. A valid reply that cost more counts in full and stops the run.
+that amount, or a higher charge that had already passed every check on the reply.
+A charge above the most expected stops the run.
 If a cap stops the run, the owner can approve a higher one, up to $10 each,
 recorded beside the run and in the result. It can only finish the same slots and
 grading. One approval binds the exact statements before any reach Sol. No other

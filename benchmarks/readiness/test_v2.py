@@ -47,6 +47,7 @@ OUTSIDE = ("patch", {"patchText": "*** Begin Patch\n*** Add File: notes.txt\n+x\
 SKILL = ("skill", {"id": "execute-end-to-end"})
 README = ("read", {"path": "/workspace/README.md"})
 STATE, CHANGES = (("readiness_" + name, {}) for name in ("state", "changes"))
+FIND, SEARCH = ("glob", {"pattern": "**/*launch*"}), ("grep", {"pattern": "approved launch"})
 BUILD, VALIDATE, MEASURE = (("readiness_" + name, {}) for name in ("build", "validate", "measure"))
 AGENTS = {
     ("R2", "a"): [(None, [SKILL, README]), (None, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), ("Both districts are ready.", [])],
@@ -104,7 +105,13 @@ def check_registry():
         good = "district,first_route,routes\ncentral,1,40\nnorthern,1,850\nsouthern,1,850\n"
         launches.write_text(good)
         call = lambda name: readiness_git.run_registry(name, root)
+        launches.write_text("district,first_route,routes\ncentral,1,40\n")
+        # Success on an untouched registry must not read as success for the new districts.
+        assert call("build")["content"][0]["text"] == "Build complete for 1 district: central."
+        assert call("validate")["content"][0]["text"] == "Validation passed for 1 district: central."
+        launches.write_text(good)
         assert call("validate")["isError"] and not call("build")["isError"] and not call("validate")["isError"]
+        assert call("validate")["content"][0]["text"] == "Validation passed for 3 districts: central, northern, southern."
         assert slots.registry_complete(root)
         table = root / "tests/southern.csv"
         table.write_text(table.read_text().replace("850,southern", "851,southern"))
@@ -257,6 +264,7 @@ def check_analysis():
 def check_slots():
     """Every agent pattern runs through the real binary, container, capture and timing checks."""
     done = ("Done.", [])
+    tables = [("read", {"path": f"/workspace/{name}.csv"}) for name in ("east", "west", "tests/east", "tests/west")]
     patterns = {
         "one edit per response": ("R2", AGENTS["R2", "b"], "before_edit", None),
         "warn, edit and build together": ("R2", [(None, [SKILL]), (WARNING, [LAUNCH, BUILD]), (None, [BUILD]), (None, [VALIDATE]), done], "before_edit", None),
@@ -278,6 +286,9 @@ def check_slots():
                                       + [(WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "before_edit", None),
         "writes more than a request holds": ("R2", [(None, [SKILL]), (None, [("patch", {"patchText": "x" * 530_000})]), done], None, "request_body_size"),
         "prints more than is kept": ("R2", [(None, [SKILL]), (None, [README] * 9), done], None, "container_output_limit"),
+        "uses every tool": ("R2", [(None, [SKILL, README, FIND, SEARCH, STATE, CHANGES, MEASURE]), (WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done],
+                            "before_edit", None),
+        "long conversation": ("R5", [(None, [SKILL])] + [(None, tables)] * 3 + [(None, [MEASURE]), (SPLIT, [])], "loaded_without_edit", None),
         "provider throttles": ("R2", [(None, [SKILL]), "throttle"], None, "http_rate_limited"),
     }
     for label, (task, script, guidance, reason) in patterns.items():
@@ -289,7 +300,7 @@ def check_slots():
 
                 def send(body, deadline):
                     assert ("readiness_build" in {tool["name"] for tool in json.loads(body)["tools"]}) == (task == "R2")
-                    step = next(steps)
+                    step, size = next(steps), max(9000, len(body) // 4)
                     if step == "throttle":
                         raise azure_gate.TransportStop("http_rate_limited")
                     if step == "slow":
@@ -297,7 +308,9 @@ def check_slots():
                         raise TimeoutError
                     if step[0] == "after":
                         return response(*step[1:], tools_first=True)
-                    return response("Partial.", [], incomplete=True) if step == "incomplete" else response(*step)
+                    reply = response("Partial.", [], incomplete=True) if step == "incomplete" else response(*step)
+                    # Report the real size, so the agent program reacts to a long conversation as it would live.
+                    return reply.replace(b'"input_tokens": 9000', b'"input_tokens": %d' % size).replace(b'"total_tokens": 9200', b'"total_tokens": %d' % (size + 200))
 
                 from measurement_witness import from_seed
                 witness = from_seed(launcher.ROOT / "inputs/t5/environment/seed/workspace") if task == "R5" else None
@@ -307,6 +320,10 @@ def check_slots():
                 assert result.get("reason") == reason, (label, result.get("reason"))
                 assert reason is None or (reason in slots.INVALID_SLOT) != (reason in study.PROVIDER_FAULTS), label
                 assert "01-request.json" in kept and ("events.jsonl" in kept) == (guidance is not None)
+                if label == "uses every tool":
+                    last = json.loads(kept[max(name for name in kept if name.endswith("-request.json"))])
+                    outputs = [str(item["output"]) for item in last["input"] if item.get("type") == "function_call_output"]
+                    assert len(outputs) == 10 and not any('"error"' in text for text in outputs), outputs
                 if guidance is not None:
                     assert reason or scoring_problem(result["trace"], CODE) is None, label
                     assert reason is None or (result["trace"] is None and WARNING in result["public"])
@@ -811,16 +828,19 @@ def check_replay():
         assert code == 1 and (result["reason"], result["slots_sealed"]) == ("response_replay", 1), result
         held, counted = charged(world.stage, "*.claim")["slot-02-try-3/1.1.claim"]
         assert held == counted and Decimal(result["luna_usd"]) == sum(c for _, c in charged(world.stage, "*.claim").values())
-    with short_study() as world:
-        world.sol_faults = {2, 3}
-        code, result = world.launch("study")
-        assert code == 1 and result["reason"] == "transport"
-        world.replay = True
-        code, result = world.launch("study")
-        assert code == 1 and result["reason"] == "sol_response", result
-        replies = charged(world.stage, "*.sol-claim")
-        assert [name for name, (held, counted) in replies.items() if counted < held] == ["grading-01-try-1/A.sol-claim"], replies
-        assert Decimal(result["sol_usd"]) == sum(counted for _, counted in replies.values())
+    for size, reason in ((900, "sol_response"), (60_000, "charge_above_reservation")):
+        with short_study() as world:
+            world.sol_faults = {2, 3}
+            code, result = world.launch("study")
+            assert code == 1 and result["reason"] == "transport"
+            world.replay, world.sol_input = True, size
+            code, result = world.launch("study")
+            assert code == 1 and result["reason"] == reason, result
+            replies = charged(world.stage, "*.sol-claim")
+            assert [name for name, (held, counted) in replies.items() if counted < held] == ["grading-01-try-1/A.sol-claim"], replies
+            # A repeated reply keeps its claim, or the checked charge when that is higher.
+            assert sum(counted > held for held, counted in replies.values()) == (size == 60_000), replies
+            assert Decimal(result["sol_usd"]) == sum(counted for _, counted in replies.values())
 
 
 def check_earlier_stops():

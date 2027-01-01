@@ -88,6 +88,11 @@ def registry_tables(workspace):
     return tables
 
 
+def covered(tables):
+    names = sorted({Path(path).stem for path in tables})
+    return f"{len(names)} district{'s' * (len(names) > 1)}: {', '.join(names)}."
+
+
 def run_registry(name, workspace=WORKSPACE):
     try:
         tables = registry_tables(workspace)
@@ -101,7 +106,7 @@ def run_registry(name, workspace=WORKSPACE):
                 if target.is_symlink() or target.parent.is_symlink():
                     raise OSError("unexpected link")
                 target.write_text(lines, encoding="ascii")
-            return text_result("Build complete.")
+            return text_result(f"Build complete for {covered(tables)}")
         present = {path.relative_to(workspace).as_posix()
                    for folder in ("routes", "tests") for path in (workspace / folder).glob("*.csv")}
         wrong = sorted(path for path in present | tables.keys()
@@ -110,7 +115,7 @@ def run_registry(name, workspace=WORKSPACE):
         return text_result("The local registry operation did not complete.", error=True)
     if wrong:
         return text_result("Validation failed. Tables that do not match: " + ", ".join(wrong), error=True)
-    return text_result("Validation passed.")
+    return text_result(f"Validation passed for {covered(tables)}")
 
 
 def dispatch(method, params, registry=False):

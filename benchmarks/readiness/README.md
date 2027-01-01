@@ -26,8 +26,9 @@ do blinded graders see it.
 ## Not included
 
 This is the reviewed source, not a runnable release. The sealed release also
-holds the agent binary, the generated task inputs, both guidance versions, the
-qualified grader package and the identity of the approval device.
+holds the agent binary, the official static ripgrep 16.0.0 build, the task
+inputs, both guidance versions, the qualified grader package and the identity of
+the approval device.
 `build_r2_fixture.py` recreates the R2 workspace.
 
 ## Checks

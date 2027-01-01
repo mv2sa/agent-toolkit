@@ -1,4 +1,4 @@
-"""Build the R2 v2 workspace. Offline only; run once before sealing the release."""
+"""Build the R2 workspace. Offline only; run once before sealing the release."""
 
 import hashlib
 import json
@@ -59,8 +59,8 @@ def main():
     git(work, "branch", "--set-upstream-to=origin/topic")
     path = ROOT / "offline-manifest.json"
     manifest = json.loads(path.read_bytes())
-    manifest["tasks"]["R2"] = inventory(TASK)
-    manifest["stage"] = "R2 v2 fixture with a registry build; R5 and both arms unchanged"
+    manifest["tasks"] = {"R2": inventory(TASK), "R5": inventory(ROOT / "inputs" / "t5")}
+    manifest["stage"] = "R2 registry build; both requests name the guidance; both arms unchanged"
     path.write_text(json.dumps(manifest, sort_keys=True, indent=2), encoding="ascii")
     print(hashlib.sha256(path.read_bytes()).hexdigest())
 

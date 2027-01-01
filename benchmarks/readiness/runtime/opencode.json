@@ -35,6 +35,7 @@
       }
     }
   },
+  "compaction": { "auto": false },
   "mcp": {
     "servers": {
       "readiness": {

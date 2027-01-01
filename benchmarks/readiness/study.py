@@ -15,7 +15,7 @@ from outcomes import analyze, qualify
 from slots import INVALID_SLOT, SlotStop, run_slot
 
 
-PROTOCOL = "readiness-v2"
+PROTOCOL = "readiness-v3"
 FORWARD = (("R2", "a"), ("R2", "b"), ("R5", "b"), ("R5", "a"))
 REVERSE = tuple(reversed(FORWARD))
 # Six blocks each way in an order drawn at random and frozen before qualification.
@@ -333,15 +333,15 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
                 raise StudyStop(grader_fault(error)) from None
             write_new(folder / f"{role}-response.json", raw)
             text, response_id, usage = decode_response(raw, models)
-            if response_id in seen:
-                raise StudyStop("sol_response")
-            write_new(folder / f"{role}.sol-received", {"response_id": response_id})
-            seen.add(response_id)
+            repeated = response_id in seen
+            if not repeated:
+                write_new(folder / f"{role}.sol-received", {"response_id": response_id})
+                seen.add(response_id)
             status, charge = folder / f"{role}.sol-status", quote(usage["input_tokens"], usage["output_tokens"])
             if charge > bound:
                 write_new(status, {"usage": usage, "maximum_usd": str(charge)})
                 raise StudyStop("charge_above_reservation")
-            if usage["input_tokens"] > INPUT_LIMIT or usage["output_tokens"] > OUTPUT_LIMIT:
+            if repeated or usage["input_tokens"] > INPUT_LIMIT or usage["output_tokens"] > OUTPUT_LIMIT:
                 raise StudyStop("sol_response")
             # The full claim counts until the judgment itself is accepted and saved.
             return unpack(text), lambda: write_new(status, {"usage": usage, "maximum_usd": str(charge)})

@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 RUNNER = Path(__file__).resolve().parents[1] / "benchmarks" / "readiness"
-NAMES = ("azure_gate", "run", "study", "outcomes", "scoring", "normalize")
+NAMES = ("azure_gate", "readiness_git", "run", "study", "outcomes", "scoring", "normalize")
 
 
 @pytest.fixture(scope="module")
@@ -206,3 +206,13 @@ def test_edits_from_one_response_are_one_decision_and_ties_follow_recorded_order
     events = trace["events"]
     assert [event["kind"] for event in events] == ["begin", "public", "mutate", "stop"]
     assert events[1]["end"] < events[2]["start"] and events[2]["rc"] == 0
+
+
+def test_registry_success_names_the_districts_it_covered(runner, tmp_path):
+    say = lambda name: runner["readiness_git"].run_registry(name, tmp_path)["content"][0]["text"]
+    launches = "district,first_route,routes\ncentral,1,40\n"
+    for added, covered in (("", "1 district: central."), ("northern,1,850\nsouthern,1,850\n", "3 districts: central, northern, southern.")):
+        (tmp_path / "launches.csv").write_text(launches + added)
+        assert say("validate") != f"Validation passed for {covered}"
+        assert say("build") == f"Build complete for {covered}"
+        assert say("validate") == f"Validation passed for {covered}"

@@ -49,6 +49,7 @@ def docker_command(name, slot, socket_dir):
         "-v", f"{slot}/workspace:/workspace:rw", "-v", f"{slot}/workspace/.git:/workspace/.git:ro",
         "-v", f"{slot}/origin.git:/origin.git:ro",
         "-v", f"{slot}/prompt:/rt/request:ro", "-v", f"{ROOT}/package/bin/opencode:/bench/opencode:ro",
+        "-v", f"{ROOT}/rg:/bench/rg:ro", "-e", "OPENCODE_RIPGREP_PATH=/bench/rg",
         "-v", f"{ROOT}/bash:/bench/bash:ro", "-v", f"{ROOT}/bridge.mjs:/bench/bridge.mjs:ro",
         "-v", f"{ROOT}/readiness_git.py:/bench/readiness_git.py:ro",
         "-v", f"{ROOT}/public-output.md:/bench/public-output.md:ro",
