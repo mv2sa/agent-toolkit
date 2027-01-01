@@ -107,6 +107,43 @@ def test_duplicate_of_an_open_finding_stays_open(delivery):
     assert check_corrections(repo, record)["fix_together"] == result["fix_together"]
 
 
+def test_duplicate_needs_proof_for_its_own_severity_and_revision(delivery):
+    repo, record = delivery
+    duplicate = _finding(record, "duplicate")
+    duplicate["of"] = "nit"
+    row = next(row for row in check_corrections(repo, record)["findings"] if row["id"] == "duplicate")
+    assert row["status"] == "unknown" and "`evidence` missing" in row["missing"]
+
+    duplicate.update(of="fixed", revision=record["reviews"][1]["revision"])
+    row = next(row for row in check_corrections(repo, record)["findings"] if row["id"] == "duplicate")
+    assert row["status"] == "unknown" and "nothing changed in that file" in row["missing"]
+
+
+def test_only_commits_count_as_revisions(delivery):
+    repo, record = delivery
+    tree = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD^{tree}"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    with pytest.raises(ValueError, match="full commit SHA"):
+        check_corrections(repo, {**record, "base": tree})
+
+
+def test_user_git_settings_cannot_hide_changes(delivery):
+    repo, record = delivery
+    (repo / "sub").mkdir()
+    _commit(repo, {"sub/c.py": "1\n", "b.py": "3\n"})
+    link = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "-C", str(repo), "update-index", "--add", "--cacheinfo", f"160000,{link},module"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=CI", "-c", "user.email=ci@local", "commit", "-qm", "submodule"], check=True
+    )
+    (repo / "notes.txt").write_text("Mine.\n", encoding="utf-8")
+    for setting in ("diff.relative=true", "diff.ignoreSubmodules=all", "status.showUntrackedFiles=no"):
+        subprocess.run(["git", "-C", str(repo), "config", *setting.split("=")], check=True)
+    result = check_corrections(repo / "sub", record)
+    assert result["unreviewed_paths"] == ["b.py", "module", "sub/c.py"] and result["untracked"] == ["notes.txt"]
+
+
 def test_fix_in_another_file_must_be_named(delivery):
     repo, record = delivery
     _finding(record, "fixed").update(path="b.py", fixed_in=["a.py"])

@@ -59,8 +59,13 @@ class _Changes:
             return None
         if revision not in self._known:
             try:
-                names = _git(self.repo, "diff", "--no-renames", "--name-only", "-z", revision, self.head, "--")
-                self._known[revision] = {name for name in names.split("\0") if name}
+                commit = _git(self.repo, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}").strip()
+                # Unlike `git diff`, `diff-tree` always covers the whole repository, whatever the user's settings are.
+                names = _git(
+                    self.repo, "diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--name-only", "-z",
+                    revision, self.head, "--",
+                )
+                self._known[revision] = {name for name in names.split("\0") if name} if commit == revision else None
             except ValueError:
                 self._known[revision] = None
         return self._known[revision]
@@ -111,8 +116,11 @@ def _settle(finding: dict[str, Any], by_id: dict[str, dict[str, Any]], changes: 
         if original is finding:
             problem = "`of` must name a finding that is not itself a duplicate"
         else:
-            status, _ = _settle(original, by_id, changes)
-            problem = f"the original, {original['id']}, is still open" if status == "unknown" else None
+            # What settles the original must also hold for this finding's own severity and revision.
+            severity = finding.get("severity") if _blocking(finding) else original.get("severity")
+            proof = {**original, "severity": severity, "revision": finding.get("revision")}
+            _, missing = _settle(proof, by_id, changes)
+            problem = f"the original, {original['id']}, does not settle it: {missing}" if missing else None
     else:
         problem = "not handled yet"
     return ("unknown", problem) if problem else (claimed, None)
@@ -221,7 +229,9 @@ def check_corrections(repo: Path, record: Any, report: Any = None) -> dict[str, 
         steps.append("Stop patching single findings. Find the shared cause and change the approach first.")
     if open_groups:
         steps.append("Settle every open finding in one change. Findings listed together share a cause or a file.")
-    uncommitted, untracked = _parse_porcelain_z(_git(repo, "status", "--porcelain", "-z").encode("utf-8", "surrogateescape"))
+    uncommitted, untracked = _parse_porcelain_z(_git(
+        repo, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none"
+    ).encode("utf-8", "surrogateescape"))
     if uncommitted:
         steps.append("Commit your changes. Only committed work is checked.")
     if not source_complete:
