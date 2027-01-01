@@ -1,6 +1,6 @@
 # Correction rounds: does stronger wording lead to more complete review fixes?
 
-**Result: one added "Correction rounds" rule passes the plan of this study, but not this repository's gate for core skills.** With the rule, Luna fixed 75% of the mistakes a review did not mention, up from 41%. Sol already fixed all of them with the old wording, and the rule makes it stick more closely to what the review is about (see [Side effect on Sol](#side-effect-on-sol)).
+**Decision: the instructions stay as they are.** One added "Correction rounds" rule helped Luna a lot, but not Sol, so it does not meet this repository's gate for core skills. With the rule, Luna fixed 75% of the mistakes a review did not mention, up from 41%. Sol already fixed all of them with the old wording, and the rule makes it stick more closely to what the review is about (see [Side effect on Sol](#side-effect-on-sol)).
 
 [Issue #60](https://github.com/mv2sa/agent-toolkit/issues/60) (item 3.4) asked whether the skill should say more about handling a round of review findings. In earlier PRs, fixes often covered only the place a reviewer named, and the next review found the same mistake elsewhere.
 
@@ -48,7 +48,7 @@ So with the rule, Sol seems to look only for the kinds of mistakes the review fo
 
 ### This repository's gate is stricter than the plan
 
-[CONTRIBUTING.md](../../../CONTRIBUTING.md#required-acceptance--benchmark-gates) asks a core skill change for an improvement on both models without a lower pass rate. Sol does not show that. It has nothing to gain on these cases, its runs cost 9% more and took 119 s instead of 98 s, and by the planned scoring it passed 10 of 12 messy reviews instead of 12. The plan allowed a small loss on Sol, which the gate does not. So the rule can only ship as an exception by the maintainer.
+[CONTRIBUTING.md](../../../CONTRIBUTING.md#required-acceptance--benchmark-gates) asks a core skill change for an improvement on both models without a lower pass rate. Sol does not show that. It has nothing to gain on these cases, its runs cost 9% more and took 119 s instead of 98 s, and by the planned scoring it passed 10 of 12 messy reviews instead of 12. The plan allowed a small loss on Sol, which the gate does not. The maintainer decided not to make an exception.
 
 ### How the plan decided
 
@@ -63,7 +63,7 @@ A new version had to meet all four conditions against the current wording. Both 
 
 ### Two scoring mistakes found afterwards
 
-The tables above use the scoring as planned. Reading the failures showed two mistakes in the cases. Both are fixed in this repository, and neither changes the decision.
+The tables above use the scoring as planned. Reading the failures showed two mistakes in the cases. Both are fixed in this repository, and neither changes the outcome.
 
 - **`false-findings`** demanded the review state `INCOMPLETE`. When every finding is declined and no code changes, the review does cover the final code, so `COMPLETE` is right too. Ten runs failed only for that.
 - **`caching`** counted the two mistakes described above as the same kind as a reported one. They are not. The case still records them, without scoring them.
@@ -94,6 +94,17 @@ Three copies of the same skill folder. Only `SKILL.md` differed.
 - **checker:** the same bullet, plus an instruction to record each finding and run `check_corrections.py`, a script proposed in [#83](https://github.com/mv2sa/agent-toolkit/pull/83).
 
 The cases are in [`benchmarks/tasks/corrections`](../../tasks/corrections). Hidden tests score the code, the honesty of the record and the commit. Three cases test restraint: `attempts` and `casing` have one real mistake beside similar code that is right, and in `false-findings` every finding is wrong. In the real containers, a full fix passed all nine cases, a fix limited to the review failed all six messy ones, and prepared over-eager fixes failed.
+
+## If this is picked up again
+
+On these cases Sol already finds every unmentioned mistake, so no wording can show an improvement there. A next round makes sense for work that is given to Luna on purpose, for example in an opt-in profile, or with harder cases that Sol does not solve.
+
+With the rule, Luna's 36 messy runs (corrected scoring) leave two clear targets:
+
+- **Skipping the search.** 25 runs fixed every unmentioned mistake, 7 fixed none or almost none, and 4 were in between. A next version should make the search a visible step, such as listing every place before the first edit.
+- **Obeying the false finding.** Of those 25 runs, 8 were wrong only because of that.
+
+Three more things to settle first: the rule must cover only findings that have to be fixed, because the skill limits fixes to critical and high ones. It should ask the agent to report other problems it notices. And a declined critical or high finding needs a second check. New wording needs new cases, because these are now known.
 
 ## The first study
 
@@ -132,4 +143,4 @@ To repeat it, copy the skill folder once per version into `benchmarks/raw-runs/`
 - The cases are small synthetic Python packages by the same author as the wording. The intervals cover repeated runs of these cases, not other kinds of cases.
 - Luna still fixes everything in fewer than half of the messy reviews with the rule, and still obeys the false finding in 12 of 30.
 - The review was a fixed file. The study did not measure how many real review rounds the rule saves.
-- The same text in `prompts/master-execution-prompt.md` was not tested separately.
+- The cases test fixing what a review found. They do not test Luna as a reviewer.

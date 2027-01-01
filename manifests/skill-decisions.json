@@ -165,14 +165,11 @@
           "benchmarks/reports/agent1on1-a7-execute-end-to-end/report.md",
           "benchmarks/reports/agent1on1-a7-execute-end-to-end/summary.json",
           "benchmarks/reports/v1.2-trigger-eval-all7/report.md",
-          "benchmarks/reports/v1.2-trigger-eval-all7/summary.json",
-          "benchmarks/reports/correction-rounds/report.md",
-          "benchmarks/reports/correction-rounds/summary.json"
+          "benchmarks/reports/v1.2-trigger-eval-all7/summary.json"
         ],
         "limits": [
           "Qualified on a 3-turn synthetic delivery task and the trigger evaluation; long multi-milestone delivery and live product repositories are unmeasured.",
-          "Global core skill; replaces manual prompt copy-paste and contributes standing prompt tokens disclosed in the ledger.",
-          "The correction-round rule was measured on nine synthetic cases with 6 Luna runs and 2 Sol runs per case. Sol stopped fixing rule violations of a kind the review did not mention."
+          "Global core skill; replaces manual prompt copy-paste and contributes standing prompt tokens disclosed in the ledger."
         ],
         "reassessment_conditions": [
           "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."
