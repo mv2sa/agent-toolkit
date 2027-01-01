@@ -387,6 +387,16 @@ def test_scoped_env_requires_base_url_and_configures_all_specialist_providers(tm
     assert "openai" in cfg["providers"]
     assert cfg["providers"]["openai"]["settings"]["baseURL"] == "https://scoped.example.invalid/v1"
 
+    azure = tmp_path / "arms.json"
+    arm = {"primary_agent": "build", "model": "azure/gpt-6-luna#high"}
+    azure.write_text(json.dumps({"opencode_version": "2.5.1", "arms": {"a": arm}}), encoding="utf-8")
+    ag = HardenedOpenCodeBenchAgent(
+        logs_dir=tmp_path, arm="a", arms_config_path=azure, scoped_base_url="https://scoped.example.invalid/openai"
+    )
+    assert ag._build_opencode_json()["providers"] == {"azure": {"settings": {
+        "baseURL": "https://scoped.example.invalid/openai", "apiKey": "{env:BENCH_SCOPED_API_KEY}",
+    }}}
+
 
 def test_reviewer_unbounded_eval_isolation_scoring_and_control_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import importlib.util

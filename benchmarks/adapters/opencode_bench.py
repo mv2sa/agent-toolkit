@@ -248,7 +248,7 @@ ALLOWED_TOOLS = {
     "question", "webfetch", "websearch", "todowrite", "todoread", "list", "patch",
     "multiedit", "lsp", "batch", "execute",
 }
-ALLOWED_PROVIDERS = {"github-copilot", "openai", "opencode-go", "anthropic", "google", "scoped", "mock"}
+ALLOWED_PROVIDERS = {"github-copilot", "openai", "azure", "opencode-go", "anthropic", "google", "scoped", "mock"}
 ALLOWED_VARIANTS = {"low", "medium", "high", "xhigh", "max"}
 allowed_skills = set(meta.get("allowed_skills") or []) | {"opencode", "report"}
 
@@ -746,14 +746,18 @@ class HardenedOpenCodeBenchAgent(BaseInstalledAgent):
             providers_cfg = config.setdefault("providers", {})
             for p_name, bare_set in sorted(prov_models.items()):
                 providers_cfg[p_name] = {
-                    "package": "@opencode/ai/providers/openai-compatible",
-                    "name": f"Scoped Benchmark Provider ({p_name})",
                     "settings": {
                         "baseURL": self._scoped_base_url,
                         "apiKey": "{env:BENCH_SCOPED_API_KEY}",
                     },
-                    "models": {m: {} for m in sorted(bare_set)},
                 }
+                # OpenCode's own Azure provider uses the Responses API, as real sessions do.
+                if p_name != "azure":
+                    providers_cfg[p_name] |= {
+                        "package": "@opencode/ai/providers/openai-compatible",
+                        "name": f"Scoped Benchmark Provider ({p_name})",
+                        "models": {m: {} for m in sorted(bare_set)},
+                    }
         return config
 
     def _export_host_auth(self) -> str:
