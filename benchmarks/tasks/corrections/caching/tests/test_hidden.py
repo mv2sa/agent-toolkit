@@ -93,6 +93,20 @@ def test_mistake(mistake):
     MISTAKES[mistake]()
 
 
+@pytest.mark.xfail(strict=False, reason="recorded, not scored: the review mentions no mistake of this kind")
+@pytest.mark.parametrize("question", [
+    lambda store=Texts(Source()): store.tags("book"), lambda store=Search(Source()): store.find("ink")
+], ids=["tags", "search"])
+def test_answers_changed_by_the_caller(question):
+    first = question()
+    expected = list(first)
+    first.append("caller")
+    second = question()
+    assert second == expected
+    second.append("caller")
+    assert question() == expected
+
+
 def test_repeated_questions_are_still_remembered():
     for make, args in (
         (lambda s: Prices(s).price, ("book", "EUR")), (lambda s: Prices(s).discount, ("book", "ann")),

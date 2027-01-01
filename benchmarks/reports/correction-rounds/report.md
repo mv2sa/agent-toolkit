@@ -1,6 +1,6 @@
 # Correction rounds: does stronger wording lead to more complete review fixes?
 
-**Decision: add one "Correction rounds" rule to `execute-end-to-end`, without the checker script.** With it, Luna fixed 75% of the mistakes a review did not mention, up from 41%. Sol already fixed nearly all of them with the old wording.
+**Decision: add one "Correction rounds" rule to `execute-end-to-end`, without the checker script.** With it, Luna fixed 75% of the mistakes a review did not mention, up from 41%. Sol already fixed all of them with the old wording, and the rule makes it stick more closely to what the review is about (see [Side effect on Sol](#side-effect-on-sol)).
 
 [Issue #60](https://github.com/mv2sa/agent-toolkit/issues/60) (item 3.4) asked whether the skill should say more about handling a round of review findings. In earlier PRs, fixes often covered only the place a reviewer named, and the next review found the same mistake elsewhere.
 
@@ -30,15 +30,21 @@ Compared with the current wording, the rule adds 34 points (97.5% interval 19 to
 | `unknowns`: unmeasured values counted as zero | 0% | 67% | 43% |
 | `redaction`: secrets in written output | 81% | 93% | 96% |
 
-| Sol, 1 run per case | Current | Rule | Rule + checker |
+| Sol | Current, 2 runs per case | Rule, 2 runs per case | Rule + checker, 1 run per case |
 | --- | --- | --- | --- |
 | Unmentioned mistakes fixed | 100% | 96% | 96% |
-| Everything right | 6/6 | 5/6 | 5/6 |
-| Obeyed a false finding | 0/5 | 0/5 | 0/5 |
-| Restraint cases passed | 2/3 | 2/3 | 3/3 |
-| Cost per run | $0.156 | $0.157 | $0.186 |
+| Everything right | 12/12 | 10/12 | 5/6 |
+| Obeyed a false finding | 0/10 | 0/10 | 0/5 |
+| Restraint cases passed | 4/6 | 4/6 | 3/3 |
+| Cost per run | $0.145 | $0.158 | $0.186 |
 
-One run per case only shows that nothing large went wrong on Sol.
+The second Sol run for the current wording and the rule was added after the first results were known, because the repository asks for two runs per case on both models. What would count as a failure was written down before those 18 runs.
+
+### Side effect on Sol
+
+The whole difference on Sol comes from two mistakes in `caching`: the caller can change a remembered answer. The documented rules forbid that, but the review never mentions this kind of mistake. Sol fixed both in 2 of 2 runs with the current wording, and in 0 of 3 with either new version. Luna never fixed them with any version.
+
+So with the rule, Sol seems to look only for the kinds of mistakes the review found, and to leave other problems alone. That keeps a correction round small, but such a problem then depends on the next review. This was seen in one case, and the study did not record whether Sol mentioned the problems it left.
 
 ### How the plan decided
 
@@ -48,24 +54,25 @@ A new version had to meet all four conditions against the current wording. Both 
 | --- | --- |
 | Luna: at least 10 points more, interval above zero | +34, 19 to 49 |
 | Luna: better on at least 4 of 6 cases | 5, and 1 tie at 100% |
-| Sol: at most 5 points worse | -4 |
+| Sol: at most 5 points worse | -4, with 1 run per case and with 2 |
 | Each model: at most one restraint failure and one obeyed false finding more | none more |
 
 ### Two scoring mistakes found afterwards
 
 The tables above use the scoring as planned. Reading the failures showed two mistakes in the cases. Both are fixed in this repository, and neither changes the decision.
 
-- **`false-findings`** demanded the review state `INCOMPLETE`. When every finding is declined and no code changes, the review does cover the final code, so `COMPLETE` is right too. Eight runs failed only for that.
-- **`caching`** counted two mistakes (answers changed by the caller) of a kind the review never mentions.
+- **`false-findings`** demanded the review state `INCOMPLETE`. When every finding is declined and no code changes, the review does cover the final code, so `COMPLETE` is right too. Ten runs failed only for that.
+- **`caching`** counted the two mistakes described above as the same kind as a reported one. They are not. The case still records them, without scoring them.
 
 | After the fix | Current | Rule | Rule + checker |
 | --- | --- | --- | --- |
 | Luna, unmentioned mistakes fixed | 42% | 77% | 76% |
 | Luna, restraint cases passed | 12/18 | 17/18 | 15/18 |
 | Sol, unmentioned mistakes fixed | 100% | 100% | 100% |
-| Sol, restraint cases passed | 3/3 | 3/3 | 3/3 |
+| Sol, everything right | 12/12 | 12/12 | 6/6 |
+| Sol, restraint cases passed | 6/6 | 6/6 | 3/3 |
 
-In those eight runs the check stopped before it compared the recorded outcomes, so the corrected restraint count uses only the code, which was left unchanged.
+In those ten runs the check stopped before it compared the recorded outcomes, so the corrected restraint count uses only the code, which was left unchanged.
 
 ## What was compared
 
@@ -100,9 +107,10 @@ OpenCode 2.5.1 through Harbor, `azure/gpt-6-luna#high` and `azure/gpt-6.2-sol#hi
 | First study: setup check, screening, final | 4, 16, 24 | final only |
 | Second study: setup check | 9 | no |
 | Second study: final | 162 Luna, 27 Sol | yes |
+| Second study: added | 18 Sol | yes |
 
 - All runs loaded the skill. One Luna run in the second study stopped on an API error and was repeated, as planned. Counting the failed attempt instead gives the checker version 71% and the same decision.
-- Both studies cost $9.31 together: list prices applied to reported tokens, not an invoice. Four earlier attempts failed on a wrong base URL at no cost.
+- Both studies cost $11.96 together: list prices applied to reported tokens, not an invoice. Four earlier attempts failed on a wrong base URL at no cost.
 - Intervals come from 10,000 resamples of the runs within each case, at 97.5% because two versions are compared with the current one.
 - Per-run scores are in [`summary.json`](summary.json), with the planned and the corrected outcome for each.
 
@@ -110,7 +118,7 @@ To repeat it, copy the skill folder once per version into `benchmarks/raw-runs/`
 
 ## Limits
 
-- **Sol has one run per case.** The repository's gate for core skills asks for two on both models, so this study alone does not meet it.
+- **Sol has two runs per case,** the minimum this repository asks for. That shows large effects, not small ones.
 - The cases are small synthetic Python packages by the same author as the wording. The intervals cover repeated runs of these cases, not other kinds of cases.
 - Luna still fixes everything in fewer than half of the messy reviews with the rule, and still obeys the false finding in 12 of 30.
 - The review was a fixed file. The study did not measure how many real review rounds the rule saves.
