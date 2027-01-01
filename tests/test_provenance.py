@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import sqlite3
@@ -15,6 +16,8 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PARITY_FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "pr-provenance-parity-v1.json"
+PARITY_FIXTURE_SHA256 = "007a77312929c424da465211abe240944e004e1fe7ddc0df99d3518bfb63e82e"
 sys.path.insert(0, str(REPO_ROOT))
 
 from lib.toolkit.installer import ToolkitPaths  # noqa: E402
@@ -264,7 +267,14 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     assert res["local_metrics"]["exact_cost_usd"] == pytest.approx(0.2012, rel=1e-4)
 
     # Render & validate public markdown: zero secrets, paths, session IDs, prompts, or exact USD cost!
-    md = render_pr_provenance_markdown(payload)
+    assert res["context"]["current"]["head_sha"] == head
+    assert res["context"]["current"]["toolkit"]["version"] == "1.3.0"
+    assert res["context"]["current"]["runtimes"] == [{"name": "opencode", "version": None}]
+    assert [item["id"] for item in res["context"]["current"]["specialists"]] == ["security-reviewer"]
+    assert res["context"]["current"]["skills"] is None
+    assert res["context"]["current"]["policies"] is None
+    assert res["context_digest"] == compute_digest12(res["context"])
+    md = render_pr_provenance_markdown(payload, context_payload=res["context"])
     for forbidden in (
         synth_secret,
         "PRIVATE_PROMPT_NEVER_EXPORT",
@@ -290,6 +300,85 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     )
     assert val["ok"], val
     assert val["digest"] == res["digest"] == compute_digest12(payload)
+    assert val["contextStatus"] == "present"
+    assert val["contextDigest"] == res["context_digest"]
+
+
+def test_shared_known_answer_fixture_matches_consumer_and_context_is_optional():
+    raw = PARITY_FIXTURE_PATH.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == PARITY_FIXTURE_SHA256
+    fixture = json.loads(raw)
+    payload = fixture["payload"]
+    context = fixture["context"]
+    body = render_pr_provenance_markdown(payload, context_payload=context)
+
+    result = validate_pr_provenance_body(
+        body,
+        expected_head_sha=payload["current"]["head_sha"],
+        expected_base_ref=payload["current"]["base_ref"],
+        expected_merge_base_sha=payload["current"]["merge_base_sha"],
+    )
+    assert result["ok"], result
+    assert result["digest"] == fixture["expected"]["core_digest"] == compute_digest12(payload)
+    assert result["contextStatus"] == "present"
+    assert result["contextDigest"] == fixture["expected"]["context_digest"] == compute_digest12(context)
+    assert result["payload"]["revisions"][0]["head_sha"] == context["revisions"][0]["head_sha"]
+    assert result["context"]["current"]["runtimes"][0]["version"] is None
+    assert result["context"]["current"]["skills"] is None
+    assert result["context"]["current"]["policies"] is None
+    assert result["context"]["revisions"][0]["toolkit"]["version"] == "1.2.1"
+
+    core_only = validate_pr_provenance_body(render_pr_provenance_markdown(payload))
+    assert core_only["ok"], core_only
+    assert core_only["digest"] == fixture["expected"]["core_digest"]
+    assert core_only["contextStatus"] == "absent"
+
+    stale = copy.deepcopy(context)
+    stale["current"]["head_sha"] = stale["revisions"][0]["head_sha"]
+    stale_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=stale))
+    assert stale_result["ok"], stale_result
+    assert stale_result["digest"] == fixture["expected"]["core_digest"]
+    assert stale_result["contextStatus"] == "invalid"
+    assert stale_result["contextDigest"] is None
+    assert any("does not match" in error for error in stale_result["contextErrors"])
+
+    private = copy.deepcopy(context)
+    private["current"]["toolkit"]["version"] = "C:/private/project"
+    private_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=private))
+    assert private_result["ok"], private_result
+    assert private_result["digest"] == fixture["expected"]["core_digest"]
+    assert private_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in private_result["contextErrors"])
+
+    escaped_context_json = json.dumps(context).replace('"1.3.0"', r'"\u0043:\u002fprivate/project"', 1)
+    escaped_body = render_pr_provenance_markdown(payload) + (
+        "\n<!-- pr-provenance-context:v1\n" + escaped_context_json + "\n-->\n"
+    )
+    escaped_result = validate_pr_provenance_body(escaped_body)
+    assert escaped_result["ok"], escaped_result
+    assert escaped_result["digest"] == fixture["expected"]["core_digest"]
+    assert escaped_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in escaped_result["contextErrors"])
+
+    session = copy.deepcopy(context)
+    session["current"]["toolkit"]["version"] = "ses_PRIVATE0000001"
+    session_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=session))
+    assert session_result["ok"], session_result
+    assert session_result["contextStatus"] == "invalid"
+
+    duplicate_context = body + "\n<!-- pr-provenance-context:v1\n{}\n-->\n"
+    duplicate_result = validate_pr_provenance_body(duplicate_context)
+    assert duplicate_result["ok"], duplicate_result
+    assert duplicate_result["digest"] == fixture["expected"]["core_digest"]
+    assert duplicate_result["contextStatus"] == "invalid"
+    assert any("multiple" in error for error in duplicate_result["contextErrors"])
+
+    oversized = copy.deepcopy(context)
+    oversized["current"]["toolkit"]["version"] = "v" + ("1" * 16384)
+    oversized_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=oversized))
+    assert oversized_result["ok"], oversized_result
+    assert oversized_result["contextStatus"] == "invalid"
+    assert any("exceeds 16384 bytes" in error for error in oversized_result["contextErrors"])
 
 
 def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
@@ -298,20 +387,23 @@ def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
 
     # 1. Manual-only PR passes with zero AI models.
     manual = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)
-    md_manual = render_pr_provenance_markdown(manual["payload"])
+    md_manual = render_pr_provenance_markdown(manual["payload"], context_payload=manual["context"])
     val_manual = validate_pr_provenance_body(
         md_manual, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
     )
     assert val_manual["ok"], val_manual
+    assert val_manual["contextStatus"] == "present"
+    assert val_manual["contextDigest"] == manual["context_digest"]
     assert "manual only" in render_plain_disclosure(manual["payload"]).lower()
 
     # 2. Missing telemetry explicitly declares reason and unknown models without fabricating.
     missing = collect_pr_provenance(repo=repo, base_ref="main", missing_telemetry="external_client")
-    md_missing = render_pr_provenance_markdown(missing["payload"])
+    md_missing = render_pr_provenance_markdown(missing["payload"], context_payload=missing["context"])
     val_missing = validate_pr_provenance_body(
         md_missing, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
     )
     assert val_missing["ok"], val_missing
+    assert val_missing["contextStatus"] == "present"
     assert missing["payload"]["current"]["development"][0]["succeeded"] == [
         {"provider": "unknown", "model": "unknown", "effort": "unknown"}
     ]
@@ -339,10 +431,14 @@ def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
     assert rev2["payload"]["current"]["change_kind"] == "fix_round"
     assert len(rev2["payload"]["revisions"]) == 1
     assert rev2["payload"]["revisions"][0]["head_sha"] == head1
-    md_rev2 = render_pr_provenance_markdown(rev2["payload"])
-    assert validate_pr_provenance_body(
+    assert len(rev2["context"]["revisions"]) == 1
+    assert rev2["context"]["revisions"][0]["head_sha"] == head1
+    md_rev2 = render_pr_provenance_markdown(rev2["payload"], context_payload=rev2["context"])
+    valid_rev2 = validate_pr_provenance_body(
         md_rev2, expected_head_sha=head2, expected_base_ref="main", expected_merge_base_sha=merge_base
-    )["ok"]
+    )
+    assert valid_rev2["ok"], valid_rev2
+    assert valid_rev2["contextStatus"] == "present"
 
 
 def test_private_local_ledger_0600_and_symlink_refusal(tmp_path: Path):
@@ -453,6 +549,8 @@ def test_validator_adversarial_vectors_and_cli_roundtrip(tmp_path: Path):
     val_out = json.loads(val_proc.stdout)
     assert val_out["ok"] is True
     assert len(val_out["digest"]) == 12
+    assert val_out["contextStatus"] == "present"
+    assert len(val_out["contextDigest"]) == 12
 
     # Tampering a single token in the JSON block to a non-1k value must fail CLI validation with exit code 1.
     bad_body = body_file.read_text(encoding="utf-8").replace('"input": 20000', '"input": 20001', 1)
@@ -487,7 +585,7 @@ def test_validator_adversarial_vectors_and_cli_roundtrip(tmp_path: Path):
     assert not validate_pr_provenance_body(dup)["ok"]
 
     # Check canonical digest invariance across reordered keys.
-    parsed = json.loads(proc.stdout.split("<!-- pr-provenance:v1\n", 1)[1].rsplit("\n-->", 1)[0])
+    parsed = json.loads(proc.stdout.split("<!-- pr-provenance:v1\n", 1)[1].split("\n-->", 1)[0])
     reordered = {k: parsed[k] for k in reversed(list(parsed.keys()))}
     assert compute_digest12(reordered) == compute_digest12(parsed)
 

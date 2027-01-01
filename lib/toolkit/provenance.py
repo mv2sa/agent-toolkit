@@ -21,6 +21,7 @@ from typing import Any
 
 from .config_merge import deep_merge, load_jsonc
 from .installer import ToolkitPaths, _config_write_lock
+from . import __version__ as TOOLKIT_VERSION
 from .provenance_adapters import (
     EXTERNAL_TELEMETRY_ADAPTERS,
     EXTERNAL_UUID_RE,
@@ -41,9 +42,16 @@ from .telemetry import default_opencode_db
 
 PROVENANCE_SCHEMA_VERSION = 1
 PROV_MAX_BYTES = 32768
+PROVENANCE_CONTEXT_MARKER = "pr-provenance-context:v1"
+PROVENANCE_CONTEXT_MAX_BYTES = 16384
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+CONTEXT_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,79}$")
+CONTEXT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+CONTEXT_RUNTIME_NAMES = frozenset({"opencode", "codex", "antigravity"})
+CONTEXT_PATH_RE = re.compile(r"(?:/home/|/Users/|[A-Za-z]:[/\\])")
+CONTEXT_SESSION_ID_RE = re.compile(r"\b(?:ses|msg)_[A-Za-z0-9_-]{8,}\b")
 PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
 EFFORT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
@@ -578,11 +586,13 @@ def _matches_succeeded_attempt(ref: dict[str, str], attempts: list[dict[str, Any
     )
 
 
-def _extract_blocks_and_visible(unfenced: str) -> tuple[list[str], str, bool]:
-    """Linear-time HTML comment scanner skipping inline backtick code spans (zero ReDoS)."""
+def _extract_blocks_and_visible(unfenced: str) -> tuple[list[str], list[str], str, bool, bool]:
+    """Extract both versioned blocks while skipping inline code spans (zero ReDoS)."""
     blocks: list[str] = []
+    context_blocks: list[str] = []
     visible_parts: list[str] = []
     unterminated = False
+    context_unterminated = False
     idx = 0
     n = len(unfenced)
     while idx < n:
@@ -610,14 +620,22 @@ def _extract_blocks_and_visible(unfenced: str) -> tuple[list[str], str, bool]:
             tail = unfenced[open_idx + 4 :]
             if re.match(r"^\s*pr-provenance:v1(?:\s|$)", tail):
                 unterminated = True
-            visible_parts.append(unfenced[open_idx:])
+            if re.match(rf"^\s*{re.escape(PROVENANCE_CONTEXT_MARKER)}(?:\s|$)", tail):
+                context_unterminated = True
+            if not context_unterminated:
+                visible_parts.append(unfenced[open_idx:])
             break
         inner = unfenced[open_idx + 4 : close_idx]
         m = re.match(r"^\s*pr-provenance:v1\s+([\s\S]*)$", inner)
         if m:
             blocks.append(m.group(1))
+        context_match = re.match(
+            rf"^\s*{re.escape(PROVENANCE_CONTEXT_MARKER)}\s+([\s\S]*)$", inner
+        )
+        if context_match:
+            context_blocks.append(context_match.group(1))
         idx = close_idx + 3
-    return blocks, " ".join(visible_parts), unterminated
+    return blocks, context_blocks, " ".join(visible_parts), unterminated, context_unterminated
 
 
 def _scan_decoded_privacy(value: Any, errors: list[str]) -> None:
@@ -649,10 +667,162 @@ def _scan_decoded_privacy(value: Any, errors: list[str]) -> None:
         errors.append("pr-provenance:v1 payload contains raw session/message ID")
 
 
+def _context_has_privacy_leak(value: Any) -> bool:
+    """Scan context keys and values without recursing into attacker-controlled structures."""
+    stack: list[Any] = [value]
+    visited: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if SECRET_RE.search(cur) or CONTEXT_PATH_RE.search(cur) or CONTEXT_SESSION_ID_RE.search(cur):
+                return True
+        elif isinstance(cur, (list, dict)):
+            identity = id(cur)
+            if identity in visited:
+                continue
+            visited.add(identity)
+            if isinstance(cur, list):
+                stack.extend(cur)
+            else:
+                for key, item in cur.items():
+                    stack.append(key)
+                    stack.append(item)
+    return False
+
+
+def validate_provenance_context(
+    payload: Any,
+    *,
+    expected_head_sha: str | None = None,
+    expected_recorded_at: str | None = None,
+    expected_revision_records: dict[str, str] | None = None,
+) -> list[str]:
+    """Validate the optional context extension independently of the strict v1 core."""
+    errors: list[str] = []
+    if _context_has_privacy_leak(payload):
+        return ["context contains secret-like data, a local path, or a raw session/message ID"]
+    if not _check_exact_keys(payload, ("schema_version", "trust", "current", "revisions"), "context", errors):
+        return errors
+    if not _is_int(payload["schema_version"]) or payload["schema_version"] != 1:
+        errors.append("context.schema_version must be 1")
+    if payload["trust"] != "author_claimed":
+        errors.append('context.trust must be "author_claimed"')
+
+    def validate_snapshot(snapshot: Any, label: str) -> None:
+        if not _check_exact_keys(
+            snapshot,
+            ("head_sha", "recorded_at", "toolkit", "runtimes", "specialists", "skills", "policies"),
+            label,
+            errors,
+        ):
+            return
+        head = snapshot["head_sha"]
+        recorded_at = snapshot["recorded_at"]
+        if not isinstance(head, str) or not SHA_RE.fullmatch(head):
+            errors.append(f"{label}.head_sha must be a 40-character lowercase SHA")
+        if not _is_valid_iso_utc(recorded_at):
+            errors.append(f"{label}.recorded_at must be an ISO-8601 UTC timestamp")
+
+        toolkit = snapshot["toolkit"]
+        if _check_exact_keys(toolkit, ("version", "commit_sha"), f"{label}.toolkit", errors):
+            if not isinstance(toolkit["version"], str) or not CONTEXT_VERSION_RE.fullmatch(toolkit["version"]):
+                errors.append(f"{label}.toolkit.version is invalid")
+            commit_sha = toolkit["commit_sha"]
+            if commit_sha is not None and (not isinstance(commit_sha, str) or not SHA_RE.fullmatch(commit_sha)):
+                errors.append(f"{label}.toolkit.commit_sha must be null or a 40-character lowercase SHA")
+
+        runtimes = snapshot["runtimes"]
+        if runtimes is not None:
+            if not isinstance(runtimes, list) or len(runtimes) > 16:
+                errors.append(f"{label}.runtimes must be null or an array of at most 16 entries")
+            else:
+                seen_runtime_names: set[str] = set()
+                for idx, runtime in enumerate(runtimes):
+                    item_label = f"{label}.runtimes[{idx}]"
+                    if not _check_exact_keys(runtime, ("name", "version"), item_label, errors):
+                        continue
+                    runtime_name = runtime["name"]
+                    if not isinstance(runtime_name, str):
+                        errors.append(f"{item_label}.name is invalid")
+                    elif runtime_name not in CONTEXT_RUNTIME_NAMES:
+                        errors.append(f"{item_label}.name is unsupported")
+                    version = runtime["version"]
+                    if version is not None and (
+                        not isinstance(version, str) or not CONTEXT_VERSION_RE.fullmatch(version)
+                    ):
+                        errors.append(f"{item_label}.version is invalid")
+                    if isinstance(runtime_name, str) and runtime_name in seen_runtime_names:
+                        errors.append(f"{item_label}.name is duplicated")
+                    elif isinstance(runtime_name, str) and runtime_name in CONTEXT_RUNTIME_NAMES:
+                        seen_runtime_names.add(runtime_name)
+
+        for field, cap in (("specialists", 64), ("skills", 128), ("policies", 32)):
+            entries = snapshot[field]
+            if entries is None:
+                continue
+            if not isinstance(entries, list) or len(entries) > cap:
+                errors.append(f"{label}.{field} must be null or an array of at most {cap} entries")
+                continue
+            seen_ids: set[str] = set()
+            for idx, entry in enumerate(entries):
+                item_label = f"{label}.{field}[{idx}]"
+                if not _check_exact_keys(entry, ("id", "version"), item_label, errors):
+                    continue
+                item_id, version = entry["id"], entry["version"]
+                if not isinstance(item_id, str) or not CONTEXT_ID_RE.fullmatch(item_id):
+                    errors.append(f"{item_label}.id is invalid")
+                elif item_id in seen_ids:
+                    errors.append(f"{item_label}.id is duplicated")
+                else:
+                    seen_ids.add(item_id)
+                if not isinstance(version, str) or not CONTEXT_VERSION_RE.fullmatch(version):
+                    errors.append(f"{item_label}.version is invalid")
+
+    current = payload["current"]
+    validate_snapshot(current, "context.current")
+    current_head = current.get("head_sha") if isinstance(current, dict) else None
+    current_recorded_at = current.get("recorded_at") if isinstance(current, dict) else None
+    if expected_head_sha and current_head != expected_head_sha:
+        errors.append("context.current.head_sha does not match the PR head")
+    if expected_recorded_at and current_recorded_at != expected_recorded_at:
+        errors.append("context.current.recorded_at does not match pr-provenance:v1")
+
+    revisions = payload["revisions"]
+    if not isinstance(revisions, list) or len(revisions) > 64:
+        errors.append("context.revisions must be an array of at most 64 entries")
+    else:
+        seen_revisions: set[tuple[str, str]] = set()
+        seen_heads: set[str] = set()
+        for idx, revision in enumerate(revisions):
+            validate_snapshot(revision, f"context.revisions[{idx}]")
+            if not isinstance(revision, dict):
+                continue
+            revision_head = revision.get("head_sha")
+            revision_recorded_at = revision.get("recorded_at")
+            if isinstance(revision_head, str) and isinstance(revision_recorded_at, str):
+                identity = (revision_head, revision_recorded_at)
+                if identity in seen_revisions:
+                    errors.append(f"context.revisions[{idx}] duplicates an earlier snapshot")
+                seen_revisions.add(identity)
+            if isinstance(revision_head, str):
+                if revision_head in seen_heads:
+                    errors.append(f"context.revisions[{idx}].head_sha is duplicated")
+                seen_heads.add(revision_head)
+            if revision_head == current_head and revision_recorded_at == current_recorded_at:
+                errors.append(f"context.revisions[{idx}] duplicates the current snapshot")
+            if expected_revision_records is not None and isinstance(revision_head, str):
+                expected_at = expected_revision_records.get(revision_head)
+                if expected_at is None:
+                    errors.append(f"context.revisions[{idx}] is not present in pr-provenance:v1 revisions")
+                elif revision_recorded_at != expected_at:
+                    errors.append(f"context.revisions[{idx}].recorded_at does not match pr-provenance:v1")
+    return errors
+
+
 def extract_provenance_payload(body: str) -> dict[str, Any] | None:
     """Return parsed pr-provenance:v1 payload from an un-fenced block, or None if absent/invalid."""
     unfenced = strip_fenced_code_blocks(body)
-    blocks, _, unterminated = _extract_blocks_and_visible(unfenced)
+    blocks, _, _, unterminated, _ = _extract_blocks_and_visible(unfenced)
     if unterminated or len(blocks) != 1:
         return None
     raw_inner = blocks[0]
@@ -672,10 +842,10 @@ def validate_pr_provenance_body(
     expected_base_ref: str | None = None,
     expected_merge_base_sha: str | None = None,
 ) -> dict[str, Any]:
-    """Validate a PR body's pr-provenance:v1 block identically to mv2sa/.github pr-intake.yml."""
+    """Validate strict v1 core and optional context independently of one another."""
     errors: list[str] = []
     unfenced = strip_fenced_code_blocks(body)
-    blocks, visible, unterminated = _extract_blocks_and_visible(unfenced)
+    blocks, context_blocks, visible, unterminated, context_unterminated = _extract_blocks_and_visible(unfenced)
     if unterminated:
         return {
             "ok": False,
@@ -1038,9 +1208,277 @@ def validate_pr_provenance_body(
         if short_sha not in visible.lower():
             errors.append(f"visible Provenance summary must reference current HEAD {short_sha}")
 
+    context_errors: list[str] = []
+    context_payload: dict[str, Any] | None = None
+    context_digest: str | None = None
+    context_present = context_unterminated or bool(context_blocks)
+    if context_unterminated:
+        context_errors.append(f"unterminated {PROVENANCE_CONTEXT_MARKER} block")
+    elif len(context_blocks) > 1:
+        context_errors.append(f"multiple un-fenced {PROVENANCE_CONTEXT_MARKER} blocks found")
+    elif len(context_blocks) == 1:
+        raw_context = context_blocks[0]
+        if len(raw_context.encode("utf-8")) > PROVENANCE_CONTEXT_MAX_BYTES:
+            context_errors.append(f"{PROVENANCE_CONTEXT_MARKER} payload exceeds {PROVENANCE_CONTEXT_MAX_BYTES} bytes")
+        elif (
+            SECRET_RE.search(raw_context)
+            or CONTEXT_PATH_RE.search(raw_context)
+            or CONTEXT_SESSION_ID_RE.search(raw_context)
+        ):
+            context_errors.append(f"{PROVENANCE_CONTEXT_MARKER} payload contains sensitive local data")
+        else:
+            try:
+                parsed_context = json.loads(raw_context.strip())
+            except (TypeError, ValueError, RecursionError):
+                context_errors.append(f"invalid JSON in {PROVENANCE_CONTEXT_MARKER}")
+            else:
+                if _context_has_privacy_leak(parsed_context):
+                    context_errors.append(f"{PROVENANCE_CONTEXT_MARKER} payload contains sensitive local data")
+                else:
+                    core_revisions = payload.get("revisions")
+                    revision_records = {
+                        rev["head_sha"]: rev["recorded_at"]
+                        for rev in (core_revisions if isinstance(core_revisions, list) else [])
+                        if isinstance(rev, dict)
+                        and isinstance(rev.get("head_sha"), str)
+                        and isinstance(rev.get("recorded_at"), str)
+                    }
+                    try:
+                        context_errors.extend(
+                            validate_provenance_context(
+                                parsed_context,
+                                expected_head_sha=cur.get("head_sha") if isinstance(cur, dict) else None,
+                                expected_recorded_at=cur.get("recorded_at") if isinstance(cur, dict) else None,
+                                expected_revision_records=revision_records,
+                            )
+                        )
+                        if not context_errors:
+                            context_payload = parsed_context
+                            context_digest = compute_digest12(parsed_context)
+                    except (TypeError, ValueError, RecursionError):
+                        context_errors.append(f"invalid structure in {PROVENANCE_CONTEXT_MARKER}")
+
     if errors:
-        return {"ok": False, "present": True, "errors": errors, "digest": None, "payload": None}
-    return {"ok": True, "present": True, "errors": [], "digest": compute_digest12(payload), "payload": payload}
+        return {
+            "ok": False,
+            "present": True,
+            "errors": errors,
+            "contextErrors": context_errors,
+            "contextStatus": "invalid" if context_errors else ("present" if context_present else "absent"),
+            "digest": None,
+            "payload": None,
+            "context": None,
+            "contextDigest": None,
+        }
+    return {
+        "ok": True,
+        "present": True,
+        "errors": [],
+        "contextErrors": context_errors,
+        "contextStatus": "invalid" if context_errors else ("present" if context_present else "absent"),
+        "digest": compute_digest12(payload),
+        "payload": payload,
+        "context": context_payload,
+        "contextDigest": context_digest,
+    }
+
+
+def _toolkit_source_commit_sha(source_root: Path) -> str | None:
+    status = subprocess.run(
+        ["git", "-C", str(source_root), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if status.returncode != 0 or status.stdout.strip():
+        return None
+    head = _git_output(source_root, ["rev-parse", "HEAD^{commit}"])
+    return head if head and SHA_RE.fullmatch(head) else None
+
+
+def _context_asset_files(paths: ToolkitPaths | None) -> tuple[dict[str, str], str | None]:
+    """Return public Toolkit asset hashes and the running source revision when known."""
+    source_root = Path(__file__).resolve().parents[2]
+    if paths is not None:
+        current_link = paths.current_link
+        try:
+            if current_link.is_symlink():
+                release_root = current_link.resolve(strict=True)
+                releases_root = paths.releases_dir.resolve(strict=True)
+                if release_root.parent == releases_root:
+                    manifest_path = release_root / "release-manifest.json"
+                    if manifest_path.is_file() and not manifest_path.is_symlink():
+                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                        files = manifest.get("files") if isinstance(manifest, dict) else None
+                        if isinstance(files, dict):
+                            valid_files = {
+                                name: digest
+                                for name, digest in files.items()
+                                if isinstance(name, str)
+                                and not name.startswith("/")
+                                and "\\" not in name
+                                and all(part not in ("", ".", "..") for part in name.split("/"))
+                                and isinstance(digest, str)
+                                and re.fullmatch(r"[0-9a-f]{64}", digest)
+                            }
+                            return valid_files, _toolkit_source_commit_sha(source_root)
+        except (OSError, ValueError, TypeError, RecursionError):
+            # A missing, corrupt, or drifted optional install manifest is unknown context, not a core failure.
+            pass
+
+    files: dict[str, str] = {}
+    candidates = list((source_root / "agents").glob("*.md"))
+    for path in candidates:
+        try:
+            relative = path.relative_to(source_root).as_posix()
+            parts = relative.split("/")
+            if any((source_root.joinpath(*parts[:idx])).is_symlink() for idx in range(1, len(parts) + 1)):
+                continue
+            if path.is_file():
+                files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except (OSError, ValueError):
+            continue
+
+    return files, _toolkit_source_commit_sha(source_root)
+
+
+def _context_entries(
+    files: dict[str, str],
+    prefix: str,
+    *,
+    suffix: str | None = None,
+    ids: set[str] | None = None,
+) -> list[dict[str, str]] | None:
+    entries: list[dict[str, str]] = []
+    for path, digest in sorted(files.items()):
+        if not path.startswith(prefix) or (suffix is not None and not path.endswith(suffix)):
+            continue
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            continue
+        relative = path[len(prefix) :]
+        if suffix and relative.endswith(suffix):
+            relative = relative[: -len(suffix)]
+        if "/" in relative:
+            # A component is represented by its full public relative identifier, never a local path.
+            relative = relative.replace("/", "-")
+        item_id = re.sub(r"[^a-z0-9-]+", "-", relative.lower()).strip("-")
+        if not item_id or len(item_id) > 64 or not CONTEXT_ID_RE.fullmatch(item_id):
+            continue
+        if ids is not None and item_id not in ids:
+            continue
+        entries.append({"id": item_id, "version": f"sha256:{digest}"})
+    return entries or None
+
+
+def _build_provenance_context(
+    payload: dict[str, Any],
+    *,
+    telemetry_sources: list[str] | None = None,
+    specialist_ids: list[str] | None = None,
+    paths: ToolkitPaths | None = None,
+    prior_body: str | None = None,
+) -> dict[str, Any]:
+    """Build the optional author-claimed version context without altering the v1 payload."""
+    files, toolkit_commit_sha = _context_asset_files(paths)
+    runtimes_seen = {
+        source
+        for source in (telemetry_sources or [])
+        if isinstance(source, str) and source in CONTEXT_RUNTIME_NAMES
+    }
+    runtimes = (
+        [{"name": name, "version": None} for name in sorted(runtimes_seen)]
+        if runtimes_seen
+        else None
+    )
+    observed_specialist_ids = {
+        specialist_id.lower()
+        for specialist_id in (specialist_ids or [])
+        if isinstance(specialist_id, str) and CONTEXT_ID_RE.fullmatch(specialist_id.lower())
+    }
+    current = {
+        "head_sha": payload["current"]["head_sha"],
+        "recorded_at": payload["current"]["recorded_at"],
+        "toolkit": {"version": TOOLKIT_VERSION, "commit_sha": toolkit_commit_sha},
+        "runtimes": runtimes,
+        "specialists": _context_entries(files, "agents/", suffix=".md", ids=observed_specialist_ids),
+        # Active skill and policy versions are not inferred from files merely being installed.
+        "skills": None,
+        "policies": None,
+    }
+
+    revisions: list[dict[str, Any]] = []
+    if prior_body:
+        previous = validate_pr_provenance_body(prior_body)
+        if previous.get("ok") and previous.get("contextStatus") == "present":
+            previous_context = previous["context"]
+            new_revision_times = {
+                revision["head_sha"]: revision["recorded_at"]
+                for revision in payload.get("revisions", [])
+                if isinstance(revision, dict)
+                and isinstance(revision.get("head_sha"), str)
+                and isinstance(revision.get("recorded_at"), str)
+            }
+            previous_snapshots = list(previous_context.get("revisions") or [])
+            previous_current = previous_context.get("current")
+            if (
+                isinstance(previous_current, dict)
+                and previous_current.get("head_sha") != current["head_sha"]
+            ):
+                previous_snapshots.append(previous_current)
+            seen_heads: set[str] = set()
+            for snapshot in previous_snapshots:
+                if not isinstance(snapshot, dict):
+                    continue
+                head = snapshot.get("head_sha")
+                if (
+                    not isinstance(head, str)
+                    or head == current["head_sha"]
+                    or head in seen_heads
+                    or new_revision_times.get(head) != snapshot.get("recorded_at")
+                ):
+                    continue
+                revisions.append(snapshot)
+                seen_heads.add(head)
+
+    context = {
+        "schema_version": 1,
+        "trust": "author_claimed",
+        "current": current,
+        "revisions": revisions[-64:],
+    }
+    while context["revisions"] and len(
+        json.dumps(context, indent=2, ensure_ascii=False).encode("utf-8")
+    ) > PROVENANCE_CONTEXT_MAX_BYTES:
+        context["revisions"].pop(0)
+    context_errors = validate_provenance_context(
+        context,
+        expected_head_sha=payload["current"]["head_sha"],
+        expected_recorded_at=payload["current"]["recorded_at"],
+        expected_revision_records={
+            revision["head_sha"]: revision["recorded_at"]
+            for revision in payload.get("revisions", [])
+            if isinstance(revision, dict)
+            and isinstance(revision.get("head_sha"), str)
+            and isinstance(revision.get("recorded_at"), str)
+        },
+    )
+    if context_errors:
+        # Unknown optional context must never invalidate or obstruct a valid v1 core witness.
+        return {
+            "schema_version": 1,
+            "trust": "author_claimed",
+            "current": {
+                "head_sha": payload["current"]["head_sha"],
+                "recorded_at": payload["current"]["recorded_at"],
+                "toolkit": {"version": TOOLKIT_VERSION, "commit_sha": None},
+                "runtimes": None,
+                "specialists": None,
+                "skills": None,
+                "policies": None,
+            },
+            "revisions": [],
+        }
+    return context
 
 
 def _classify_error_category(err_type: Any, err_status: Any) -> str:
@@ -1647,6 +2085,20 @@ def collect_pr_provenance(
     now_dt = datetime.datetime.now(datetime.timezone.utc)
     now_ms = int(now_dt.timestamp() * 1000)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    observed_specialist_ids: list[str] = []
+
+    def _finish(result: dict[str, Any]) -> dict[str, Any]:
+        telemetry_sources = result.get("local_metrics", {}).get("telemetry_sources")
+        context = _build_provenance_context(
+            result["payload"],
+            telemetry_sources=telemetry_sources if isinstance(telemetry_sources, list) else None,
+            specialist_ids=observed_specialist_ids,
+            paths=paths,
+            prior_body=prior_body,
+        )
+        result["context"] = context
+        result["context_digest"] = compute_digest12(context)
+        return result
 
     prior_payload = _load_validated_prior_payload(prior_body)
     revisions = _archive_prior_revision(prior_payload, shas["head_sha"])
@@ -1835,11 +2287,11 @@ def collect_pr_provenance(
             },
             "revisions": revisions,
         }
-        return {
+        return _finish({
             "payload": payload,
             "digest": compute_digest12(payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
-        }
+        })
 
     def _build_declared_result(*, status: str, reason: str | None) -> dict[str, Any]:
         if status in ("missing", "partial"):
@@ -1920,11 +2372,11 @@ def collect_pr_provenance(
             },
             "revisions": revisions,
         }
-        return {
+        return _finish({
             "payload": decl_payload,
             "digest": compute_digest12(decl_payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
-        }
+        })
 
     def _build_missing_result(reason: str) -> dict[str, Any]:
         if declared_dev_entries or declared_review_passes:
@@ -1978,6 +2430,15 @@ def collect_pr_provenance(
         parts.append(oc_part)
     parts.extend(ext_parts)
     collected = merge_collected_telemetry(parts) if parts else {"found": False, "reason": "telemetry_unavailable"}
+    observed_specialist_ids = sorted(
+        {
+            session["agent"]
+            for session in (collected.get("sessions") or {}).values()
+            if isinstance(session, dict)
+            and isinstance(session.get("agent"), str)
+            and CONTEXT_ID_RE.fullmatch(session["agent"].lower())
+        }
+    )
 
     if not collected.get("found") or not collected.get("messages"):
         reason = collected.get("reason") or "telemetry_unavailable"
@@ -2306,7 +2767,7 @@ def collect_pr_provenance(
         else included_msg_hashes
     )
 
-    return {
+    return _finish({
         "payload": payload,
         "digest": compute_digest12(payload),
         "local_metrics": {
@@ -2316,7 +2777,7 @@ def collect_pr_provenance(
             "included_msg_hashes": recorded_msg_hashes,
             "telemetry_sources": sorted(contributing_sources),
         },
-    }
+    })
 
 
 def _latest_prior_independent_review(revisions: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]] | None:
@@ -2370,8 +2831,12 @@ def _collect_prior_dev_tokens(revisions: list[dict[str, Any]], *, exclude: set[s
     return tokens
 
 
-def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
-    """Render both the visible ## Provenance summary and canonical <!-- pr-provenance:v1 --> block."""
+def render_pr_provenance_markdown(
+    payload: dict[str, Any],
+    *,
+    context_payload: dict[str, Any] | None = None,
+) -> str:
+    """Render the strict v1 witness and, when supplied, its separate optional context block."""
     cur = payload["current"]
     short_head = cur["head_sha"][:7]
     short_mb = cur["merge_base_sha"][:7]
@@ -2449,6 +2914,9 @@ def render_pr_provenance_markdown(payload: dict[str, Any]) -> str:
 
     json_text = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
     lines.extend(["", "<!-- pr-provenance:v1", json_text, "-->"])
+    if context_payload is not None:
+        context_text = json.dumps(context_payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+        lines.extend(["", f"<!-- {PROVENANCE_CONTEXT_MARKER}", context_text, "-->"])
     return "\n".join(lines) + "\n"
 
 

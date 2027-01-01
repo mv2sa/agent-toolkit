@@ -45,13 +45,15 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 
 # 6. Collect, validate, or locally record PR model & review provenance
 #    (read-only opencode.db + Codex CLI / Antigravity session stores; private 0600 ledger)
-#    Owned repos (Profile A — canonical ## Provenance + <!-- pr-provenance:v1 -->):
+#    Owned repos (Profile A — ## Provenance + strict v1 core and optional version context):
 ./bin/toolkit provenance collect --format markdown
 ./bin/toolkit provenance collect --format markdown --external-session codex:<session-uuid>
 ./bin/toolkit provenance collect --format markdown \
   --dev openai/gpt-6.3-astra#high \
   --review-pass code_reviewer:independent_subagent:full_diff:LGTM=openai/gpt-6.3-astra#high
 ./bin/toolkit provenance validate --body-file /tmp/opencode/pr.md
+#    The separate pr-provenance-context:v1 block is author-claimed metadata; it does not
+#    alter the v1 core digest. Unknown runtime versions and unobserved skills/policies stay null.
 #    Upstream repos (Profile B — compact ## Models used without hidden JSON + private local ledger;
 #    add --dev / --review-pass when running outside an OpenCode session):
 ./bin/toolkit provenance collect --format upstream --dev openai/gpt-6.3-astra#high --record-local --pr-ref upstream/repo#42 --scope upstream_local
