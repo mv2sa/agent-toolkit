@@ -116,9 +116,9 @@ def _settle(finding: dict[str, Any], by_id: dict[str, dict[str, Any]], changes: 
         if original is finding:
             problem = "`of` must name a finding that is not itself a duplicate"
         else:
-            # What settles the original must also hold for this finding's own severity and revision.
+            # What settles the original must also hold for this finding's own severity, file and revision.
             severity = finding.get("severity") if _blocking(finding) else original.get("severity")
-            proof = {**original, "severity": severity, "revision": finding.get("revision")}
+            proof = {**original, "severity": severity, "path": finding.get("path"), "revision": finding.get("revision")}
             _, missing = _settle(proof, by_id, changes)
             problem = f"the original, {original['id']}, does not settle it: {missing}" if missing else None
     else:
@@ -142,11 +142,12 @@ def _redesign_signals(
         if _text(review.get("revision")):
             done = review.get("coverage") in ("COMPLETE", "LGTM")
             finished[review["revision"]] = finished.get(review["revision"], False) or done
-    rounds = [[f for f in findings if f.get("revision") == revision] for revision in finished]
-    # An unfinished review reports too few findings, and a duplicate is not another finding.
+    # A valid duplicate is not another finding.
+    distinct = [f for f in findings if _original(f, by_id) is f]
+    rounds = [[f for f in distinct if f.get("revision") == revision] for revision in finished]
+    # An unfinished review reports too few findings.
     blocking = [
-        sum(_blocking(f) and _original(f, by_id) is f for f in found)
-        for found, done in zip(rounds, finished.values()) if done
+        sum(map(_blocking, found)) for found, done in zip(rounds, finished.values()) if done
     ]
     signals = [
         f"blocking findings rose from {before} to {after} in round {number}"

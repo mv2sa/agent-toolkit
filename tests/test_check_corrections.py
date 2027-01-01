@@ -114,7 +114,13 @@ def test_duplicate_needs_proof_for_its_own_severity_and_revision(delivery):
     row = next(row for row in check_corrections(repo, record)["findings"] if row["id"] == "duplicate")
     assert row["status"] == "unknown" and "`evidence` missing" in row["missing"]
 
-    duplicate.update(of="fixed", revision=record["reviews"][1]["revision"])
+    duplicate.update(of="fixed", path="b.py")
+    row = next(row for row in check_corrections(repo, record)["findings"] if row["id"] == "duplicate")
+    assert row["status"] == "unknown" and "`fixed_in`" in row["missing"]
+    _finding(record, "fixed")["fixed_in"] = ["a.py"]
+    assert check_corrections(repo, record)["status"] == "clean"
+
+    duplicate.update(revision=record["reviews"][1]["revision"])
     row = next(row for row in check_corrections(repo, record)["findings"] if row["id"] == "duplicate")
     assert row["status"] == "unknown" and "nothing changed in that file" in row["missing"]
 
@@ -242,7 +248,9 @@ def test_returning_cause_or_file_asks_for_a_redesign(delivery):
     record["findings"] = [first, second]
     assert check_corrections(repo, record)["redesign"] == ["root cause 'shell parsing' came back in 2 rounds"]
 
-    second["revision"] = first["revision"]
+    second.update(status="duplicate", of="first")
+    assert check_corrections(repo, record)["redesign"] == []
+    second.update(status="fixed", revision=first["revision"])
     record["reviews"][1]["revision"] = first["revision"]
     assert check_corrections(repo, record)["redesign"] == []
 
