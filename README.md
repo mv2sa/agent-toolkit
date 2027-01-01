@@ -8,6 +8,8 @@ Curated OpenCode V2 native toolkit: global policy (`AGENTS.md`), 5 V2-native spe
 
 ## Quick Start
 
+To inspect what the installer would change before applying it, start with `./bin/toolkit install --dry-run`.
+
 ```bash
 # 1. Optional machine-local overlay (default model, per-agent model overrides, V2 policies, local MCPs; 0600, outside Git)
 # If you already have ~/.config/opencode/opencode.jsonc, carry your local settings
