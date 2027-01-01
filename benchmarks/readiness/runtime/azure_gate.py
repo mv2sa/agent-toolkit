@@ -779,7 +779,7 @@ class Ledger:
         except OSError:
             raise RequestStop(RequestReason.CLAIM_WRITE) from None
 
-    def finish(self, usage, *, reason=None):
+    def finish(self, usage, *, reason=None, response_id=None):
         if not self.pending:
             raise ValueError("no reserved request")
         if usage is None:
@@ -789,7 +789,7 @@ class Ledger:
         else:
             cost = quote(usage["input_tokens"], usage["output_tokens"])
             self.cost += cost - self.reserved
-            fields = {"status": "received", "usage": usage, "maximum_usd": str(cost)}
+            fields = {"status": "received", "usage": usage, "maximum_usd": str(cost), "response_id": response_id}
         self.record(f"{self.slot}.{self.count}.status", fields)
         self.pending = False
 
@@ -844,7 +844,7 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
         ledger.finish(None, reason=reason)
         raise ValueError("Azure response not reconciled") from None
     ledger.responses.add(response_id)
-    ledger.finish(usage)
+    ledger.finish(usage, response_id=response_id)
     return response
 
 

@@ -92,6 +92,24 @@ def test_uncertain_calls_count_in_full_and_grader_transport_markers_do_not(runne
     assert str(study.spent(tmp_path, "luna")) == "0.06"
 
 
+def test_used_responses_and_replaced_tries_survive_a_restart(runner, tmp_path):
+    study = runner["study"]
+    for name, stop, cause in (("slot-06-try-1", "timeout", None), ("slot-06-try-2", None, "host"), ("slot-06-try-3", None, None),
+                              ("grading-02-try-1", "unexpected_Stop", "private words")):
+        (tmp_path / name).mkdir()
+        if stop:
+            study.write_new(tmp_path / name / "stop.json", {"reason": stop})
+        if cause:
+            study.write_new(tmp_path / name / "diagnosis.json", {"cause": cause, "evidence": "private words"})
+    study.write_new(tmp_path / "slot-06-try-3/1.1.status", {"status": "received", "response_id": "first"})
+    study.write_new(tmp_path / "slot-06-try-1/1.1.status", {"status": "unreconciled", "reason": "timeout"})
+    study.write_new(tmp_path / "grading-02-try-1/A.sol-status", {"response_id": "second"})
+    assert study.accepted(tmp_path, "*.status") == {"first"}
+    assert study.accepted(tmp_path, "*.sol-status") == {"second"}
+    assert [tuple(row.values()) for row in study.reruns(tmp_path)] == [
+        ("grading", 2, 1, "unexpected_Stop", "other"), ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "host_interrupted", "host")]
+
+
 def test_results_are_published_whole_and_never_replaced(runner, tmp_path):
     study = runner["study"]
     study.write_new(tmp_path / "slot.json", {"slot": 1})

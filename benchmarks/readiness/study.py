@@ -65,6 +65,26 @@ def spent(stage, kind):
     return total
 
 
+def accepted(stage, pattern):
+    """Every response already used in this stage, so a restart cannot count one twice."""
+    return {status["response_id"] for path in stage.rglob(pattern) if "response_id" in (status := read(path))}
+
+
+def reruns(stage):
+    """Every try that was replaced: where, its fixed stop code and the diagnosed cause. Never any text."""
+    rows = []
+    for folder in sorted(stage.glob("*-try-*")):
+        phase, position, _, number = folder.name.split("-")
+        stop, diagnosis = folder / "stop.json", folder / "diagnosis.json"
+        if not stop.exists() and not (stage / f"{phase}-{position}-try-{int(number) + 1}").exists():
+            continue
+        cause = read(diagnosis).get("cause") if diagnosis.exists() else None
+        rows.append({"phase": phase, "position": int(position), "try": int(number),
+                     "reason": read(stop)["reason"] if stop.exists() else "host_interrupted",
+                     "diagnosed": cause if cause in (None, "provider", "host", "grader") else "other"})
+    return rows
+
+
 def check_earlier(folders, unresolved, causes):
     """A rerun needs a recorded transient fault, or a written diagnosis with an allowed cause beside it."""
     for folder in folders:
@@ -97,7 +117,7 @@ def capture(stage, mode, resource, key, alias, code, witness):
 
     route = _azure_url(resource, key) + "/v1/responses"
     opener = _opener()
-    seen = set()
+    seen = accepted(stage, "*.status")
 
     def send(body, deadline):
         with _absolute_timeout(min(deadline, time.monotonic() + LUNA_RESPONSE_SECONDS)):
@@ -236,7 +256,7 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
     from grader_request import INPUT_LIMIT, OUTPUT_LIMIT, SOL_CAP, quote
     from scoring import score_block
 
-    seen = set()
+    seen = accepted(stage, "*.sol-status")
 
     def transport(folder):
         folder.mkdir(mode=0o700)
@@ -258,7 +278,8 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
                 raise StudyStop("sol_response")
             seen.add(response_id)
             write_new(folder / f"{role}.sol-status",
-                      {"usage": usage, "maximum_usd": str(quote(usage["input_tokens"], usage["output_tokens"]))})
+                      {"usage": usage, "maximum_usd": str(quote(usage["input_tokens"], usage["output_tokens"])),
+                       "response_id": response_id})
             return unpack(text)
 
         return request
@@ -349,7 +370,7 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
     except Exception as error:
         result["reason"] = f"unexpected_{type(error).__name__}"
     result.update(slots_sealed=len(list(stage.glob("slot-??.json"))), slots_total=total,
-                  blocks_scored=len(list(stage.glob("score-??.json"))),
+                  blocks_scored=len(list(stage.glob("score-??.json"))), reruns=reruns(stage),
                   luna_usd=str(spent(stage, "luna")), sol_usd=str(spent(stage, "sol")))
     write_new(launch / "result.json", result)
     if result["status"] == "complete":

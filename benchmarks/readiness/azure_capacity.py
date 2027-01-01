@@ -10,9 +10,9 @@ from urllib.error import HTTPError
 
 
 # Prior first turns used about 4k input tokens, second turns about 6k.
-# Azure's estimate also includes each 8,192-token output allowance. This
-# headroom check has margin for two such starts but cannot predict later load.
-MIN_REMAINING_TOKENS = 32_768
+# Azure's estimate also includes each 16,384-token output allowance, 42,768 in
+# all. This leaves margin for two such starts but cannot predict later load.
+MIN_REMAINING_TOKENS = 49_152
 MIN_REMAINING_REQUESTS = 2
 RATE_HEADERS = {
     "limit_tokens": "x-ratelimit-limit-tokens",

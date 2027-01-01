@@ -58,8 +58,8 @@ reported.
 
 Any other fault stops the study. It can continue only if a diagnosis saved
 beside the failed try, made without reading any other slot, shows a provider or
-host cause. A harness or agent cause needs a new release. Every such diagnosis
-is reported.
+host cause. A harness or agent cause needs a new release. The result lists every
+replaced try with its position, stop code and diagnosed cause.
 
 Restarting continues from the first unsealed slot. Sealed slots and scores are
 never rerun. Each accepted grader reply is saved at once and never asked for

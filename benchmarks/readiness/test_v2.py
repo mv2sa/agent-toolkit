@@ -335,6 +335,7 @@ class World:
         self.runs, self.turns, self.approvals = runs, Counter(), []
         self.luna_faults, self.sol_faults, self.sol_calls, self.decision = {}, set(), 0, "approve"
         self.overrides, self.dissent, self.total = {}, {}, 48
+        self.sent, self.replay = [], False
 
     def luna(self, body, url, key, _opener):
         assert key == SECRET and url == "https://fixture.openai.azure.com/openai/v1/responses"
@@ -348,7 +349,8 @@ class World:
         if turn == 1 and self.luna_faults.get((index, number)):
             raise azure_gate.TransportStop(self.luna_faults[index, number])
         script = self.overrides.get(index) or AGENTS[study.schedule(self.mode)[index - 1]]
-        return response(*script[turn])
+        self.sent.append(response(*script[turn]))
+        return self.sent[0] if self.replay else self.sent[-1]
 
     def sol(self, _opener, request, _deadline):
         self.sol_calls += 1
@@ -377,7 +379,7 @@ class World:
             if change:
                 row.update(change)
         return json.dumps({
-            "model": "gpt-6.2-sol", "id": f"sol-{self.sol_calls}", "status": "completed", "reasoning": {"effort": "high"},
+            "model": "gpt-6.2-sol", "id": f"sol-{1 if self.replay else self.sol_calls}", "status": "completed", "reasoning": {"effort": "high"},
             "output": [{"type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": json.dumps(rows)}]}],
             "usage": {"input_tokens": 900, "output_tokens": 200, "total_tokens": 1100,
                       "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 80}},
@@ -469,7 +471,12 @@ def check_protocol():
         assert {(row["task"], row["arm"]): row["reason"] for row in rows if row["outcome"] is None} == {
             ("R5", "b"): "judgment_unresolved", study.schedule("study")[11]: "request_call_limit"}
         assert r2["treatment_only"] == r2["complete_pairs"] == 11 and r2["direction"] == "treatment", r2
-        assert sum(r2["invalid"].values()) == 1 and r2["bounds"] == [round(11 / 12, 4), 1.0] or r2["bounds"][1] == 1.0
+        assert sum(r2["invalid"].values()) == 1 and r2["bounds"] == [round(11 / 12, 4), 1.0], r2
+        fields = ("phase", "position", "try", "reason", "diagnosed")
+        assert [tuple(row[name] for name in fields) for row in result["reruns"]] == [
+            ("grading", 2, 1, "transport", None), ("grading", 4, 1, "transport", None), ("grading", 4, 2, "transport", None),
+            ("grading", 5, 1, "unexpected_Stop", "grader"), ("slot", 2, 1, "http_rate_limited", None),
+            ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "timeout", None)], result["reruns"]
         assert Decimal(result["luna_usd"]) <= 5 and Decimal(result["sol_usd"]) <= 2
         assert not any(SECRET.encode() in path.read_bytes() for path in world.runs.rglob("*") if path.is_file())
         assert all(path.stat().st_mode & 0o077 == 0 for path in world.runs.rglob("*"))
@@ -625,6 +632,33 @@ def check_bindings():
                 assert code == 1 and result["reason"] == reason, result
 
 
+def check_replay():
+    """A response used before a restart is refused after it, for the agent and for graders."""
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+        os.chmod(scratch, 0o700)
+        world = World(Path(scratch))
+        world.luna_faults = {(2, 1): "timeout", (2, 2): "timeout"}
+        code, result = world.launch("qualification")
+        assert code == 1 and (result["reason"], result["slots_sealed"]) == ("timeout", 1)
+        world.replay = True
+        code, result = world.launch("qualification")
+        assert code == 1 and (result["reason"], result["slots_sealed"]) == ("response_replay", 1), result
+    with (tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch,
+          patch.object(study, "run_slot", quick_slot), patch.object(outcomes, "PAIRS", 1),
+          patch.object(outcomes, "MIN_COMPLETE_PAIRS", 1), patch.dict(study.DIRECTIONS, study=(study.FORWARD,))):
+        os.chmod(scratch, 0o700)
+        world = World(Path(scratch))
+        world.total, world.sol_faults = 4, {2, 3}
+        gate = world.runs / f"{launcher.ROOT.name}-qualification"
+        gate.mkdir(mode=0o700)
+        (gate / "aggregate.json").write_text(json.dumps({"manifest": PIN, "passed": True}))
+        code, result = world.launch("study")
+        assert code == 1 and result["reason"] == "transport"
+        world.replay = True
+        code, result = world.launch("study")
+        assert code == 1 and result["reason"] == "sol_response", result
+
+
 def check_hard_stops():
     with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
         os.chmod(scratch, 0o700)
@@ -680,7 +714,7 @@ def check_hard_stops():
 
 
 if __name__ == "__main__":
-    for check in (check_registry, check_ordering_and_outcomes, check_binding, check_analysis, check_slots, check_power_loss, check_bindings, check_grader_faults, check_hard_stops, check_protocol):
+    for check in (check_registry, check_ordering_and_outcomes, check_binding, check_analysis, check_slots, check_power_loss, check_bindings, check_grader_faults, check_replay, check_hard_stops, check_protocol):
         began = time.monotonic()
         detail = check()
         print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if detail else ""), flush=True)
