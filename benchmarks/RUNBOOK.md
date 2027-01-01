@@ -24,6 +24,8 @@ check_scratch(sys.argv[1], required_mib=4096)
 )
 ```
 
+Before paying for a study, prove that the task can produce the behavior. Rehearse the real agent with a fictional provider, including several tool calls in one response, realistic output sizes, lost connections and a restart after every file write. Match the primary measure to the question, record whether each slot loaded the treatment, and finish capture before grading. The [delivery readiness runner](readiness/README.md) is a worked example.
+
 ## 2. Connect one provider route
 
 Treat the route as `provider/model#variant`. Keep provider and deployment selection, authentication, quota, and metering at the execution boundary. Prompt assembly, receipts, rendering, and scoring should work the same way when the route changes. A provider swap is a new qualification for that route and a new frozen run, never a fallback in a matched pair.

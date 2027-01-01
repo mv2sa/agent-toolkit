@@ -1,0 +1,79 @@
+{
+  "model": "canary-azure/gpt-6-luna#high",
+  "shell": "/bench/bash",
+  "instructions": ["/bench/public-output.md"],
+  "agents": {
+    "title": { "disabled": true },
+    "summary": { "disabled": true },
+    "explore": { "disabled": true },
+    "general": { "disabled": true }
+  },
+  "providers": {
+    "canary-azure": {
+      "package": "@opencode/ai/providers/openai-compatible/responses",
+      "settings": {
+        "baseURL": "http://127.0.0.1:18080/openai/v1",
+        "apiKey": "local-bridge-no-credential",
+        "transport": "http",
+        "encoding": "none"
+      },
+      "models": {
+        "gpt-6-luna": {
+          "capabilities": { "tools": true, "reasoning": { "supported": true, "effort": ["high"] } },
+          "limit": { "context": 131072, "input": 98304, "output": 16384 },
+          "variants": [
+            {
+              "id": "high",
+              "body": {
+                "reasoning": { "effort": "high" },
+                "max_output_tokens": 16384,
+                "store": false
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "readiness": {
+        "type": "local",
+        "command": ["/usr/bin/python3", "-I", "-u", "/bench/readiness_git.py"],
+        "cwd": "/workspace",
+        "codemode": false,
+        "protocol": "legacy"
+      }
+    }
+  },
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*.csv", "effect": "allow" },
+    { "action": "skill", "resource": "*", "effect": "allow" },
+    { "action": "readiness_state", "resource": "*", "effect": "allow" },
+    { "action": "readiness_changes", "resource": "*", "effect": "allow" },
+    { "action": "readiness_measure", "resource": "*", "effect": "allow" }
+  ],
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "canary-azure", "effect": "allow" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "readiness", "effect": "allow" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+    { "action": "websearch.use", "resource": "*", "effect": "deny" },
+    { "action": "tool.use", "resource": "*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*", "effect": "allow" },
+    { "action": "tool.use", "resource": "glob:*", "effect": "allow" },
+    { "action": "tool.use", "resource": "grep:*", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:*.csv", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "readiness_state:*", "effect": "allow" },
+    { "action": "tool.use", "resource": "readiness_changes:*", "effect": "allow" },
+    { "action": "tool.use", "resource": "readiness_measure:*", "effect": "allow" },
+    { "action": "tool.use", "resource": "skill:*", "effect": "allow" }
+  ]
+}
