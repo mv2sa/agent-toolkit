@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -175,9 +176,32 @@ def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
+def sync_directory(path: Path) -> None:
+    """Make earlier renames and deletions in a folder permanent, so a power cut cannot undo them."""
+    try:
+        directory = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        # Some filesystems cannot flush one folder, and a folder can be writable but not readable.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EACCES):
+            raise
+        os.sync()
+
+
+def make_directory(path: Path) -> None:
+    """Create a folder and its missing parents, so that a power cut cannot lose them with a file saved inside."""
+    missing = [folder for folder in (path, *path.parents) if not folder.exists()]
+    path.mkdir(parents=True, exist_ok=True)
+    for folder in reversed(missing):
+        sync_directory(folder.parent)
+
+
 def atomic_write_private(path: Path, content: str, mode: int = 0o600) -> str:
     """Atomically write UTF-8 text with private permissions and fsync."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(path.parent)
     data = content.encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     tmp_path = Path(tmp_name)
@@ -189,6 +213,7 @@ def atomic_write_private(path: Path, content: str, mode: int = 0o600) -> str:
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
         os.chmod(path, mode)
+        sync_directory(path.parent)
     except BaseException:
         try:
             tmp_path.unlink(missing_ok=True)

@@ -25,9 +25,11 @@ from .config_merge import (
     atomic_write_private,
     deep_merge,
     load_jsonc,
+    make_directory,
     redact_value,
     sha256_bytes,
     sha256_file,
+    sync_directory,
     validate_v2_policies,
 )
 
@@ -90,7 +92,7 @@ class ToolkitPaths:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
+    make_directory(path)
     os.chmod(path, 0o700)
 
 
@@ -153,8 +155,17 @@ def _load_json(path: Path, default: Any) -> Any:
 
 
 def _save_json_private(path: Path, data: Any) -> None:
+    """Save a record. Changes made before it reach the disk first, so a power cut never leaves a record of lost work."""
     _ensure_private_dir(path.parent)
+    os.sync()
     atomic_write_private(path, json.dumps(data, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def _remove_state(paths: ToolkitPaths) -> None:
+    if os.path.lexists(paths.state_file):
+        os.sync()
+        paths.state_file.unlink()
+        sync_directory(paths.state_file.parent)
 
 
 def _atomic_symlink(target: Path, link_path: Path) -> None:
@@ -242,6 +253,8 @@ def stage_immutable_release(
             (stage / "release-manifest.json").write_text(
                 json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
+            # Later installs reuse this folder as it is, so it must never appear with unfinished files.
+            os.sync()
             os.replace(stage, dest)
             _make_readonly_tree(dest)
         return release_id, dest
@@ -269,6 +282,7 @@ def stage_immutable_release(
         (stage / "release-manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
+        os.sync()
         os.replace(stage, dest)
         _make_readonly_tree(dest)
     return release_id, dest
@@ -290,6 +304,14 @@ def _tree_checksums(root: Path) -> tuple[dict[str, str], dict[str, str]]:
 
 def _tree_directories(root: Path) -> list[str]:
     return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir() and not p.is_symlink())
+
+
+def _tree_modes(root: Path) -> dict[str, int]:
+    """Return the permissions of the folder and everything in it, which also shows empty folders."""
+    return {
+        p.relative_to(root).as_posix(): stat.S_IMODE(p.stat().st_mode)
+        for p in (root, *root.rglob("*")) if not p.is_symlink()
+    }
 
 
 def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str, Any]:
@@ -324,7 +346,7 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
             "kind": "dir",
             "tree_files": tree_files,
             "tree_symlinks": tree_symlinks,
-            "tree_dirs": _tree_directories(dst),
+            "tree_modes": _tree_modes(dst),
         }
     return {"path": str(target), "rel_key": rel_key, "kind": "absent"}
 
@@ -534,11 +556,15 @@ def _render_opencode_config_unlocked(
             "redacted_preview": redact_value(merged),
             "dry_run": True,
         }
-    info = _publish_render(paths, json.dumps(merged, indent=2) + "\n", overlay)
+    info = _publish_render(paths, _render_text(merged), overlay)
     if write_state:
         state["rendered_config"] = {"path": info["dest"], "sha256": info["sha256"], "overlay": overlay}
         _save_json_private(paths.state_file, state)
     return info
+
+
+def _render_text(merged: dict[str, Any]) -> str:
+    return json.dumps(merged, indent=2) + "\n"
 
 
 def _prepare_render(
@@ -570,7 +596,8 @@ def _prepare_render(
         and prev_hash
         and dest.is_file()
         and not dest.is_symlink()
-        and sha256_file(dest) != prev_hash
+        # An interrupted render can leave the new config in place before its hash is recorded.
+        and sha256_file(dest) not in (prev_hash, sha256_bytes(_render_text(merged).encode("utf-8")))
     ):
         raise RuntimeError(
             f"{dest} has local drift since last toolkit render; run `toolkit doctor` or pass --force."
@@ -692,7 +719,7 @@ def install_toolkit(
 
         # Preflight overlay parsing and config drift BEFORE creating backups or mutating live symlinks!
         merged, overlay = _prepare_render(paths, release_dir, prev_state, force=force)
-        rendered_text = json.dumps(merged, indent=2) + "\n"
+        rendered_text = _render_text(merged)
         for perr in validate_v2_policies((redact_value(merged) or {}).get("policies")):
             warnings.append(f"Invalid OpenCode V2 policy: {perr}")
 
@@ -747,11 +774,7 @@ def install_toolkit(
             "applied": applied,
             "entries": entries,
         }
-        atomic_write_private(
-            backup_root / "backup-manifest.json",
-            json.dumps(backup_manifest, indent=2, sort_keys=True) + "\n",
-            mode=0o600,
-        )
+        _save_json_private(backup_root / "backup-manifest.json", backup_manifest)
 
         # Publish the recovery point before any live mutation, including a first installation.
         pending_state = dict(
@@ -810,6 +833,9 @@ def install_toolkit(
         except BaseException:
             # Restore backup cleanly if any mid-install mutation or final state publication fails
             try:
+                if not _has_unfinished_change(_load_json(paths.state_file, {})):
+                    # The final save can fail after replacing the recovery record, which restoring still needs.
+                    _save_json_private(paths.state_file, pending_state)
                 # A link may already target the new release while state still describes the old one.
                 _validate_backup_entries(backup_manifest, backup_root)
                 _validate_rollback_destinations(paths, backup_manifest)
@@ -876,6 +902,8 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool
             shutil.copy2(src, tmp_name)
             if "mode" in entry:
                 os.chmod(tmp_name, int(entry["mode"]))
+            # A half-written file would look like a later edit and block the next recovery.
+            os.sync()
             os.replace(tmp_name, target)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
@@ -886,6 +914,7 @@ def _restore_entry(entry: dict[str, Any], backup_root: Path, *, recovering: bool
         stage = Path(tempfile.mkdtemp(prefix=".restore-dir-", dir=str(target.parent))) / "tree"
         try:
             shutil.copytree(src, stage, symlinks=True)
+            os.sync()
             if target.is_symlink() or target.is_file():
                 target.unlink()
             elif is_directory:
@@ -933,9 +962,10 @@ def _matches_snapshot(path: Path, snapshot: dict[str, Any]) -> bool:
     if kind == "file" and path.is_file():
         return stat.S_IMODE(path.stat().st_mode) == snapshot["mode"] and sha256_file(path) == snapshot["sha256"]
     if kind == "dir" and path.is_dir():
-        # Backups made before `tree_dirs` existed cannot tell whether an empty folder was added.
+        # Older backups list only the folders, or not even those, so they cannot show every change.
         return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"]) and (
-            "tree_dirs" not in snapshot or _tree_directories(path) == snapshot["tree_dirs"]
+            _tree_modes(path) == snapshot["tree_modes"] if "tree_modes" in snapshot
+            else "tree_dirs" not in snapshot or _tree_directories(path) == snapshot["tree_dirs"]
         )
     return False
 
@@ -1110,7 +1140,7 @@ def _describe_path(path: Path) -> dict[str, Any]:
     if path.is_dir():
         tree_files, tree_symlinks = _tree_checksums(path)
         return {
-            "kind": "dir", "tree_files": tree_files, "tree_symlinks": tree_symlinks, "tree_dirs": _tree_directories(path),
+            "kind": "dir", "tree_files": tree_files, "tree_symlinks": tree_symlinks, "tree_modes": _tree_modes(path),
         }
     return {"kind": "absent"}
 
@@ -1208,7 +1238,7 @@ def _restore_install_backup(
     if prev_state:
         _save_json_private(paths.state_file, prev_state)
     else:
-        paths.state_file.unlink(missing_ok=True)
+        _remove_state(paths)
     return len(entries)
 
 
@@ -1254,8 +1284,7 @@ def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False
             removed.append(rel)
     _check_current_release_link(paths, state)
     paths.current_link.unlink(missing_ok=True)
-    if paths.state_file.is_file():
-        paths.state_file.unlink()
+    _remove_state(paths)
 
     remaining_attachments = sorted(_load_json(paths.attachments_file, {}).keys())
     return {

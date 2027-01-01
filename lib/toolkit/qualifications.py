@@ -199,15 +199,15 @@ def resolve_manifest_path(paths: ToolkitPaths | None = None) -> tuple[Path, str 
         raise ValueError(f"could not read active toolkit state: {exc}") from exc
     if not isinstance(state, dict):
         raise ValueError("active toolkit state.json must be a JSON object")
+    try:
+        _require_completed_install(state)
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
     release_id = state.get("release_id")
     if not isinstance(release_id, str) or not release_id.strip():
         raise ValueError("active toolkit state.json is missing release_id")
     if not link_present:
         raise ValueError("active toolkit release link is missing; run `toolkit install`")
-    try:
-        _require_completed_install(state)
-    except RuntimeError as exc:
-        raise ValueError(str(exc)) from exc
     if not current_link.is_symlink():
         raise ValueError("active toolkit release link is not a symlink")
     target = os.readlink(current_link)
