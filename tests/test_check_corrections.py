@@ -150,6 +150,27 @@ def test_user_git_settings_cannot_hide_changes(delivery):
     assert result["unreviewed_paths"] == ["b.py", "module", "sub/c.py"] and result["untracked"] == ["notes.txt"]
 
 
+def test_replaced_history_is_ignored(delivery):
+    repo, record = delivery
+    subprocess.run(["git", "-C", str(repo), "replace", record["base"], "HEAD"], check=True)
+    assert check_corrections(repo, {**record, "reviews": []})["unreviewed_paths"] == ["a.py", "b.py"]
+
+
+def test_missing_objects_are_not_fetched(delivery, tmp_path: Path):
+    repo, record = delivery
+    subprocess.run(["git", "-C", str(repo), "config", "uploadpack.allowFilter", "true"], check=True)
+    partial = tmp_path / "partial"
+    subprocess.run(["git", "clone", "-q", "--filter=tree:0", repo.as_uri(), str(partial)], check=True)
+
+    def packs() -> set[str]:
+        return {path.name for path in (partial / ".git/objects").rglob("*") if path.is_file()}
+
+    before = packs()
+    with pytest.raises(ValueError, match="in this repository"):
+        check_corrections(partial, record)
+    assert packs() == before
+
+
 def test_fix_in_another_file_must_be_named(delivery):
     repo, record = delivery
     _finding(record, "fixed").update(path="b.py", fixed_in=["a.py"])

@@ -56,9 +56,13 @@ def _run_git(
     git_exe, exe_err = _resolve_git_executable()
     if git_exe is None:
         return None, f"git {args[0]} failed to execute: {exe_err or 'git executable not found'}"
-    cmd = [git_exe, "-c", "core.fsmonitor=", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
+    # Read the real local history only: no replacement objects, and no fetching of objects a partial clone lacks.
+    cmd = [
+        git_exe, "-c", "core.fsmonitor=", "--no-optional-locks", "--no-replace-objects", "-C", os.fsdecode(repo), *args
+    ]
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=False, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=False, check=False, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
     if proc.returncode != 0:
