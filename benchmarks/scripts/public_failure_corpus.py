@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -233,7 +234,29 @@ def _resolve_export_destination(destination: Path) -> Path:
         raise CorpusError("export: invalid destination path") from None
     if resolved == root or not resolved.is_relative_to(root):
         raise CorpusError("export: destination must be inside the temporary directory")
+    _validate_private_export_parent(resolved.parent, root)
     return resolved
+
+
+def _validate_private_export_parent(parent: Path, root: Path) -> None:
+    uid = getattr(os, "getuid", lambda: None)()
+    current = parent
+    while True:
+        try:
+            info = current.stat(follow_symlinks=False)
+        except OSError:
+            raise CorpusError("export: destination parent must already exist") from None
+        if not stat.S_ISDIR(info.st_mode):
+            raise CorpusError("export: destination parent must be a real directory")
+        if current == root:
+            if info.st_mode & stat.S_ISVTX:
+                return
+            if (uid is None or info.st_uid == uid) and not info.st_mode & 0o022:
+                return
+            raise CorpusError("export: temporary root must be private or sticky")
+        if (uid is not None and info.st_uid != uid) or info.st_mode & 0o022:
+            raise CorpusError("export: destination parent chain must be private")
+        current = current.parent
 
 
 def _write(path: Path, text: str, *, mode: int = 0o644) -> None:
@@ -258,7 +281,6 @@ def export_partition(
     if destination.exists() or destination.is_symlink():
         raise CorpusError("export: destination already exists")
     try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".public-failure-corpus-", dir=destination.parent) as temp_name:
             task_root = Path(temp_name)
             visible_cases = [
@@ -307,11 +329,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     validate_parser = subparsers.add_parser("validate", help="validate corpus partitions and provenance")
-    validate_parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
+    validate_parser.add_argument(
+        "--corpus",
+        type=Path,
+        default=DEFAULT_CORPUS,
+        help="JSON file under benchmarks/fixtures",
+    )
     export_parser = subparsers.add_parser("export", help="export exactly one partition as a Harbor task")
-    export_parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
+    export_parser.add_argument(
+        "--corpus",
+        type=Path,
+        default=DEFAULT_CORPUS,
+        help="JSON file under benchmarks/fixtures",
+    )
     export_parser.add_argument("--partition", choices=PARTITIONS, required=True)
-    export_parser.add_argument("--output", type=Path, required=True)
+    export_parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="new task directory under an existing private directory in the temporary root",
+    )
     args = parser.parse_args(argv)
 
     try:

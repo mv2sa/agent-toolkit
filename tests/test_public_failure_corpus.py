@@ -8,8 +8,8 @@ import logging
 import shutil
 import sys
 import tomllib
-from pathlib import Path
-from pathlib import PurePosixPath
+from datetime import datetime, timedelta
+from pathlib import Path, PurePosixPath
 
 import pytest
 from harbor.models.task.config import TaskOS
@@ -149,6 +149,7 @@ def test_load_corpus_rejects_paths_outside_fixture_root(tmp_path: Path):
 def test_export_rejects_destination_escape_from_temp_root(tmp_path: Path, monkeypatch):
     temp_root = tmp_path / "temporary"
     temp_root.mkdir()
+    temp_root.chmod(0o700)
     monkeypatch.setattr(corpus_module.tempfile, "gettempdir", lambda: str(temp_root))
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -160,8 +161,50 @@ def test_export_rejects_destination_escape_from_temp_root(tmp_path: Path, monkey
     (temp_root / "linked-outside").symlink_to(outside, target_is_directory=True)
     with pytest.raises(CorpusError, match="inside the temporary directory"):
         export_partition("development", temp_root / "linked-outside" / "task")
+    shared_parent = temp_root / "shared"
+    shared_parent.mkdir(mode=0o770)
+    shared_parent.chmod(0o770)
+    with pytest.raises(CorpusError, match="parent chain must be private"):
+        export_partition("development", shared_parent / "task")
+    private_parent = temp_root / "private"
+    private_parent.mkdir(mode=0o700)
+    assert export_partition("development", private_parent / "task") == 6
     assert not (outside / "task").exists()
     assert not (tmp_path / "escaped").exists()
+
+
+def test_delivery_window_cases_distinguish_commit_and_merge_times():
+    cases = {case["id"]: case for case in load_corpus()}
+    development = cases["case-009"]
+    heldout = cases["case-010"]
+
+    assert development["input"]["follow_up"]["commit_day"] > development["input"]["window_days"]
+    assert (
+        development["input"]["follow_up"]["pull_request_merge_day"]
+        <= development["input"]["window_days"]
+    )
+    target = datetime.fromisoformat(
+        heldout["input"]["target_merge_at"].replace("Z", "+00:00")
+    )
+    commit = datetime.fromisoformat(
+        heldout["input"]["follow_up"]["commit_at"].replace("Z", "+00:00")
+    )
+    merge = datetime.fromisoformat(
+        heldout["input"]["follow_up"]["pull_request_merge_at"].replace("Z", "+00:00")
+    )
+    window = timedelta(days=heldout["input"]["window_days"])
+    assert timedelta(0) <= commit - target <= window
+    assert merge - target > window
+
+
+def test_uncertain_attribution_case_contains_complete_conflicting_evidence():
+    case = next(case for case in load_corpus() if case["id"] == "case-012")
+
+    assert case["expected"] == "unknown"
+    assert case["input"]["source_status"] == "complete"
+    assert len(case["input"]["evidence"]) == 2
+    assert "before change-h" in case["input"]["evidence"][0]
+    assert "attributes that same failure" in case["input"]["evidence"][1]
 
 
 def test_declared_answer_artifact_reaches_separate_verifier(tmp_path: Path):

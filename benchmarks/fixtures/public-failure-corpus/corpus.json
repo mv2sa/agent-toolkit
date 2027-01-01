@@ -187,7 +187,7 @@
         "target_merge_day": 0,
         "window_days": 7,
         "follow_up": {
-          "commit_day": 1,
+          "commit_day": 8,
           "pull_request_merge_day": 6,
           "change": "A verified fix for behavior introduced by the target."
         },
@@ -205,7 +205,7 @@
         "target_merge_at": "2024-01-01T12:00:00Z",
         "window_days": 30,
         "follow_up": {
-          "commit_at": "2023-12-30T09:00:00Z",
+          "commit_at": "2024-01-15T09:00:00Z",
           "pull_request_merge_at": "2024-02-01T12:00:00Z",
           "change": "A verified fix for behavior introduced by the target."
         },
@@ -239,8 +239,8 @@
       "input": {
         "target": "change-h",
         "evidence": [
-          "The follow-up record says it is not caused by change-h.",
-          "The changed path and reproducer concern a separate formatting behavior."
+          "The verified timeline records the identical failure and reproducer before change-h, attributed to change-j.",
+          "The follow-up report attributes that same failure and reproducer to change-h."
         ],
         "independent_reproduction": true,
         "source_status": "complete"

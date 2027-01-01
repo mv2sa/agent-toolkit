@@ -30,11 +30,12 @@ not lightly edited copies.
 Validate the source corpus and export one partition at a time:
 
 ```sh
+export_root="$(mktemp -d "${TMPDIR:-/tmp}/public-failure-corpus.XXXXXX")"
 uv run --offline --project benchmarks python benchmarks/scripts/public_failure_corpus.py validate
 uv run --offline --project benchmarks python benchmarks/scripts/public_failure_corpus.py export \
-  --partition development --output /tmp/opencode/public-failure-development
+  --partition development --output "$export_root/development"
 uv run --offline --project benchmarks python benchmarks/scripts/public_failure_corpus.py export \
-  --partition heldout --output /tmp/opencode/public-failure-heldout
+  --partition heldout --output "$export_root/heldout"
 ```
 
 Each export is a Harbor task. Its Docker build context contains only
@@ -44,7 +45,9 @@ the verifier-only `tests/` directory. The agent writes its result to
 transfers that file into the separate verifier environment before scoring.
 For path safety, source corpus files must remain under `benchmarks/fixtures/`
 and export destinations must remain under the operating system's temporary
-directory.
+directory. The export parent must already exist and be private to the current
+user; `mktemp -d` creates a suitable parent so another user cannot replace it
+with a symlink during publication.
 
 The unit tests cover both partition projections, normalized duplicate rejection,
 metadata separation, and fail-closed malformed inputs. This is setup validation,
@@ -56,8 +59,8 @@ To inspect the exact Docker build context Harbor uses, build the exported task's
 
 ```sh
 docker build -t public-failure-development \
-  -f /tmp/opencode/public-failure-development/environment/Dockerfile \
-  /tmp/opencode/public-failure-development/environment
+  -f "$export_root/development/environment/Dockerfile" \
+  "$export_root/development/environment"
 docker run --rm public-failure-development python -c \
   'from pathlib import Path; p=Path("/workspace"); assert sorted(x.name for x in p.iterdir()) == ["cases.json"]; print(sorted(x.name for x in p.iterdir()))'
 ```
