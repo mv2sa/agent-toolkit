@@ -540,7 +540,9 @@ def test_exact_answers():
             os.close(tests_fd)
         _write_at(stage_fd, "task.toml", TASK_TOML)
         _write_at(stage_fd, "instruction.md", INSTRUCTION)
-        os.fchmod(stage_fd, 0o755)
+        # The published task remains under a private parent, so it needs no
+        # group or world access; keep the outer mode at its staging default.
+        os.fchmod(stage_fd, 0o700)
         _assert_parent_still_pinned(root, parent, parent_fd)
         _rename_directory_no_replace(parent_fd, stage_name, destination_name)
         stage_name = None

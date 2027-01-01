@@ -51,6 +51,7 @@ def test_corpus_has_disjoint_classified_partitions_and_controls():
 def test_export_contains_one_partition_but_not_scoring_metadata(tmp_path: Path, partition: str):
     destination = tmp_path / partition
     assert export_partition(partition, destination) == 6
+    assert destination.stat().st_mode & 0o777 == 0o700
     visible = json.loads((destination / "environment/repo/cases.json").read_text(encoding="utf-8"))
     source_cases = load_corpus()
     expected_cases = [case for case in source_cases if case["partition"] == partition]
