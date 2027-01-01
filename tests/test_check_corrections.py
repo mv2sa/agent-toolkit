@@ -156,6 +156,17 @@ def test_replaced_history_is_ignored(delivery):
     assert check_corrections(repo, {**record, "reviews": []})["unreviewed_paths"] == ["a.py", "b.py"]
 
 
+def test_inherited_git_variables_cannot_select_another_checkout(delivery, tmp_path: Path, monkeypatch):
+    repo, record = delivery
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(repo), str(other)], check=True)
+    (repo / "a.py").write_text("3\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git/index"))
+    assert check_corrections(repo, record)["status"] == "incomplete"
+
+
 def test_missing_objects_are_not_fetched(delivery, tmp_path: Path):
     repo, record = delivery
     subprocess.run(["git", "-C", str(repo), "config", "uploadpack.allowFilter", "true"], check=True)

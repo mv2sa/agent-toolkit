@@ -60,7 +60,9 @@ def _run_git(
     cmd = [
         git_exe, "-c", "core.fsmonitor=", "--no-optional-locks", "--no-replace-objects", "-C", os.fsdecode(repo), *args
     ]
-    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    # Git hooks and some tools export these, and they would override the repository asked for.
+    redirects = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE")
+    env = {key: value for key, value in os.environ.items() if key not in redirects} | {"GIT_NO_LAZY_FETCH": "1"}
     try:
         proc = subprocess.run(cmd, capture_output=True, text=False, check=False, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
