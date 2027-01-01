@@ -480,8 +480,12 @@ def _check_current_release_link(paths: ToolkitPaths, state: dict[str, Any]) -> N
     raise RuntimeError(f"Current release link has ownership drift; leaving it untouched: {link}")
 
 
+def _is_regular_file(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
 def _check_rendered_config_destination(dest: Path) -> None:
-    if os.path.lexists(dest) and (dest.is_symlink() or not dest.is_file()):
+    if os.path.lexists(dest) and not _is_regular_file(dest):
         raise RuntimeError(f"Unexpected replacement at the rendered config path; leaving it untouched: {dest}")
 
 
@@ -978,10 +982,7 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
 
     if not pending:
         managed = state.get("managed_links") or {}
-        # A resumed rollback has already restored some paths, so they no longer match the newer release.
-        restored = {
-            e["rel_key"] for e in manifest["entries"] if resuming and _matches_snapshot(Path(e["path"]), e)
-        }
+        restored = _restored_before_interruption(paths, manifest, state) if resuming else set()
         managed = {rel: target for rel, target in managed.items() if rel not in restored}
         if "__toolkit__/current" not in restored:
             _check_current_release_link(paths, state)
@@ -992,7 +993,12 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
         # A deliberate rollback may remove links managed by a later completed install.
         snap_paths = {e["path"] for e in manifest["entries"]}
         manifest["entries"] = _completed_rollback_entries(manifest, managed)
-        _save_json_private(paths.state_file, dict(state, pending_rollback_backup=bid))
+        if not resuming:
+            config = paths.opencode_config_dir / "opencode.json"
+            _save_json_private(paths.state_file, dict(
+                state, pending_rollback_backup=bid,
+                pending_rollback_config_sha256=sha256_file(config) if config.is_file() else None,
+            ))
         for rel, target in managed.items():
             if str(paths.opencode_config_dir / rel) not in snap_paths:
                 _remove_owned_link(paths.opencode_config_dir, rel, target)
@@ -1082,6 +1088,31 @@ def _validate_checkout_release(paths: ToolkitPaths, release: Path | None) -> Non
                 f"The target release cannot preserve checkout skill {link}. "
                 "Use `toolkit detach --profile <id> <checkout>` before changing releases."
             )
+
+
+def _restored_before_interruption(
+    paths: ToolkitPaths, manifest: dict[str, Any], state: dict[str, Any],
+) -> set[str]:
+    """Return paths an interrupted rollback already restored; refuse any changed since by someone else."""
+    managed = state.get("managed_links") or {}
+    restored = set()
+    for entry in manifest["entries"]:
+        rel, target = entry["rel_key"], Path(entry["path"])
+        if _matches_snapshot(target, entry):
+            restored.add(rel)
+            continue
+        if not os.path.lexists(target) or rel == "__toolkit__/current" or rel.startswith("__extra__/"):
+            continue
+        if rel == "opencode.json":
+            untouched = _is_regular_file(target) and sha256_file(target) == state.get("pending_rollback_config_sha256")
+        else:
+            untouched = target.is_symlink() and os.readlink(target) == managed.get(rel)
+        if not untouched:
+            raise RuntimeError(
+                f"{target} changed after the rollback was interrupted. "
+                "Move it aside, then run `toolkit rollback` again."
+            )
+    return restored
 
 
 def _completed_rollback_entries(manifest: dict[str, Any], managed: dict[str, str]) -> list[dict[str, Any]]:
@@ -1361,26 +1392,22 @@ def _attach_profile_unlocked(
     if dry_run:
         return {"dry_run": True, "repo": repo_key, "profile": profile, "planned": sorted(planned.keys())}
 
-    # Journal new links before creating them, so an interrupted attach can be retried or detached.
+    for rel_posix, target in planned.items():
+        if rel_posix in owned_paths and owned_paths[rel_posix]["target"] != str(target):
+            _remove_owned_link(repo, rel_posix, owned_paths[rel_posix]["target"])
+
+    # Journal links before creating them, so an interrupted attach can be retried or detached.
     profiles = sorted(set(repo_rec.get("profiles") or []) | {profile})
-    planned_records = {rel: {"profile": profile, "target": str(target)} for rel, target in planned.items()}
-    journaled, managed = {**planned_records, **owned_paths}, {**owned_paths, **planned_records}
-    attachments[repo_key] = {"profiles": profiles, "managed_paths": journaled}
+    managed = {**owned_paths, **{rel: {"profile": profile, "target": str(t)} for rel, t in planned.items()}}
+    attachments[repo_key] = {"profiles": profiles, "managed_paths": managed}
     _save_json_private(paths.attachments_file, attachments)
+    _update_git_exclude(repo, list(managed.keys()), attachments=attachments)
 
     for rel_posix, target in planned.items():
-        _assert_safe_parent(repo, rel_posix)
-        dest = repo / rel_posix
-        if rel_posix in owned_paths and _check_owned_link(repo, rel_posix, owned_paths[rel_posix]["target"]).is_symlink():
-            _atomic_symlink(target, dest)
-        else:
+        dest = _check_owned_link(repo, rel_posix, str(target))
+        if not dest.is_symlink():
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.symlink_to(target)
-
-    if managed != journaled:
-        attachments[repo_key] = {"profiles": profiles, "managed_paths": managed}
-        _save_json_private(paths.attachments_file, attachments)
-    _update_git_exclude(repo, list(managed.keys()), attachments=attachments)
     return {"repo": repo_key, "profile": profile, "attached": sorted(planned.keys())}
 
 

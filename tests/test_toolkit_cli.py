@@ -429,6 +429,7 @@ def _interruption_fixture(root: Path, operation: str):
         "install": lambda: backups.append(install_toolkit(src, paths)["backup_id"]),
         "rollback": lambda: rollback_toolkit(paths),
         "rollback to first": lambda: rollback_toolkit(paths, backups[0]),
+        "rollback after uninstall": lambda: rollback_toolkit(paths),
         "uninstall": lambda: uninstall_toolkit(paths, detach_all=True),
         "attach": lambda: attach_profile(paths, checkout, "ui"),
         "detach": lambda: detach_profile(paths, checkout),
@@ -451,6 +452,8 @@ def _interruption_fixture(root: Path, operation: str):
         commit("v2")
     if operation.startswith("rollback"):
         commands["install"]()
+    if operation == "rollback after uninstall":
+        commands["uninstall"]()
     commands["upgrade"] = commands["install"]
     return paths, checkout, commands
 
@@ -479,6 +482,7 @@ def _observable_state(paths: ToolkitPaths, checkout: Path) -> dict[str, object]:
     ("upgrade", ("upgrade", "rollback", "uninstall")),
     ("rollback", ("rollback", "install", "uninstall")),
     ("rollback to first", ("rollback to first", "rollback", "install", "uninstall")),
+    ("rollback after uninstall", ("rollback", "install", "uninstall")),
     ("uninstall", ("uninstall",)),
     ("attach", ("attach", "detach", "uninstall")),
     ("detach", ("detach", "attach", "uninstall")),
@@ -499,11 +503,12 @@ def test_every_interruption_point_is_recoverable(tmp_path: Path, monkeypatch, op
         subprocess.run(["cp", "-a", str(saved), str(live)], check=True)
 
     def outcome(command: str):
+        error = None
         try:
             commands[command]()
         except Exception as exc:
-            return f"{type(exc).__name__}: {exc}"
-        return _observable_state(paths, checkout)
+            error = f"{type(exc).__name__}: {exc}"
+        return {"error": error, **_observable_state(paths, checkout)}
 
     def lost_user_text():
         kept = {p.read_bytes() for p in paths.home.rglob("*") if p.is_file() and not p.is_symlink()}
@@ -511,7 +516,7 @@ def test_every_interruption_point_is_recoverable(tmp_path: Path, monkeypatch, op
 
     with _InterruptedWrites(monkeypatch) as full_run:
         finished = outcome(operation)
-    assert isinstance(finished, dict), finished
+    assert finished["error"] is None, finished["error"]
     accepted = {}
     for command in follow_ups:
         reset()
@@ -532,7 +537,7 @@ def test_every_interruption_point_is_recoverable(tmp_path: Path, monkeypatch, op
                 lost = lost_user_text()
                 result = outcome(command)
                 if result not in accepted[command] or lost or lost_user_text():
-                    detail = result if isinstance(result, str) else "inconsistent result"
+                    detail = result["error"] or "inconsistent result"
                     problems.append(f"{mode} after {after}/{full_run.count}, then {command}: {detail} {lost or ''}")
     assert not problems, "\n".join(problems)
 
@@ -558,14 +563,16 @@ def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(
     with pytest.raises(RuntimeError, match="without a backup ID first"):
         commands["rollback to first"]()
 
-    mine = paths.opencode_config_dir / "skills/kept"
-    mine.unlink()
-    _write(mine / "SKILL.md", "Mine now.\n")
-    for command in ("rollback", "install", "uninstall"):
-        with pytest.raises(RuntimeError, match="ownership drift"):
-            commands[command]()
-        assert (mine / "SKILL.md").read_text(encoding="utf-8") == "Mine now.\n"
-    shutil.rmtree(mine)
+    config = paths.opencode_config_dir
+    for edited in (config / "opencode.json", config / "AGENTS.md", config / "skills/added"):
+        original = edited.with_name("original")
+        os.rename(edited, original)
+        _write(edited, "Mine now.\n")
+        for command in ("rollback", "install", "uninstall"):
+            with pytest.raises(RuntimeError, match="changed after the rollback was interrupted"):
+                commands[command]()
+            assert edited.read_text(encoding="utf-8") == "Mine now.\n"
+        os.replace(original, edited)
     assert rollback_toolkit(paths, unfinished)["rolled_back_to"] == unfinished
     assert "pending_rollback_backup" not in json.loads(paths.state_file.read_text(encoding="utf-8"))
     assert (paths.opencode_config_dir / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v1.\n"
