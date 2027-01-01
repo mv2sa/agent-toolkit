@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .config_merge import deep_merge, load_jsonc
-from .installer import ToolkitPaths, _config_write_lock
+from .installer import ToolkitPaths, _checked_installation, _config_write_lock
 from . import __version__ as TOOLKIT_VERSION
 from .provenance_adapters import (
     EXTERNAL_TELEMETRY_ADAPTERS,
@@ -506,7 +506,7 @@ def _check_exact_keys(obj: Any, required: tuple[str, ...], label: str, errors: l
     if missing:
         errors.append(f"{label} missing keys: {', '.join(missing)}")
     if extra:
-        errors.append(f"{label} has unknown keys: {', '.join(extra)}")
+        errors.append(f"{label} has unknown keys")
     return not missing and not extra
 
 
@@ -1297,49 +1297,62 @@ def _toolkit_source_commit_sha(source_root: Path) -> str | None:
 
 
 def _context_asset_files(paths: ToolkitPaths | None) -> tuple[dict[str, str], str | None]:
-    """Return public Toolkit asset hashes and the running source revision when known."""
+    """Return only checksummed assets from the verified active release, plus source SHA when known."""
     source_root = Path(__file__).resolve().parents[2]
-    if paths is not None:
-        current_link = paths.current_link
-        try:
-            if current_link.is_symlink():
-                release_root = current_link.resolve(strict=True)
-                releases_root = paths.releases_dir.resolve(strict=True)
-                if release_root.parent == releases_root:
-                    manifest_path = release_root / "release-manifest.json"
-                    if manifest_path.is_file() and not manifest_path.is_symlink():
-                        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                        files = manifest.get("files") if isinstance(manifest, dict) else None
-                        if isinstance(files, dict):
-                            valid_files = {
-                                name: digest
-                                for name, digest in files.items()
-                                if isinstance(name, str)
-                                and not name.startswith("/")
-                                and "\\" not in name
-                                and all(part not in ("", ".", "..") for part in name.split("/"))
-                                and isinstance(digest, str)
-                                and re.fullmatch(r"[0-9a-f]{64}", digest)
-                            }
-                            return valid_files, _toolkit_source_commit_sha(source_root)
-        except (OSError, ValueError, TypeError, RecursionError):
-            # A missing, corrupt, or drifted optional install manifest is unknown context, not a core failure.
-            pass
+    source_commit_sha = _toolkit_source_commit_sha(source_root)
+    if paths is None:
+        return {}, source_commit_sha
 
-    files: dict[str, str] = {}
-    candidates = list((source_root / "agents").glob("*.md"))
-    for path in candidates:
-        try:
-            relative = path.relative_to(source_root).as_posix()
-            parts = relative.split("/")
-            if any((source_root.joinpath(*parts[:idx])).is_symlink() for idx in range(1, len(parts) + 1)):
+    try:
+        state, release_root = _checked_installation(paths)
+        release_root = release_root.resolve(strict=True)
+        manifest_path = release_root / "release-manifest.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            return {}, source_commit_sha
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("release_id") != state.get("release_id")
+            or not isinstance(manifest.get("files"), dict)
+        ):
+            return {}, source_commit_sha
+        manifest_commit_sha = manifest.get("commit_sha")
+        if manifest_commit_sha is not None and (
+            not isinstance(manifest_commit_sha, str) or not SHA_RE.fullmatch(manifest_commit_sha)
+        ):
+            return {}, source_commit_sha
+
+        verified_files: dict[str, str] = {}
+        for name, expected_digest in manifest["files"].items():
+            if (
+                not isinstance(name, str)
+                or name.startswith("/")
+                or "\\" in name
+                or any(part in ("", ".", "..") for part in name.split("/"))
+                or not isinstance(expected_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
+            ):
                 continue
-            if path.is_file():
-                files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-        except (OSError, ValueError):
-            continue
-
-    return files, _toolkit_source_commit_sha(source_root)
+            candidate = release_root
+            safe_path = True
+            for part in name.split("/"):
+                candidate = candidate / part
+                if candidate.is_symlink():
+                    safe_path = False
+                    break
+            if not safe_path or not candidate.is_file():
+                continue
+            try:
+                candidate.resolve(strict=True).relative_to(release_root)
+                actual_digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if actual_digest == expected_digest:
+                verified_files[name] = expected_digest
+        return verified_files, manifest_commit_sha
+    except (OSError, RuntimeError, ValueError, TypeError, RecursionError):
+        # Missing or unverifiable installation evidence leaves specialist versions unknown.
+        return {}, source_commit_sha
 
 
 def _context_entries(
@@ -2430,16 +2443,6 @@ def collect_pr_provenance(
         parts.append(oc_part)
     parts.extend(ext_parts)
     collected = merge_collected_telemetry(parts) if parts else {"found": False, "reason": "telemetry_unavailable"}
-    observed_specialist_ids = sorted(
-        {
-            session["agent"]
-            for session in (collected.get("sessions") or {}).values()
-            if isinstance(session, dict)
-            and isinstance(session.get("agent"), str)
-            and CONTEXT_ID_RE.fullmatch(session["agent"].lower())
-        }
-    )
-
     if not collected.get("found") or not collected.get("messages"):
         reason = collected.get("reason") or "telemetry_unavailable"
         if not _in_enum(reason, MISSING_REASONS):
@@ -2470,6 +2473,7 @@ def collect_pr_provenance(
     terminal_row_count = 0
     max_included_done_ms = 0
     included_msg_hashes: list[str] = []
+    effective_specialist_ids: set[str] = set()
 
     for row in collected["messages"]:
         msg_hash = _hash_msg_id(str(row["id"] or ""))
@@ -2508,7 +2512,12 @@ def collect_pr_provenance(
         sess = sessions_map.get(sid) or {}
         is_external = bool(row.get("external"))
         contributing_sources.add(str(row.get("external")) if is_external else "opencode")
-        agent = str(row["agent"] or sess.get("agent") or "unknown").strip() or "unknown"
+        message_agent = row.get("agent")
+        agent = str(message_agent or sess.get("agent") or "unknown").strip() or "unknown"
+        if isinstance(message_agent, str):
+            specialist_id = message_agent.strip().lower()
+            if CONTEXT_ID_RE.fullmatch(specialist_id):
+                effective_specialist_ids.add(specialist_id)
 
         m_ref = parse_model_ref(
             {
@@ -2593,6 +2602,8 @@ def collect_pr_provenance(
             else:
                 dev_has_opencode_by_role[role] = True
                 dev_agent_by_role.setdefault(role, agent)
+
+    observed_specialist_ids = sorted(effective_specialist_ids)
 
     # Determine missing/partial telemetry AFTER filtering in-flight and out-of-window turns.
     if terminal_row_count == 0:

@@ -21,6 +21,7 @@ PARITY_FIXTURE_SHA256 = "007a77312929c424da465211abe240944e004e1fe7ddc0df99d3518
 sys.path.insert(0, str(REPO_ROOT))
 
 from lib.toolkit.installer import ToolkitPaths  # noqa: E402
+import lib.toolkit.provenance as provenance_module  # noqa: E402
 from lib.toolkit.provenance import (  # noqa: E402
     append_local_provenance_ledger,
     collect_pr_provenance,
@@ -31,6 +32,7 @@ from lib.toolkit.provenance import (  # noqa: E402
     render_upstream_models_markdown,
     round_coarse_1k,
     validate_pr_provenance_body,
+    _context_asset_files,
 )
 
 
@@ -69,6 +71,34 @@ def _init_git_repo(path: Path) -> tuple[str, str, str]:
     base_tip_sha = run("rev-parse", "HEAD")
     run("checkout", "feat/demo")
     return base_tip_sha, merge_base_sha, head_sha
+
+
+def _write_context_release(
+    paths: ToolkitPaths,
+    assets: dict[str, str],
+    *,
+    release_id: str = "context-fixture-release",
+    commit_sha: str | None = "a" * 40,
+) -> Path:
+    release_root = paths.releases_dir / release_id
+    release_root.mkdir(parents=True)
+    manifest_files: dict[str, str] = {}
+    for relative, content in assets.items():
+        target = release_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        manifest_files[relative] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    (release_root / "release-manifest.json").write_text(
+        json.dumps({"release_id": release_id, "commit_sha": commit_sha, "files": manifest_files}),
+        encoding="utf-8",
+    )
+    paths.state_file.parent.mkdir(parents=True, exist_ok=True)
+    paths.state_file.write_text(
+        json.dumps({"release_id": release_id, "release_dir": str(release_root)}),
+        encoding="utf-8",
+    )
+    paths.current_link.symlink_to(str(release_root))
+    return release_root
 
 
 def _make_readonly_opencode_db(db_path: Path) -> str:
@@ -199,6 +229,11 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
         ),
         encoding="utf-8",
     )
+    _write_context_release(
+        paths,
+        {"agents/security-reviewer.md": "---\nname: security-reviewer\n---\nSanitized fixture.\n"},
+        commit_sha=head,
+    )
 
     try:
         res = collect_pr_provenance(
@@ -304,6 +339,118 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     assert val["contextDigest"] == res["context_digest"]
 
 
+def test_context_specialists_require_verified_installed_release_files(tmp_path: Path):
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    assert _context_asset_files(paths)[0] == {}
+
+    release_root = _write_context_release(
+        paths,
+        {
+            "agents/build.md": "---\nname: build\n---\nBuild.\n",
+            "agents/security-reviewer.md": "---\nname: security-reviewer\n---\nReview.\n",
+        },
+        commit_sha="b" * 40,
+    )
+    files, commit_sha = _context_asset_files(paths)
+    assert set(files) == {"agents/build.md", "agents/security-reviewer.md"}
+    assert commit_sha == "b" * 40
+
+    (release_root / "agents" / "security-reviewer.md").write_text("drifted\n", encoding="utf-8")
+    files, commit_sha = _context_asset_files(paths)
+    assert set(files) == {"agents/build.md"}
+    assert commit_sha == "b" * 40
+
+    outside = tmp_path / "outside.md"
+    outside.write_text("---\nname: reviewer\n---\nReview.\n", encoding="utf-8")
+    (release_root / "agents" / "reviewer.md").symlink_to(outside)
+    manifest_path = release_root / "release-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"]["agents/reviewer.md"] = hashlib.sha256(outside.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    files, _ = _context_asset_files(paths)
+    assert "agents/reviewer.md" not in files
+
+
+def test_context_specialists_use_effective_terminal_message_agents(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _, merge_base, _ = _init_git_repo(repo)
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    _write_context_release(
+        paths,
+        {
+            "agents/build.md": "---\nname: build\n---\nBuild.\n",
+            "agents/security-reviewer.md": "---\nname: security-reviewer\n---\nReview.\n",
+            "agents/reviewer.md": "---\nname: reviewer\n---\nReview.\n",
+        },
+    )
+    root_id = "ses_ROOT00000001"
+    child_id = "ses_CHILD00000001"
+    now_ms = int(time.time() * 1000)
+    collected = {
+        "found": True,
+        "sessions": {
+            root_id: {
+                "id": root_id,
+                "parent_id": None,
+                "agent": "security-reviewer",
+                "time_created": now_ms,
+                "dev_role": None,
+            },
+            child_id: {
+                "id": child_id,
+                "parent_id": root_id,
+                "agent": "reviewer",
+                "time_created": now_ms + 1,
+                "dev_role": None,
+            },
+        },
+        "messages": [
+            {
+                "id": "msg_ASST00000001",
+                "session_id": root_id,
+                "agent": "build",
+                "error_type": None,
+                "error_status": None,
+                "finish": "stop",
+                "time_completed": now_ms + 2,
+                "time_created": now_ms,
+                "external": None,
+                "provider_id": "openai",
+                "model_id": "gpt-6-luna",
+                "variant": "high",
+                "tok_in": 1,
+                "tok_out": 1,
+                "tok_reas": 0,
+                "tok_cread": 0,
+                "tok_cwrite": 0,
+                "cost_usd": 0.0,
+                "has_tokens": True,
+            }
+        ],
+        "root_ids": [root_id],
+        "root_of": {root_id: root_id, child_id: root_id},
+        "roots_of": {root_id: [root_id], child_id: [root_id]},
+        "missing_roots": [],
+        "user_turns_by_session": {},
+        "dev_sessions": {root_id},
+        "incomplete_tokens": False,
+        "truncated": False,
+    }
+    monkeypatch.setattr(provenance_module, "_collect_sessions_readonly", lambda *args, **kwargs: collected)
+    monkeypatch.setattr(provenance_module, "merge_collected_telemetry", lambda parts: parts[0])
+    monkeypatch.setattr(provenance_module, "collect_external_telemetry", lambda *args, **kwargs: [])
+
+    result = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=[root_id],
+        db_path=tmp_path / "unused.db",
+        paths=paths,
+    )
+    assert [item["id"] for item in result["context"]["current"]["specialists"]] == ["build"]
+    assert result["payload"]["current"]["merge_base_sha"] == merge_base
+
+
 def test_shared_known_answer_fixture_matches_consumer_and_context_is_optional():
     raw = PARITY_FIXTURE_PATH.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == PARITY_FIXTURE_SHA256
@@ -349,6 +496,17 @@ def test_shared_known_answer_fixture_matches_consumer_and_context_is_optional():
     assert private_result["digest"] == fixture["expected"]["core_digest"]
     assert private_result["contextStatus"] == "invalid"
     assert any("sensitive local data" in error for error in private_result["contextErrors"])
+
+    private_prompt_key = "The user's prompt described a private project and its release plan"
+    unknown_key_context = copy.deepcopy(context)
+    unknown_key_context["current"]["toolkit"][private_prompt_key] = "extra"
+    unknown_key_result = validate_pr_provenance_body(
+        render_pr_provenance_markdown(payload, context_payload=unknown_key_context)
+    )
+    assert unknown_key_result["ok"], unknown_key_result
+    assert unknown_key_result["contextStatus"] == "invalid"
+    assert any("has unknown keys" in error for error in unknown_key_result["contextErrors"])
+    assert private_prompt_key not in json.dumps(unknown_key_result["contextErrors"])
 
     escaped_context_json = json.dumps(context).replace('"1.3.0"', r'"\u0043:\u002fprivate/project"', 1)
     escaped_body = render_pr_provenance_markdown(payload) + (
