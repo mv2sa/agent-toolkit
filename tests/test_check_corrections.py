@@ -103,6 +103,8 @@ def test_duplicate_of_an_open_finding_stays_open(delivery):
     _finding(record, "fixed")["status"] = None
     result = check_corrections(repo, record)
     assert result["fix_together"] == [{"group": "a.py", "findings": ["fixed", "duplicate"]}]
+    _finding(record, "duplicate")["path"] = "b.py"
+    assert check_corrections(repo, record)["fix_together"] == result["fix_together"]
 
 
 def test_fix_in_another_file_must_be_named(delivery):
@@ -165,7 +167,34 @@ def test_redesign_signal_on_recorded_review_histories(tmp_path: Path, counts, si
         "base": revisions[0], "review_cap": 9, "findings": findings,
         "reviews": [{"revision": revision, "coverage": "COMPLETE"} for revision in revisions],
     }
-    assert check_corrections(repo, record)["redesign"] == signals
+    result = check_corrections(repo, record)
+    assert result["redesign"] == signals
+    assert any("Stop patching" in step for step in result["next"]) == bool(signals)
+
+
+def test_redesign_signal_ignores_unfinished_reviews_duplicates_and_settled_work(delivery):
+    repo, record = delivery
+    reviewed, head = (review["revision"] for review in record["reviews"])
+    settled = {"severity": "P1", "path": "a.py", "status": "declined", "reason": "No.", "evidence": "a.py:1"}
+
+    def signals(*rounds):
+        record["reviews"] = [{"revision": revision, "coverage": coverage} for revision, coverage, _ in rounds]
+        record["findings"] = [
+            {**settled, "id": f"{number}-{index}", "path": f"{number}-{index}.py", "revision": revision}
+            for number, (revision, _, count) in enumerate(rounds) for index in range(count)
+        ]
+        return check_corrections(repo, record)["redesign"]
+
+    first, second = record["base"], reviewed
+    assert signals((first, "COMPLETE", 5), (second, "INCOMPLETE", 0), (head, "COMPLETE", 3)) == []
+    assert signals((first, "COMPLETE", 5), (second, "COMPLETE", 1), (head, "COMPLETE", 3))
+    for finding in record["findings"][-2:]:
+        finding.update(status="duplicate", of="2-0")
+    assert check_corrections(repo, record)["redesign"] == []
+
+    signals((first, "COMPLETE", 5), (second, "COMPLETE", 1), (head, "COMPLETE", 3))
+    result = check_corrections(repo, record)
+    assert result["redesign"] and result["status"] == "clean", "A past increase must not block finished work"
 
 
 def test_returning_cause_or_file_asks_for_a_redesign(delivery):
@@ -210,10 +239,10 @@ def test_command_line_exit_codes(delivery, tmp_path: Path):
     repo, record = delivery
     path = tmp_path / "record.json"
 
-    def run(text: str) -> subprocess.CompletedProcess[str]:
+    def run(text: str, *extra: str) -> subprocess.CompletedProcess[str]:
         path.write_text(text, encoding="utf-8")
         return subprocess.run(
-            [sys.executable, str(SCRIPTS / "check_corrections.py"), str(path), "--repo", str(repo)],
+            [sys.executable, str(SCRIPTS / "check_corrections.py"), str(path), "--repo", str(repo), *extra],
             capture_output=True, text=True,
         )
 
@@ -222,3 +251,5 @@ def test_command_line_exit_codes(delivery, tmp_path: Path):
     for bad in ("", "[]", "{}", json.dumps({**record, "base": "--output=x"}), json.dumps({**record, "review_cap": True})):
         proc = run(bad)
         assert proc.returncode == 2 and proc.stderr.startswith("check_corrections: ") and not proc.stdout
+    (tmp_path / "report.json").write_text("null", encoding="utf-8")
+    assert run(json.dumps(record), "--findings", str(tmp_path / "report.json")).returncode == 2

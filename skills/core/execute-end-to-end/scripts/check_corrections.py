@@ -107,8 +107,8 @@ def _settle(finding: dict[str, Any], by_id: dict[str, dict[str, Any]], changes: 
         absent = [field for field in needed if not _text(finding.get(field))]
         problem = f"`{'` and `'.join(absent)}` missing" if absent else None
     elif claimed == "duplicate":
-        original = by_id.get(finding["of"]) if isinstance(finding.get("of"), str) else None
-        if original is None or original is finding or original.get("status") == "duplicate":
+        original = _original(finding, by_id)
+        if original is finding:
             problem = "`of` must name a finding that is not itself a duplicate"
         else:
             status, _ = _settle(original, by_id, changes)
@@ -118,12 +118,28 @@ def _settle(finding: dict[str, Any], by_id: dict[str, dict[str, Any]], changes: 
     return ("unknown", problem) if problem else (claimed, None)
 
 
-def _redesign_signals(reviews: list[dict[str, Any]], findings: list[dict[str, Any]]) -> list[str]:
+def _original(finding: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Return the finding that a valid duplicate points to, or the finding itself."""
+    target = by_id.get(finding["of"]) if finding.get("status") == "duplicate" and _text(finding.get("of")) else None
+    return finding if target is None or target.get("status") == "duplicate" else target
+
+
+def _redesign_signals(
+    reviews: list[dict[str, Any]], findings: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+) -> list[str]:
     """Spot corrections that are not converging, while there is still time to change the approach."""
     # Two reviews of the same revision are one round, because nothing was corrected in between.
-    revisions = [r["revision"] for r in reviews if _text(r.get("revision"))]
-    rounds = [[f for f in findings if f.get("revision") == revision] for revision in dict.fromkeys(revisions)]
-    blocking = [sum(map(_blocking, found)) for found in rounds]
+    finished = {}
+    for review in reviews:
+        if _text(review.get("revision")):
+            done = review.get("coverage") in ("COMPLETE", "LGTM")
+            finished[review["revision"]] = finished.get(review["revision"], False) or done
+    rounds = [[f for f in findings if f.get("revision") == revision] for revision in finished]
+    # An unfinished review reports too few findings, and a duplicate is not another finding.
+    blocking = [
+        sum(_blocking(f) and _original(f, by_id) is f for f in found)
+        for found, done in zip(rounds, finished.values()) if done
+    ]
     signals = [
         f"blocking findings rose from {before} to {after} in round {number}"
         for number, (before, after) in enumerate(zip(blocking[1:], blocking[2:]), start=3) if after > before
@@ -194,13 +210,14 @@ def check_corrections(repo: Path, record: Any, report: Any = None) -> dict[str, 
         status, missing = _settle(finding, by_id, changes)
         rows.append({"id": finding["id"], "status": status, "blocking": _blocking(finding), "missing": missing})
         if status == "unknown":
-            group = _text(finding.get("root_cause")) or _text(finding.get("path")) or "unknown location"
+            original = _original(finding, by_id)
+            group = _text(original.get("root_cause")) or _text(original.get("path")) or "unknown location"
             open_groups.setdefault(group, []).append(finding["id"])
 
-    redesign = _redesign_signals(reviews, findings)
+    redesign = _redesign_signals(reviews, findings, by_id)
     exhausted = len(reviews) >= cap
     steps = []
-    if redesign:
+    if redesign and (open_groups or uncovered):
         steps.append("Stop patching single findings. Find the shared cause and change the approach first.")
     if open_groups:
         steps.append("Settle every open finding in one change. Findings listed together share a cause or a file.")
@@ -236,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         record = json.loads(args.record.read_text(encoding="utf-8"))
-        report = json.loads(args.findings.read_text(encoding="utf-8")) if args.findings else None
+        report = json.loads(args.findings.read_text(encoding="utf-8")) or {} if args.findings else None
         result = check_corrections(args.repo, record, report)
     except (OSError, ValueError, RecursionError) as exc:
         print(f"check_corrections: {exc}", file=sys.stderr)
