@@ -39,7 +39,9 @@ uv run --offline --project benchmarks python benchmarks/scripts/public_failure_c
 
 Each export is a Harbor task. Its Docker build context contains only
 `environment/repo/cases.json`; expected answers and provenance are placed under
-the verifier-only `tests/` directory.
+the verifier-only `tests/` directory. The agent writes its result to
+`/workspace/answers.json`, which is declared as a task artifact so Harbor
+transfers that file into the separate verifier environment before scoring.
 
 The unit tests cover both partition projections, normalized duplicate rejection,
 metadata separation, and fail-closed malformed inputs. This is setup validation,

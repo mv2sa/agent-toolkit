@@ -52,6 +52,7 @@ or insufficient, return `unknown`.
 """
 
 TASK_TOML = """schema_version = "1.4"
+artifacts = ["/workspace/answers.json"]
 
 [environment]
 cpus = 1

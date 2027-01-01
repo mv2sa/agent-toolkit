@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import shutil
 import sys
+import tomllib
 from pathlib import Path
+from pathlib import PurePosixPath
 
 import pytest
+from harbor.models.task.config import TaskOS
+from harbor.trial.artifact_handler import ArtifactHandler
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "benchmarks" / "scripts"))
@@ -62,8 +69,9 @@ def test_export_contains_one_partition_but_not_scoring_metadata(tmp_path: Path, 
     dockerfile = (destination / "environment/Dockerfile").read_text(encoding="utf-8")
     copy_lines = [line for line in dockerfile.splitlines() if line.startswith("COPY ")]
     assert copy_lines == ["COPY repo/ /workspace/"]
-    task_toml = (destination / "task.toml").read_text(encoding="utf-8")
-    assert 'environment_mode = "separate"' in task_toml
+    task = tomllib.loads((destination / "task.toml").read_text(encoding="utf-8"))
+    assert task["verifier"]["environment_mode"] == "separate"
+    assert task["artifacts"] == ["/workspace/answers.json"]
     assert not (destination / "environment/repo/test_hidden.py").exists()
     assert (destination / "tests/test_hidden.py").is_file()
     assert (destination / "tests/test.sh").stat().st_mode & 0o111
@@ -127,3 +135,65 @@ def test_export_refuses_existing_destination(tmp_path: Path):
 
     with pytest.raises(CorpusError, match="destination already exists"):
         export_partition("development", destination)
+
+
+def test_declared_answer_artifact_reaches_separate_verifier(tmp_path: Path):
+    task_root = tmp_path / "task"
+    export_partition("development", task_root)
+    task = tomllib.loads((task_root / "task.toml").read_text(encoding="utf-8"))
+    agent_root = tmp_path / "agent"
+    verifier_root = tmp_path / "verifier"
+    answer_path = agent_root / "workspace" / "answers.json"
+    answer_path.parent.mkdir(parents=True)
+    answer_path.write_text('{"answers":{"case-001":"distinct"}}\n', encoding="utf-8")
+
+    class FakeEnvironment:
+        os = TaskOS.LINUX
+
+        def __init__(self, root: Path):
+            self.root = root
+
+        def is_path_mounted(self, source: str, target: Path) -> bool:
+            return False
+
+        async def service_is_dir(self, source: str, *, service=None, user=None) -> bool:
+            return (self.root / source.lstrip("/")).is_dir()
+
+        async def service_download_file(self, *, source_path: str, target_path: Path, service=None):
+            shutil.copyfile(self.root / source_path.lstrip("/"), target_path)
+
+        async def service_download_dir(self, *, source_dir: str, target_dir: Path, service=None):
+            shutil.copytree(self.root / source_dir.lstrip("/"), target_dir, dirs_exist_ok=True)
+
+        async def ensure_dirs(self, paths: list[str], *, chmod: bool = False):
+            for path in paths:
+                (self.root / path.lstrip("/")).mkdir(parents=True, exist_ok=True)
+
+        async def upload_file(self, *, source_path: Path, target_path: str):
+            target = self.root / target_path.lstrip("/")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source_path, target)
+
+    handler = ArtifactHandler(
+        artifacts=task["artifacts"],
+        logger=logging.getLogger("public-failure-corpus-test"),
+    )
+    collected = tmp_path / "collected-artifacts"
+
+    async def transfer():
+        await handler.download_artifacts(
+            FakeEnvironment(agent_root),
+            collected,
+            source_artifacts_dir=PurePosixPath("/logs/artifacts"),
+        )
+        await handler.upload_artifacts(
+            FakeEnvironment(verifier_root),
+            collected,
+            source_artifacts_dir=PurePosixPath("/logs/artifacts"),
+            target_artifacts_dir=PurePosixPath("/logs/artifacts"),
+        )
+
+    asyncio.run(transfer())
+    assert (verifier_root / "workspace" / "answers.json").read_text(encoding="utf-8") == (
+        '{"answers":{"case-001":"distinct"}}\n'
+    )
