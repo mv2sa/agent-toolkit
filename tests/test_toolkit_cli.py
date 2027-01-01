@@ -403,7 +403,7 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _interruption_fixture(root: Path, operation: str):
+def _interruption_fixture(root: Path, operation: str, extra_backup_paths: list[Path] | None = None):
     """Build a small installation that stops just before `operation`, and return it with the commands to run."""
     src, checkout, paths = root / "src", root / "checkout", ToolkitPaths.from_env(root / "home")
     config = paths.opencode_config_dir
@@ -418,6 +418,7 @@ def _interruption_fixture(root: Path, operation: str):
     _write(src / "skills/core/kept/SKILL.md", "Kept.\n")
     _write(src / "skills/core/retired/SKILL.md", "Retired in v2.\n")
     _write(src / "skills/profiles/ui/ui-skill/SKILL.md", "UI.\n")
+    _write(src / "skills/profiles/other/other-skill/SKILL.md", "Other.\n")
     _write(src / "configs/base.jsonc", '{"version": 1}\n')
     _write(src / "agents/reviewer.md", "---\ndescription: Reviews.\n---\n")
     commit("v1")
@@ -426,12 +427,15 @@ def _interruption_fixture(root: Path, operation: str):
 
     backups = []
     commands = {
-        "install": lambda: backups.append(install_toolkit(src, paths)["backup_id"]),
+        "install": lambda: backups.append(install_toolkit(
+            src, paths, extra_backup_paths=extra_backup_paths
+        )["backup_id"]),
         "rollback": lambda: rollback_toolkit(paths),
         "rollback to first": lambda: rollback_toolkit(paths, backups[0]),
         "rollback after uninstall": lambda: rollback_toolkit(paths),
         "uninstall": lambda: uninstall_toolkit(paths, detach_all=True),
         "attach": lambda: attach_profile(paths, checkout, "ui"),
+        "attach other": lambda: attach_profile(paths, checkout, "other"),
         "detach": lambda: detach_profile(paths, checkout),
         "enable": lambda: set_installation_profile(paths, "ui", enabled=True),
         "disable": lambda: set_installation_profile(paths, "ui", enabled=False),
@@ -484,7 +488,7 @@ def _observable_state(paths: ToolkitPaths, checkout: Path) -> dict[str, object]:
     ("rollback to first", ("rollback to first", "rollback", "install", "uninstall")),
     ("rollback after uninstall", ("rollback", "install", "uninstall")),
     ("uninstall", ("uninstall",)),
-    ("attach", ("attach", "detach", "uninstall")),
+    ("attach", ("attach", "attach other", "detach", "uninstall")),
     ("detach", ("detach", "attach", "uninstall")),
     ("enable", ("enable", "disable")),
     ("disable", ("disable", "enable")),
@@ -543,7 +547,10 @@ def test_every_interruption_point_is_recoverable(tmp_path: Path, monkeypatch, op
 
 
 def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(tmp_path: Path, monkeypatch):
-    paths, checkout, commands = _interruption_fixture(tmp_path, "rollback")
+    extra = tmp_path / "extra.txt"
+    extra.write_text("Before.\n", encoding="utf-8")
+    paths, checkout, commands = _interruption_fixture(tmp_path, "rollback", [extra])
+    extra.write_text("After.\n", encoding="utf-8")
     current_release = os.readlink(paths.current_link)
     after = 0
     while os.readlink(paths.current_link) == current_release:
@@ -564,7 +571,7 @@ def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(
         commands["rollback to first"]()
 
     config = paths.opencode_config_dir
-    for edited in (config / "opencode.json", config / "AGENTS.md", config / "skills/added"):
+    for edited in (config / "opencode.json", config / "AGENTS.md", config / "skills/added", extra):
         original = edited.with_name("original")
         os.rename(edited, original)
         _write(edited, "Mine now.\n")
@@ -573,9 +580,12 @@ def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(
                 commands[command]()
             assert edited.read_text(encoding="utf-8") == "Mine now.\n"
         os.replace(original, edited)
+    (config / "opencode.json").rename(config / "moved-aside.json")
     assert rollback_toolkit(paths, unfinished)["rolled_back_to"] == unfinished
     assert "pending_rollback_backup" not in json.loads(paths.state_file.read_text(encoding="utf-8"))
-    assert (paths.opencode_config_dir / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v1.\n"
+    assert (config / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v1.\n"
+    assert json.loads((config / "opencode.json").read_text(encoding="utf-8"))["version"] == 1
+    assert extra.read_text(encoding="utf-8") == "Before.\n"
 
 
 @pytest.mark.parametrize("recovery", [

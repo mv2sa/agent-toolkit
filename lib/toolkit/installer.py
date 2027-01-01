@@ -480,12 +480,8 @@ def _check_current_release_link(paths: ToolkitPaths, state: dict[str, Any]) -> N
     raise RuntimeError(f"Current release link has ownership drift; leaving it untouched: {link}")
 
 
-def _is_regular_file(path: Path) -> bool:
-    return path.is_file() and not path.is_symlink()
-
-
 def _check_rendered_config_destination(dest: Path) -> None:
-    if os.path.lexists(dest) and not _is_regular_file(dest):
+    if os.path.lexists(dest) and (dest.is_symlink() or not dest.is_file()):
         raise RuntimeError(f"Unexpected replacement at the rendered config path; leaving it untouched: {dest}")
 
 
@@ -982,9 +978,10 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
 
     if not pending:
         managed = state.get("managed_links") or {}
-        restored = _restored_before_interruption(paths, manifest, state) if resuming else set()
-        managed = {rel: target for rel, target in managed.items() if rel not in restored}
-        if "__toolkit__/current" not in restored:
+        started_from = state.get("pending_rollback_started_from") or {}
+        already_restored = _restored_before_interruption(manifest, started_from) if resuming else set()
+        managed = {rel: target for rel, target in managed.items() if rel not in already_restored}
+        if "__toolkit__/current" not in already_restored:
             _check_current_release_link(paths, state)
         release = _backup_release(paths, manifest)
         _validate_profile_rollback(paths, manifest, backup_root, release)
@@ -994,10 +991,9 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
         snap_paths = {e["path"] for e in manifest["entries"]}
         manifest["entries"] = _completed_rollback_entries(manifest, managed)
         if not resuming:
-            config = paths.opencode_config_dir / "opencode.json"
             _save_json_private(paths.state_file, dict(
                 state, pending_rollback_backup=bid,
-                pending_rollback_config_sha256=sha256_file(config) if config.is_file() else None,
+                pending_rollback_started_from={e["rel_key"]: _describe_path(Path(e["path"])) for e in manifest["entries"]},
             ))
         for rel, target in managed.items():
             if str(paths.opencode_config_dir / rel) not in snap_paths:
@@ -1090,24 +1086,27 @@ def _validate_checkout_release(paths: ToolkitPaths, release: Path | None) -> Non
             )
 
 
-def _restored_before_interruption(
-    paths: ToolkitPaths, manifest: dict[str, Any], state: dict[str, Any],
-) -> set[str]:
-    """Return paths an interrupted rollback already restored; refuse any changed since by someone else."""
-    managed = state.get("managed_links") or {}
+def _describe_path(path: Path) -> dict[str, Any]:
+    """Describe a path without copying it, in the form `_matches_snapshot` compares."""
+    if path.is_symlink():
+        return {"kind": "symlink", "link_target": os.readlink(path)}
+    if path.is_file():
+        return {"kind": "file", "mode": stat.S_IMODE(path.stat().st_mode), "sha256": sha256_file(path)}
+    if path.is_dir():
+        tree_files, tree_symlinks = _tree_checksums(path)
+        return {"kind": "dir", "tree_files": tree_files, "tree_symlinks": tree_symlinks}
+    return {"kind": "absent"}
+
+
+def _restored_before_interruption(manifest: dict[str, Any], started_from: dict[str, Any]) -> set[str]:
+    """Return paths an interrupted rollback already restored; refuse any that someone else changed since."""
     restored = set()
     for entry in manifest["entries"]:
         rel, target = entry["rel_key"], Path(entry["path"])
         if _matches_snapshot(target, entry):
             restored.add(rel)
-            continue
-        if not os.path.lexists(target) or rel == "__toolkit__/current" or rel.startswith("__extra__/"):
-            continue
-        if rel == "opencode.json":
-            untouched = _is_regular_file(target) and sha256_file(target) == state.get("pending_rollback_config_sha256")
-        else:
-            untouched = target.is_symlink() and os.readlink(target) == managed.get(rel)
-        if not untouched:
+        # A missing path has no content to lose, and moving a changed file aside is how to continue.
+        elif os.path.lexists(target) and not _matches_snapshot(target, started_from.get(rel) or {"kind": "absent"}):
             raise RuntimeError(
                 f"{target} changed after the rollback was interrupted. "
                 "Move it aside, then run `toolkit rollback` again."
@@ -1403,11 +1402,14 @@ def _attach_profile_unlocked(
     _save_json_private(paths.attachments_file, attachments)
     _update_git_exclude(repo, list(managed.keys()), attachments=attachments)
 
-    for rel_posix, target in planned.items():
-        dest = _check_owned_link(repo, rel_posix, str(target))
+    for rel_posix, record in managed.items():
+        # An interrupted attach of another profile can leave its links recorded but missing.
+        if rel_posix not in planned and (os.path.lexists(repo / rel_posix) or not Path(record["target"]).exists()):
+            continue
+        dest = _check_owned_link(repo, rel_posix, record["target"])
         if not dest.is_symlink():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.symlink_to(target)
+            dest.symlink_to(record["target"])
     return {"repo": repo_key, "profile": profile, "attached": sorted(planned.keys())}
 
 
