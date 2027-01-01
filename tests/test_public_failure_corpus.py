@@ -18,6 +18,7 @@ from harbor.trial.artifact_handler import ArtifactHandler
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "benchmarks" / "scripts"))
 
+import public_failure_corpus as corpus_module  # noqa: E402
 from public_failure_corpus import (  # noqa: E402
     CLASS_LABELS,
     CorpusError,
@@ -135,6 +136,32 @@ def test_export_refuses_existing_destination(tmp_path: Path):
 
     with pytest.raises(CorpusError, match="destination already exists"):
         export_partition("development", destination)
+
+
+def test_load_corpus_rejects_paths_outside_fixture_root(tmp_path: Path):
+    external_corpus = tmp_path / "corpus.json"
+    external_corpus.write_text(DEFAULT_CORPUS.read_text(encoding="utf-8"), encoding="utf-8")
+
+    with pytest.raises(CorpusError, match="under benchmarks/fixtures"):
+        load_corpus(external_corpus)
+
+
+def test_export_rejects_destination_escape_from_temp_root(tmp_path: Path, monkeypatch):
+    temp_root = tmp_path / "temporary"
+    temp_root.mkdir()
+    monkeypatch.setattr(corpus_module.tempfile, "gettempdir", lambda: str(temp_root))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    with pytest.raises(CorpusError, match="inside the temporary directory"):
+        export_partition("development", outside / "task")
+    with pytest.raises(CorpusError, match="must not traverse"):
+        export_partition("development", temp_root / ".." / "escaped")
+    (temp_root / "linked-outside").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(CorpusError, match="inside the temporary directory"):
+        export_partition("development", temp_root / "linked-outside" / "task")
+    assert not (outside / "task").exists()
+    assert not (tmp_path / "escaped").exists()
 
 
 def test_declared_answer_artifact_reaches_separate_verifier(tmp_path: Path):

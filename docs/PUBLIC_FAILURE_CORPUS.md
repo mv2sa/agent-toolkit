@@ -42,6 +42,9 @@ Each export is a Harbor task. Its Docker build context contains only
 the verifier-only `tests/` directory. The agent writes its result to
 `/workspace/answers.json`, which is declared as a task artifact so Harbor
 transfers that file into the separate verifier environment before scoring.
+For path safety, source corpus files must remain under `benchmarks/fixtures/`
+and export destinations must remain under the operating system's temporary
+directory.
 
 The unit tests cover both partition projections, normalized duplicate rejection,
 metadata separation, and fail-closed malformed inputs. This is setup validation,

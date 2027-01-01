@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 BENCH_ROOT = Path(__file__).resolve().parent.parent
+CORPUS_ROOT = BENCH_ROOT / "fixtures"
 DEFAULT_CORPUS = BENCH_ROOT / "fixtures" / "public-failure-corpus" / "corpus.json"
 PARTITIONS = ("development", "heldout")
 CLASS_LABELS = {
@@ -199,12 +200,40 @@ def validate_corpus(document: Any) -> list[dict[str, Any]]:
     return cases
 
 
-def load_corpus(path: Path = DEFAULT_CORPUS) -> list[dict[str, Any]]:
+def _resolve_corpus_path(path: Path) -> Path:
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        root = CORPUS_ROOT.resolve(strict=True)
+        resolved = Path(path).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise CorpusError("corpus: unreadable or invalid path") from None
+    if resolved == root or not resolved.is_relative_to(root) or not resolved.is_file():
+        raise CorpusError("corpus: path must be a file under benchmarks/fixtures")
+    return resolved
+
+
+def load_corpus(path: Path = DEFAULT_CORPUS) -> list[dict[str, Any]]:
+    safe_path = _resolve_corpus_path(path)
+    try:
+        document = json.loads(safe_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         raise CorpusError("corpus: unreadable or invalid JSON") from None
     return validate_corpus(document)
+
+
+def _resolve_export_destination(destination: Path) -> Path:
+    try:
+        root = Path(tempfile.gettempdir()).resolve(strict=True)
+        candidate = Path(destination).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        if ".." in candidate.parts or candidate.is_symlink():
+            raise CorpusError("export: destination must not traverse or use symlinks")
+        resolved = candidate.resolve(strict=False)
+    except (OSError, RuntimeError):
+        raise CorpusError("export: invalid destination path") from None
+    if resolved == root or not resolved.is_relative_to(root):
+        raise CorpusError("export: destination must be inside the temporary directory")
+    return resolved
 
 
 def _write(path: Path, text: str, *, mode: int = 0o644) -> None:
@@ -220,12 +249,12 @@ def export_partition(
 ) -> int:
     if partition not in PARTITIONS:
         raise CorpusError("export: invalid partition")
+    destination = _resolve_export_destination(destination)
     cases = load_corpus(corpus_path)
     selected = [case for case in cases if case["partition"] == partition]
     if not selected:
         raise CorpusError("export: empty partition")
 
-    destination = Path(destination)
     if destination.exists() or destination.is_symlink():
         raise CorpusError("export: destination already exists")
     try:
