@@ -30,7 +30,8 @@ not lightly edited copies.
 Validate the source corpus and export one partition at a time:
 
 ```sh
-export_root="$(mktemp -d "${TMPDIR:-/tmp}/public-failure-corpus.XXXXXX")"
+export TMPDIR=/tmp
+export_root="$(mktemp -d "$TMPDIR/public-failure-corpus.XXXXXX")"
 uv run --offline --project benchmarks python benchmarks/scripts/public_failure_corpus.py validate
 uv run --offline --project benchmarks python benchmarks/scripts/public_failure_corpus.py export \
   --partition development --output "$export_root/development"
@@ -45,14 +46,17 @@ the verifier-only `tests/` directory. The agent writes its result to
 transfers that file into the separate verifier environment before scoring.
 For path safety, source corpus files must remain under `benchmarks/fixtures/`
 and export destinations must remain under the operating system's temporary
-directory. The export parent must already exist and be private to the current
-user; `mktemp -d` creates a suitable parent so another user cannot replace it
-with a symlink during publication.
+directory. Use a trusted temporary root and an existing, private destination
+parent created by `mktemp -d`. The exporter opens ancestors and parents through
+no-follow directory descriptors, writes staging files relative to those pinned
+descriptors, and publishes with Linux `renameat2(RENAME_NOREPLACE)`. It fails
+closed when descriptor-relative or atomic no-replace operations are unavailable.
 
-The unit tests cover both partition projections, normalized duplicate rejection,
-metadata separation, and fail-closed malformed inputs. This is setup validation,
-not model evidence. No model benchmark or provider request is part of fixture
-construction.
+The unit tests cover both partition projections, case-normalized duplicate
+rejection, duplicate JSON keys in corpus and answer files, metadata separation,
+and adversarial export-parent replacement. A valid answer earns reward 1 while
+an answer with duplicate keys earns reward 0. This is setup validation, not model
+evidence. No model benchmark or provider request is part of fixture construction.
 
 To inspect the exact Docker build context Harbor uses, build the exported task's
 `environment/` directory and check the resulting image:

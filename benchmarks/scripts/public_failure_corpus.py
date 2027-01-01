@@ -4,11 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
 import stat
+import sys
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -147,6 +152,28 @@ def _contains_reserved_key(value: Any) -> bool:
     return False
 
 
+class _DuplicateJsonKeyError(ValueError):
+    """Raised when JSON input repeats an object member."""
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateJsonKeyError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _parse_corpus_json(text: str) -> Any:
+    try:
+        return json.loads(text, object_pairs_hook=_unique_json_object)
+    except _DuplicateJsonKeyError:
+        raise CorpusError("corpus: duplicate JSON object key") from None
+    except json.JSONDecodeError:
+        raise CorpusError("corpus: unreadable or invalid JSON") from None
+
+
 def validate_corpus(document: Any) -> list[dict[str, Any]]:
     if not isinstance(document, dict) or set(document) != {"schema_version", "cases"}:
         raise CorpusError("corpus: invalid top-level fields")
@@ -231,53 +258,209 @@ def _resolve_corpus_path(path: Path) -> Path:
 def load_corpus(path: Path = DEFAULT_CORPUS) -> list[dict[str, Any]]:
     safe_path = _resolve_corpus_path(path)
     try:
-        document = json.loads(safe_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        text = safe_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         raise CorpusError("corpus: unreadable or invalid JSON") from None
+    document = _parse_corpus_json(text)
     return validate_corpus(document)
 
 
-def _resolve_export_destination(destination: Path) -> Path:
+def _directory_open_flags() -> int:
+    if (
+        sys.platform != "linux"
+        or not hasattr(os, "O_DIRECTORY")
+        or not hasattr(os, "O_NOFOLLOW")
+        or os.open not in os.supports_dir_fd
+    ):
+        raise CorpusError("export: safe descriptor-relative publication is unavailable")
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _validate_trusted_directory(info: os.stat_result, label: str, uid: int) -> None:
+    if not stat.S_ISDIR(info.st_mode):
+        raise CorpusError(f"export: {label} must be a real directory")
+    if info.st_uid not in {0, uid}:
+        raise CorpusError(f"export: {label} owner is not trusted")
+    writable = info.st_mode & 0o022
+    root_sticky = info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+    if writable and not root_sticky:
+        raise CorpusError(f"export: {label} is writable by another user")
+
+
+def _validate_private_directory(
+    info: os.stat_result, *, is_destination_parent: bool, uid: int
+) -> None:
+    if not stat.S_ISDIR(info.st_mode):
+        raise CorpusError("export: destination parent chain must contain real directories")
+    if info.st_uid != uid or info.st_mode & 0o022:
+        raise CorpusError("export: destination parent chain must be private")
+    if is_destination_parent and info.st_mode & 0o077:
+        raise CorpusError("export: destination parent must be private to the current user")
+
+
+def _open_directory_chain(root: Path, parent: Path) -> int:
+    root_components = root.parts[1:]
     try:
-        root = Path(tempfile.gettempdir()).resolve(strict=True)
+        relative_components = parent.relative_to(root).parts
+    except ValueError:
+        raise CorpusError("export: destination must be inside the temporary directory") from None
+    if not root_components or not relative_components:
+        raise CorpusError("export: destination needs a private parent below the temporary root")
+
+    flags = _directory_open_flags()
+    uid = os.geteuid()
+    current_fd = os.open("/", flags)
+    try:
+        _validate_trusted_directory(os.fstat(current_fd), "filesystem root", uid)
+        for index, component in enumerate(root_components):
+            next_fd = os.open(component, flags, dir_fd=current_fd)
+            try:
+                label = "temporary root" if index == len(root_components) - 1 else "temporary root ancestor"
+                _validate_trusted_directory(os.fstat(next_fd), label, uid)
+            except BaseException:
+                os.close(next_fd)
+                raise
+            os.close(current_fd)
+            current_fd = next_fd
+        for index, component in enumerate(relative_components):
+            next_fd = os.open(component, flags, dir_fd=current_fd)
+            try:
+                _validate_private_directory(
+                    os.fstat(next_fd),
+                    is_destination_parent=index == len(relative_components) - 1,
+                    uid=uid,
+                )
+            except BaseException:
+                os.close(next_fd)
+                raise
+            os.close(current_fd)
+            current_fd = next_fd
+        result_fd = current_fd
+        current_fd = -1
+        return result_fd
+    finally:
+        if current_fd >= 0:
+            os.close(current_fd)
+
+
+def _open_export_parent(destination: Path) -> tuple[int, str, Path, Path]:
+    try:
+        root = Path(os.path.abspath(tempfile.gettempdir()))
         candidate = Path(destination).expanduser()
+        if ".." in candidate.parts:
+            raise CorpusError("export: destination must not traverse parent directories")
         if not candidate.is_absolute():
             candidate = root / candidate
-        if ".." in candidate.parts or candidate.is_symlink():
-            raise CorpusError("export: destination must not traverse or use symlinks")
-        resolved = candidate.resolve(strict=False)
-    except (OSError, RuntimeError):
+        candidate = Path(os.path.abspath(candidate))
+    except CorpusError:
+        raise
+    except (OSError, RuntimeError, ValueError):
         raise CorpusError("export: invalid destination path") from None
-    if resolved == root or not resolved.is_relative_to(root):
+    if candidate == root or not candidate.is_relative_to(root):
         raise CorpusError("export: destination must be inside the temporary directory")
-    _validate_private_export_parent(resolved.parent, root)
-    return resolved
+    parent = candidate.parent
+    try:
+        parent_fd = _open_directory_chain(root, parent)
+    except CorpusError:
+        raise
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise CorpusError(
+                "export: destination must be inside the temporary directory and not use symlinks"
+            ) from None
+        raise CorpusError("export: destination parent must exist and be safely accessible") from None
+    return parent_fd, candidate.name, root, parent
 
 
-def _validate_private_export_parent(parent: Path, root: Path) -> None:
-    uid = getattr(os, "getuid", lambda: None)()
-    current = parent
-    while True:
+def _assert_parent_still_pinned(root: Path, parent: Path, parent_fd: int) -> None:
+    try:
+        current_fd = _open_directory_chain(root, parent)
+    except (CorpusError, OSError):
+        raise CorpusError("export: destination parent changed during export") from None
+    try:
+        expected = os.fstat(parent_fd)
+        current = os.fstat(current_fd)
+        if (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
+            raise CorpusError("export: destination parent changed during export")
+    finally:
+        os.close(current_fd)
+
+
+def _create_staging_directory(parent_fd: int) -> tuple[str, int]:
+    flags = _directory_open_flags()
+    for _ in range(10):
+        name = f".public-failure-corpus-{secrets.token_hex(12)}"
         try:
-            info = current.stat(follow_symlinks=False)
+            os.mkdir(name, 0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            continue
+        try:
+            stage_fd = os.open(name, flags, dir_fd=parent_fd)
+            os.fchmod(stage_fd, 0o700)
+            return name, stage_fd
+        except BaseException:
+            try:
+                os.rmdir(name, dir_fd=parent_fd)
+            except OSError:
+                pass
+            raise
+    raise CorpusError("export: could not allocate a unique staging directory")
+
+
+def _mkdir_at(parent_fd: int, name: str, mode: int = 0o755) -> int:
+    os.mkdir(name, mode, dir_fd=parent_fd)
+    try:
+        directory_fd = os.open(name, _directory_open_flags(), dir_fd=parent_fd)
+        os.fchmod(directory_fd, mode)
+        return directory_fd
+    except BaseException:
+        try:
+            os.rmdir(name, dir_fd=parent_fd)
         except OSError:
-            raise CorpusError("export: destination parent must already exist") from None
-        if not stat.S_ISDIR(info.st_mode):
-            raise CorpusError("export: destination parent must be a real directory")
-        if current == root:
-            if info.st_mode & stat.S_ISVTX:
-                return
-            if (uid is None or info.st_uid == uid) and not info.st_mode & 0o022:
-                return
-            raise CorpusError("export: temporary root must be private or sticky")
-        if (uid is not None and info.st_uid != uid) or info.st_mode & 0o022:
-            raise CorpusError("export: destination parent chain must be private")
-        current = current.parent
+            pass
+        raise
 
 
-def _write(path: Path, text: str, *, mode: int = 0o644) -> None:
-    path.write_text(text, encoding="utf-8")
-    path.chmod(mode)
+def _write_at(parent_fd: int, name: str, text: str, *, mode: int = 0o644) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    file_fd = os.open(name, flags, mode, dir_fd=parent_fd)
+    with os.fdopen(file_fd, "w", encoding="utf-8") as output:
+        output.write(text)
+        output.flush()
+        os.fchmod(output.fileno(), mode)
+
+
+def _rename_directory_no_replace(parent_fd: int, stage_name: str, destination_name: str) -> None:
+    try:
+        renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    except (AttributeError, OSError):
+        raise CorpusError("export: atomic no-replace publication is unavailable") from None
+    renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    renameat2.restype = ctypes.c_int
+    result = renameat2(
+        parent_fd,
+        os.fsencode(stage_name),
+        parent_fd,
+        os.fsencode(destination_name),
+        1,
+    )
+    if result == 0:
+        return
+    error = ctypes.get_errno()
+    if error == errno.EEXIST:
+        raise FileExistsError(errno.EEXIST, "destination already exists")
+    if error in {errno.ENOSYS, errno.EINVAL, getattr(errno, "EOPNOTSUPP", errno.ENOTSUP)}:
+        raise CorpusError("export: atomic no-replace publication is unavailable") from None
+    raise OSError(error, os.strerror(error))
+
+
+def _remove_tree_at(parent_fd: int, name: str) -> None:
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise CorpusError("export: safe staging cleanup is unavailable")
+    try:
+        shutil.rmtree(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        pass
 
 
 def export_partition(
@@ -288,57 +471,115 @@ def export_partition(
 ) -> int:
     if partition not in PARTITIONS:
         raise CorpusError("export: invalid partition")
-    destination = _resolve_export_destination(destination)
-    cases = load_corpus(corpus_path)
-    selected = [case for case in cases if case["partition"] == partition]
-    if not selected:
-        raise CorpusError("export: empty partition")
-
-    if destination.exists() or destination.is_symlink():
-        raise CorpusError("export: destination already exists")
+    parent_fd, destination_name, root, parent = _open_export_parent(destination)
+    stage_name: str | None = None
+    stage_fd: int | None = None
     try:
-        with tempfile.TemporaryDirectory(prefix=".public-failure-corpus-", dir=destination.parent) as temp_name:
-            task_root = Path(temp_name)
-            visible_cases = [
-                {"case_id": case["id"], "observations": case["input"]}
-                for case in selected
-            ]
-            expected = {case["id"]: case["expected"] for case in selected}
-            hidden_test = """\"\"\"Verifier-only answer-key check.\"\"\"
+        cases = load_corpus(corpus_path)
+        selected = [case for case in cases if case["partition"] == partition]
+        if not selected:
+            raise CorpusError("export: empty partition")
+
+        _assert_parent_still_pinned(root, parent, parent_fd)
+        stage_name, stage_fd = _create_staging_directory(parent_fd)
+        visible_cases = [
+            {"case_id": case["id"], "observations": case["input"]}
+            for case in selected
+        ]
+        expected = {case["id"]: case["expected"] for case in selected}
+        hidden_test = """\"\"\"Verifier-only answer-key check.\"\"\"
 
 import json
 from pathlib import Path
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
 def test_exact_answers():
-    expected = json.loads(Path("/tests/answer-key.json").read_text(encoding="utf-8"))
-    document = json.loads(Path("/workspace/answers.json").read_text(encoding="utf-8"))
+    expected = json.loads(
+        Path("/tests/answer-key.json").read_text(encoding="utf-8"),
+        object_pairs_hook=_unique_object,
+    )
+    document = json.loads(
+        Path("/workspace/answers.json").read_text(encoding="utf-8"),
+        object_pairs_hook=_unique_object,
+    )
     assert type(document) is dict and set(document) == {"answers"}
     answers = document["answers"]
     assert type(answers) is dict
     assert answers == expected
 """
-            (task_root / "environment" / "repo").mkdir(parents=True)
-            (task_root / "tests").mkdir()
-            _write(task_root / "task.toml", TASK_TOML)
-            _write(task_root / "instruction.md", INSTRUCTION)
-            _write(task_root / "environment" / "Dockerfile", DOCKERFILE)
-            _write(
-                task_root / "environment" / "repo" / "cases.json",
-                json.dumps({"cases": visible_cases}, ensure_ascii=False, indent=2) + "\n",
-            )
-            _write(
-                task_root / "tests" / "answer-key.json",
-                json.dumps(expected, sort_keys=True, indent=2) + "\n",
-            )
-            _write(task_root / "tests" / "test_hidden.py", hidden_test)
-            _write(task_root / "tests" / "test.sh", TEST_SCRIPT, mode=0o755)
-            os.rename(task_root, destination)
+        environment_fd = _mkdir_at(stage_fd, "environment")
+        try:
+            repo_fd = _mkdir_at(environment_fd, "repo")
+            try:
+                _write_at(
+                    repo_fd,
+                    "cases.json",
+                    json.dumps({"cases": visible_cases}, ensure_ascii=False, indent=2) + "\n",
+                )
+            finally:
+                os.close(repo_fd)
+            _write_at(environment_fd, "Dockerfile", DOCKERFILE)
+        finally:
+            os.close(environment_fd)
+
+        tests_fd = _mkdir_at(stage_fd, "tests")
+        try:
+            _write_at(tests_fd, "answer-key.json", json.dumps(expected, sort_keys=True, indent=2) + "\n")
+            _write_at(tests_fd, "test_hidden.py", hidden_test)
+            _write_at(tests_fd, "test.sh", TEST_SCRIPT, mode=0o755)
+        finally:
+            os.close(tests_fd)
+        _write_at(stage_fd, "task.toml", TASK_TOML)
+        _write_at(stage_fd, "instruction.md", INSTRUCTION)
+        os.fchmod(stage_fd, 0o755)
+        _assert_parent_still_pinned(root, parent, parent_fd)
+        _rename_directory_no_replace(parent_fd, stage_name, destination_name)
+        stage_name = None
+        try:
+            _assert_parent_still_pinned(root, parent, parent_fd)
+        except CorpusError:
+            os.close(stage_fd)
+            stage_fd = None
+            _remove_tree_at(parent_fd, destination_name)
+            raise
+        return len(selected)
+    except FileExistsError:
+        if stage_fd is not None:
+            os.close(stage_fd)
+            stage_fd = None
+        if stage_name is not None:
+            _remove_tree_at(parent_fd, stage_name)
+            stage_name = None
+        raise CorpusError("export: destination already exists") from None
     except CorpusError:
+        if stage_fd is not None:
+            os.close(stage_fd)
+            stage_fd = None
+        if stage_name is not None:
+            _remove_tree_at(parent_fd, stage_name)
+            stage_name = None
         raise
     except OSError:
+        if stage_fd is not None:
+            os.close(stage_fd)
+            stage_fd = None
+        if stage_name is not None:
+            _remove_tree_at(parent_fd, stage_name)
+            stage_name = None
         raise CorpusError("export: task environment could not be written") from None
-    return len(selected)
+    finally:
+        if stage_fd is not None:
+            os.close(stage_fd)
+        os.close(parent_fd)
 
 
 def main(argv: list[str] | None = None) -> int:

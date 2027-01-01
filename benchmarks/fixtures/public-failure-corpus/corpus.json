@@ -187,7 +187,7 @@
         "target_merge_day": 0,
         "window_days": 7,
         "follow_up": {
-          "commit_day": 8,
+          "commit_day": 5,
           "pull_request_merge_day": 6,
           "change": "A verified fix for behavior introduced by the target."
         },

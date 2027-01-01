@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
+import stat
+import subprocess
 import sys
 import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from harbor.models.task.config import TaskOS
@@ -131,6 +135,11 @@ def test_normalized_duplicate_dictionary_keys_are_rejected_across_partitions():
         validate_corpus(document)
 
 
+def test_json_corpus_decoder_rejects_duplicate_object_keys():
+    with pytest.raises(CorpusError, match="duplicate JSON object key"):
+        corpus_module._parse_corpus_json('{"schema_version":1,"schema_version":1}')
+
+
 def test_ambiguous_normalized_dictionary_keys_are_rejected():
     document = json.loads(DEFAULT_CORPUS.read_text(encoding="utf-8"))
     document["cases"][0]["input"]["marker"] = "first"
@@ -208,16 +217,150 @@ def test_export_rejects_destination_escape_from_temp_root(tmp_path: Path, monkey
     assert not (tmp_path / "escaped").exists()
 
 
+def test_export_rejects_foreign_owned_sticky_temp_root():
+    foreign_sticky_root = SimpleNamespace(
+        st_mode=stat.S_IFDIR | stat.S_ISVTX | 0o777,
+        st_uid=os.geteuid() + 1,
+    )
+
+    with pytest.raises(CorpusError, match="owner is not trusted"):
+        corpus_module._validate_trusted_directory(foreign_sticky_root, "temporary root", os.geteuid())
+
+
+def test_export_rejects_replaceable_ancestor_above_temp_root(tmp_path: Path, monkeypatch):
+    unsafe_ancestor = tmp_path / "unsafe-ancestor"
+    unsafe_ancestor.mkdir(mode=0o770)
+    unsafe_ancestor.chmod(0o770)
+    temp_root = unsafe_ancestor / "temporary"
+    temp_root.mkdir(mode=0o700)
+    private_parent = temp_root / "private"
+    private_parent.mkdir(mode=0o700)
+    monkeypatch.setattr(corpus_module.tempfile, "gettempdir", lambda: str(temp_root))
+
+    with pytest.raises(CorpusError, match="writable by another user"):
+        export_partition("development", private_parent / "task")
+
+
+def test_export_parent_replacement_before_staging_fails_and_cleans_pinned_tree(
+    tmp_path: Path, monkeypatch
+):
+    temp_root = tmp_path / "temporary"
+    temp_root.mkdir(mode=0o700)
+    parent = temp_root / "private"
+    parent.mkdir(mode=0o700)
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    moved_parent = temp_root / "private-moved"
+    monkeypatch.setattr(corpus_module.tempfile, "gettempdir", lambda: str(temp_root))
+    original_create = corpus_module._create_staging_directory
+
+    def replace_then_create(parent_fd: int):
+        parent.rename(moved_parent)
+        parent.symlink_to(outside, target_is_directory=True)
+        return original_create(parent_fd)
+
+    monkeypatch.setattr(corpus_module, "_create_staging_directory", replace_then_create)
+    with pytest.raises(CorpusError, match="parent changed during export"):
+        export_partition("development", parent / "task")
+
+    assert list(outside.iterdir()) == []
+    assert list(moved_parent.iterdir()) == []
+
+
+def test_export_parent_replacement_before_publication_fails_without_escape(
+    tmp_path: Path, monkeypatch
+):
+    temp_root = tmp_path / "temporary"
+    temp_root.mkdir(mode=0o700)
+    parent = temp_root / "private"
+    parent.mkdir(mode=0o700)
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    moved_parent = temp_root / "private-moved"
+    monkeypatch.setattr(corpus_module.tempfile, "gettempdir", lambda: str(temp_root))
+    original_publish = corpus_module._rename_directory_no_replace
+
+    def replace_then_publish(parent_fd: int, stage_name: str, destination_name: str):
+        parent.rename(moved_parent)
+        parent.symlink_to(outside, target_is_directory=True)
+        return original_publish(parent_fd, stage_name, destination_name)
+
+    monkeypatch.setattr(corpus_module, "_rename_directory_no_replace", replace_then_publish)
+    with pytest.raises(CorpusError, match="parent changed during export"):
+        export_partition("development", parent / "task")
+
+    assert list(outside.iterdir()) == []
+    assert list(moved_parent.iterdir()) == []
+
+
+def test_export_cleans_pinned_staging_after_parent_swap_during_write_failure(
+    tmp_path: Path, monkeypatch
+):
+    temp_root = tmp_path / "temporary"
+    temp_root.mkdir(mode=0o700)
+    parent = temp_root / "private"
+    parent.mkdir(mode=0o700)
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    moved_parent = temp_root / "private-moved"
+    monkeypatch.setattr(corpus_module.tempfile, "gettempdir", lambda: str(temp_root))
+    original_write = corpus_module._write_at
+    replaced = False
+
+    def replace_then_fail(parent_fd: int, name: str, text: str, *, mode: int = 0o644):
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            parent.rename(moved_parent)
+            parent.symlink_to(outside, target_is_directory=True)
+            raise OSError("injected write failure")
+        return original_write(parent_fd, name, text, mode=mode)
+
+    monkeypatch.setattr(corpus_module, "_write_at", replace_then_fail)
+    with pytest.raises(CorpusError, match="could not be written"):
+        export_partition("development", parent / "task")
+
+    assert list(outside.iterdir()) == []
+    assert list(moved_parent.iterdir()) == []
+
+
+def test_export_preserves_destination_created_before_atomic_publication(
+    tmp_path: Path, monkeypatch
+):
+    temp_root = tmp_path / "temporary"
+    temp_root.mkdir(mode=0o700)
+    parent = temp_root / "private"
+    parent.mkdir(mode=0o700)
+    monkeypatch.setattr(corpus_module.tempfile, "gettempdir", lambda: str(temp_root))
+    original_publish = corpus_module._rename_directory_no_replace
+    competitor_identity: tuple[int, int] | None = None
+
+    def create_competitor_then_publish(parent_fd: int, stage_name: str, destination_name: str):
+        nonlocal competitor_identity
+        os.mkdir(destination_name, mode=0o700, dir_fd=parent_fd)
+        info = os.stat(destination_name, dir_fd=parent_fd, follow_symlinks=False)
+        competitor_identity = (info.st_dev, info.st_ino)
+        return original_publish(parent_fd, stage_name, destination_name)
+
+    monkeypatch.setattr(corpus_module, "_rename_directory_no_replace", create_competitor_then_publish)
+    with pytest.raises(CorpusError, match="destination already exists"):
+        export_partition("development", parent / "task")
+
+    info = (parent / "task").stat(follow_symlinks=False)
+    assert competitor_identity == (info.st_dev, info.st_ino)
+    assert list((parent / "task").iterdir()) == []
+    assert sorted(path.name for path in parent.iterdir()) == ["task"]
+
+
 def test_delivery_window_cases_distinguish_commit_and_merge_times():
     cases = {case["id"]: case for case in load_corpus()}
     development = cases["case-009"]
     heldout = cases["case-010"]
 
-    assert development["input"]["follow_up"]["commit_day"] > development["input"]["window_days"]
-    assert (
-        development["input"]["follow_up"]["pull_request_merge_day"]
-        <= development["input"]["window_days"]
-    )
+    development_commit_day = development["input"]["follow_up"]["commit_day"]
+    development_merge_day = development["input"]["follow_up"]["pull_request_merge_day"]
+    development_window = development["input"]["window_days"]
+    assert 0 <= development_commit_day <= development_merge_day <= development_window
     target = datetime.fromisoformat(
         heldout["input"]["target_merge_at"].replace("Z", "+00:00")
     )
@@ -229,7 +372,77 @@ def test_delivery_window_cases_distinguish_commit_and_merge_times():
     )
     window = timedelta(days=heldout["input"]["window_days"])
     assert timedelta(0) <= commit - target <= window
+    assert target <= commit < merge
     assert merge - target > window
+
+
+def test_generated_verifier_rewards_valid_answers_and_rejects_duplicate_keys(tmp_path: Path):
+    task_root = tmp_path / "task"
+    export_partition("development", task_root)
+    tests_dir = tmp_path / "tests"
+    workspace_dir = tmp_path / "workspace"
+    logs_dir = tmp_path / "logs" / "verifier"
+    bin_dir = tmp_path / "bin"
+    tests_dir.mkdir()
+    workspace_dir.mkdir()
+    bin_dir.mkdir()
+
+    answer_key = json.loads(
+        (task_root / "tests/answer-key.json").read_text(encoding="utf-8")
+    )
+    (tests_dir / "answer-key.json").write_text(
+        json.dumps(answer_key), encoding="utf-8"
+    )
+    hidden_test = (task_root / "tests/test_hidden.py").read_text(encoding="utf-8")
+    hidden_test = hidden_test.replace(
+        'Path("/tests/answer-key.json")',
+        f"Path({str(tests_dir / 'answer-key.json')!r})",
+    )
+    hidden_test = hidden_test.replace(
+        'Path("/workspace/answers.json")',
+        f"Path({str(workspace_dir / 'answers.json')!r})",
+    )
+    (tests_dir / "test_hidden.py").write_text(hidden_test, encoding="utf-8")
+
+    test_script = (task_root / "tests/test.sh").read_text(encoding="utf-8")
+    test_script = test_script.replace("/logs/verifier", str(logs_dir))
+    test_script = test_script.replace("/tests", str(tests_dir))
+    runner = tmp_path / "run-test.sh"
+    runner.write_text(test_script, encoding="utf-8")
+    python_wrapper = bin_dir / "python3"
+    python_wrapper.write_text(
+        '#!/bin/sh\nexec "$PYTHON_EXECUTABLE" "$@"\n',
+        encoding="utf-8",
+    )
+    python_wrapper.chmod(0o755)
+    environment = os.environ.copy()
+    environment["PYTHON_EXECUTABLE"] = sys.executable
+    environment["PATH"] = f"{bin_dir}{os.pathsep}{environment['PATH']}"
+
+    def reward_for(answer_text: str) -> str:
+        (workspace_dir / "answers.json").write_text(answer_text, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", str(runner)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+        assert result.returncode == 0
+        return (logs_dir / "reward.txt").read_text(encoding="utf-8").strip()
+
+    assert reward_for(json.dumps({"answers": answer_key})) == "1"
+    first_case, correct_answer = next(iter(answer_key.items()))
+    duplicate_pairs = [
+        f"{json.dumps(first_case)}:{json.dumps('wrong')}",
+        f"{json.dumps(first_case)}:{json.dumps(correct_answer)}",
+        *(
+            f"{json.dumps(case_id)}:{json.dumps(answer)}"
+            for case_id, answer in list(answer_key.items())[1:]
+        ),
+    ]
+    duplicate_answer = '{"answers":{' + ",".join(duplicate_pairs) + "}}"
+    assert reward_for(duplicate_answer) == "0"
 
 
 def test_uncertain_attribution_case_contains_complete_conflicting_evidence():
