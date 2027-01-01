@@ -7,7 +7,9 @@ import re
 import resource
 import runpy
 import signal
+import subprocess
 import sys
+import tempfile
 from hashlib import file_digest, sha256
 from pathlib import Path
 
@@ -20,7 +22,7 @@ QUALIFIER_RECEIPT = "6f9959f225a2df0e61fef0944bb0afbf668f22d869cee68229b3a168f11
 MANIFEST = "SHA256SUMS"
 MODES = ("qualification", "study")
 MAX_CREDENTIALS = 4096
-MAX_LAUNCHES = 9
+MAX_LAUNCHES = 30
 MIN_FREE_BYTES = 2 * 1024**3
 MIN_FREE_INODES = 20_000
 
@@ -31,10 +33,10 @@ def private(path):
         raise ValueError(f"{path.name} must be private")
 
 
-def verify(pin):
-    """Every file in the release is listed, unchanged, and nothing else is present."""
-    private(ROOT)
-    raw = (ROOT / MANIFEST).read_bytes()
+def verify_tree(root, pin):
+    """Every file under root is listed, unchanged, and nothing else is present. Runs no code from root."""
+    private(root)
+    raw = (root / MANIFEST).read_bytes()
     if sha256(raw).hexdigest() != pin:
         raise ValueError("manifest digest mismatch")
     listed = {}
@@ -42,19 +44,24 @@ def verify(pin):
         digest, name = line.split("  ", 1)
         listed[name] = digest
     present = set()
-    for path in ROOT.rglob("*"):
+    for path in root.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise ValueError("unexpected file type in release")
         if path.is_file():
-            present.add(path.relative_to(ROOT).as_posix())
+            present.add(path.relative_to(root).as_posix())
     if present != listed.keys() | {MANIFEST}:
         raise ValueError("release inventory mismatch")
     for name, digest in listed.items():
-        with (ROOT / name).open("rb") as source:
+        with (root / name).open("rb") as source:
             if file_digest(source, "sha256").hexdigest() != digest:
                 raise ValueError("release file changed")
+    return len(listed)
+
+
+def verify(pin):
+    count = verify_tree(ROOT, pin)
+    verify_tree(QUALIFIER, QUALIFICATION_PIN)
     qualified = runpy.run_path(str(QUALIFIER / "run_qualification.py"))
-    qualified["verify_release"](QUALIFICATION_PIN)
     receipt = QUALIFIER.parent / "azure-sol-6-2-qualification-parser-fixed-spent" / "aggregate.json"
     if sha256(receipt.read_bytes()).hexdigest() != QUALIFIER_RECEIPT:
         raise ValueError("grader qualification receipt changed")
@@ -62,18 +69,30 @@ def verify(pin):
     from stage_inputs import verify_inputs
 
     verify_inputs()
-    return len(listed), qualified
+    return count, qualified
 
 
-def check_storage():
-    for folder in (RUNS, Path("/tmp/opencode")):
+def check_host():
+    """Everything a slot needs is proven before the first paid request."""
+    from azure_gate import make_directory, publish
+    from docker_slot import ENV, IMAGE
+    from study import SCRATCH
+
+    for folder in (RUNS, SCRATCH):
         status = os.statvfs(folder)
         if status.f_bavail * status.f_frsize < MIN_FREE_BYTES or status.f_favail < MIN_FREE_INODES:
-            raise ValueError(f"not enough free space or inodes in {folder}")
+            raise ValueError(f"not enough free space or inodes in {folder.name}")
+        with tempfile.TemporaryDirectory(prefix="readiness-probe-", dir=folder) as probe:
+            make_directory(Path(probe) / "folder")
+            publish(Path(probe) / "folder" / "file", b"ok")
+    if subprocess.run(["docker", "image", "inspect", IMAGE], env=ENV, stdin=subprocess.DEVNULL,
+                      capture_output=True, timeout=20).returncode:
+        raise ValueError("the container image is not available")
 
 
 def open_stage(mode, pin):
     """Claim the next launch. A stage belongs to one manifest for life."""
+    from azure_gate import make_directory
     from study import read, write_new
 
     stage = RUNS / f"{ROOT.name}-{mode}"
@@ -82,7 +101,7 @@ def open_stage(mode, pin):
         gate = read(receipt) if receipt.exists() else {"manifest": None}
         if gate["manifest"] != pin or gate["passed"] is not True:
             raise ValueError("qualification has not passed on this release")
-    stage.mkdir(mode=0o700, exist_ok=True)
+    make_directory(stage, exist_ok=True)
     if not any(path for path in stage.iterdir() if not path.name.startswith(".draft-")):
         write_new(stage / "release.json", {"manifest": pin, "mode": mode})
     private(stage)
@@ -92,15 +111,17 @@ def open_stage(mode, pin):
     if number > MAX_LAUNCHES:
         raise ValueError("launch limit reached")
     launch = stage / f"launch-{number}"
-    launch.mkdir(mode=0o700)
+    make_directory(launch)
     return stage, launch
 
 
 def start(mode, pin, credentials):
     """Hand the key to a detached worker over a pipe; the card command returns at once."""
-    RUNS.mkdir(mode=0o700, exist_ok=True)
+    from azure_gate import make_directory
+
+    make_directory(RUNS, exist_ok=True)
     private(RUNS)
-    check_storage()
+    check_host()
     if mode == "study":
         from browser_review import review_addresses
 
@@ -139,7 +160,7 @@ def work(mode, pin, name, lock, qualified):
     from study import run
 
     held, expected = os.fstat(lock), (RUNS / "active.lock").stat(follow_symlinks=False)
-    if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino) or not re.fullmatch("launch-[1-9]", name):
+    if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino) or not re.fullmatch("launch-[1-9][0-9]?", name):
         raise ValueError("worker is not bound to its launch")
     credentials = json.loads(sys.stdin.buffer.read(MAX_CREDENTIALS + 1))
     if type(credentials) is not list or len(credentials) != 2 or any(type(value) is not str for value in credentials):

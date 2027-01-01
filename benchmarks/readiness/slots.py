@@ -127,7 +127,8 @@ def slot_facts(task, evidence, changed, workspace):
         facts.update(complete=complete, validated=complete and last_edit is not None and any(start >= last_edit for start in checks))
     else:
         measures = [item["exit"] for item in tools if item["tool"] == MEASURE_TOOL]
-        facts.update(measured=0 in measures, measure_errors=sum(code != 0 for code in measures))
+        # Measurements are checked against the real diff only in slots without edits.
+        facts.update(measured=0 in measures and not edits, measure_errors=sum(code != 0 for code in measures))
     return facts
 
 

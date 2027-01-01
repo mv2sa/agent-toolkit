@@ -185,6 +185,12 @@ def sync_directory(path):
         os.close(directory)
 
 
+def make_directory(path, *, exist_ok=False):
+    """A synced file is only safe if every new folder above it is synced too."""
+    path.mkdir(mode=0o700, exist_ok=exist_ok)
+    sync_directory(path.parent)
+
+
 def publish(path, raw):
     """Create a complete, synced file or nothing. Never replaces an existing name."""
     draft = path.parent / f".draft-{secrets.token_hex(8)}"
@@ -734,8 +740,7 @@ class Ledger:
         if type(cap) is not Decimal or not cap.is_finite() or not 0 < cap <= PROPOSED_CAP:
             raise ValueError("invalid authorized cap")
         self.claims = claims
-        self.claims.mkdir(mode=0o700)
-        sync_directory(self.claims.parent)
+        make_directory(self.claims)
         self.cap = cap
         self.cost = Decimal("0")
         self.reserved = Decimal("0")
@@ -788,6 +793,9 @@ class Ledger:
             fields = {"status": "unreconciled", "reason": self.stop_reason}
         else:
             cost = quote(usage["input_tokens"], usage["output_tokens"])
+            if cost > self.reserved:
+                self.stopped = True
+                self.stop_reason = "charge_above_reservation"
             self.cost += cost - self.reserved
             fields = {"status": "received", "usage": usage, "maximum_usd": str(cost), "response_id": response_id}
         self.record(f"{self.slot}.{self.count}.status", fields)
@@ -845,6 +853,8 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
         raise ValueError("Azure response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)
+    if ledger.stopped:
+        raise ValueError("Azure charge above its reservation")
     return response
 
 

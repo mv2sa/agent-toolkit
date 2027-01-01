@@ -515,6 +515,19 @@ class AzureGate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.guarded_call(request("over budget by more than the first request"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
 
+    def test_charge_above_reservation_is_recorded_and_withheld(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            ledger = gate.Ledger(Path(scratch) / "ledger", Decimal("0.02"))
+            ledger.start_slot()
+            usage = {"input_tokens": 90_000, "output_tokens": 15, "total_tokens": 90_015}
+            with self.assertRaises(ValueError):
+                gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion(usage=usage))
+            self.assertEqual((ledger.stopped, ledger.stop_reason), (True, "charge_above_reservation"))
+            self.assertEqual(ledger.cost, gate.quote(90_000, 15))
+            self.assertEqual(Decimal(json.loads((ledger.claims / "1.1.status").read_bytes())["maximum_usd"]), ledger.cost)
+            with self.assertRaises(ValueError):
+                gate.guarded_call(request("after stop"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
+
     def test_uncertain_response_consumes_reservation_and_stops_run(self):
         def fail(_):
             raise TimeoutError("fixture private text")

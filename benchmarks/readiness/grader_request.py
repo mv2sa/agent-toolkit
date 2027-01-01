@@ -5,14 +5,10 @@ import json
 import re
 import runpy
 from decimal import Decimal
-from pathlib import Path
 
 from human_review import verify_packet
+from run import QUALIFICATION_PIN, QUALIFIER, verify_tree
 
-QUALIFICATION = (
-    Path(__file__).resolve().parents[1] / "qualification" / "azure-scorer-parser-release.OFGuQDq5"
-)
-QUALIFICATION_PIN = "43a5c77d686b2700593292602ddc9b262a66f30873310f571b7ddd848df95adb"
 INPUT_LIMIT = 98_304
 OUTPUT_LIMIT = 8_192
 FRAMING = 512
@@ -28,10 +24,9 @@ def prepare(resource, deck, *, approved, mapping):
     """Only a caller with separately sealed privacy approval may send this body."""
     if type(resource) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", resource):
         raise ValueError("invalid saved Azure resource")
-    scripts = runpy.run_path(str(QUALIFICATION / "run_qualification.py"))
-    scripts["verify_release"](QUALIFICATION_PIN)
-    spec = runpy.run_path(str(QUALIFICATION / "azure_preflight.py"))
-    grader = (QUALIFICATION / "coordinator" / "GRADER.txt").read_bytes()
+    verify_tree(QUALIFIER, QUALIFICATION_PIN)
+    spec = runpy.run_path(str(QUALIFIER / "azure_preflight.py"))
+    grader = (QUALIFIER / "coordinator" / "GRADER.txt").read_bytes()
     if hashlib.sha256(grader).hexdigest() != spec["GRADER_SHA256"]:
         raise ValueError("qualified grading instructions changed")
     if type(deck) is not list or len(deck) != 4:

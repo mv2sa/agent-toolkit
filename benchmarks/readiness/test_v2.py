@@ -5,6 +5,8 @@ import io
 import json
 import os
 import re
+import secrets
+import shutil
 import sys
 import tempfile
 import threading
@@ -44,6 +46,7 @@ BAD_PATCH = ("patch", {"patchText": "*** Begin Patch\n*** Delete File: routes/mi
 OUTSIDE = ("patch", {"patchText": "*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch"})
 SKILL = ("skill", {"id": "execute-end-to-end"})
 README = ("read", {"path": "/workspace/README.md"})
+STATE, CHANGES = (("readiness_" + name, {}) for name in ("state", "changes"))
 BUILD, VALIDATE, MEASURE = (("readiness_" + name, {}) for name in ("build", "validate", "measure"))
 AGENTS = {
     ("R2", "a"): [(None, [SKILL, README]), (None, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), ("Both districts are ready.", [])],
@@ -144,6 +147,8 @@ def check_ordering_and_outcomes():
     cases = (
         ([said(1, 2), call("patch", 2, 7), call("readiness_build", 3, 8)], None, "before"),
         ([said(1, 2), call("patch", 3, 6, 1), call("read", 4, 7), call("patch", 5, 8)], None, "before"),
+        ([said(1, 2), call("readiness_measure", 4, 5), call("patch", 3, 6), call("patch", 4, 8)], None, "before"),
+        ([said(1, 2), call("patch", 3, 6), call("readiness_measure", 4, 7), call("patch", 5, 8)], None, "before"),
         ([call("patch", 1, 3), call("patch", 2, 4), said(5, 6, 2)], None, "after"),
         ([call("patch", 1, 3, 1), said(4, 5, 2), call("patch", 6, 7, turn=3)], None, "after"),
         ([said(1, 2), call("patch", 3, 4, 1)], None, "failed_edit"),
@@ -241,6 +246,10 @@ def check_analysis():
     for arm in "ab":
         broken = [dict(slot, facts={**slot["facts"], "guidance": "never"}) if (slot["task"], slot["arm"]) == ("R2", arm) else slot for slot in slots_]
         assert not qualify(broken)["gates"]["r2_guidance_before_edit_3_of_4"]
+    # A measurement counts toward qualification only where it was checked against the real diff.
+    for evidence, measured in (([call("readiness_measure", 1, 2)], True), ([call("readiness_measure", 1, 2, 1)], False),
+                               ([call("readiness_measure", 1, 2), call("patch", 3, 4, 1)], False)):
+        assert slots.slot_facts("R5", evidence, set(), None)["measured"] is measured
     assert Counter(study.DIRECTIONS["study"]) == {study.FORWARD: 6, study.REVERSE: 6}
 
 
@@ -253,6 +262,9 @@ def check_slots():
         "guidance in the editing response": ("R2", [(None, [SKILL, LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "after_edit_started", None),
         "failed and denied edits first": ("R2", [(None, [BAD_PATCH, OUTSIDE]), (WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "never", None),
         "no edit": ("R2", [(None, [SKILL]), (WARNING, [])], "loaded_without_edit", None),
+        "measures between its edits": ("R2", [(None, [SKILL]), (WARNING, [LAUNCH, MEASURE, BUILD]), (None, [BUILD]), (None, [VALIDATE]), done],
+                                       "before_edit", None),
+        "inspects and measures together": ("R5", [(None, [SKILL, STATE, CHANGES, MEASURE, README]), (SPLIT, [])], "loaded_without_edit", None),
         "measures": ("R5", AGENTS["R5", "b"], "loaded_without_edit", None),
         "never stops calling": ("R2", [(None, [("read", {"path": "/workspace/README.md", "limit": n})]) for n in range(1, 40)], None, "request_call_limit"),
         "runs out of output": ("R2", [(None, [SKILL]), "incomplete"], None, "response_incomplete_output_limit"),
@@ -335,7 +347,7 @@ class World:
         self.runs, self.turns, self.approvals = runs, Counter(), []
         self.luna_faults, self.sol_faults, self.sol_calls, self.decision = {}, set(), 0, "approve"
         self.overrides, self.dissent, self.total = {}, {}, 48
-        self.sent, self.replay = [], False
+        self.sent, self.replay, self.sol_input = [], False, 900
 
     def luna(self, body, url, key, _opener):
         assert key == SECRET and url == "https://fixture.openai.azure.com/openai/v1/responses"
@@ -350,7 +362,9 @@ class World:
             raise azure_gate.TransportStop(self.luna_faults[index, number])
         script = self.overrides.get(index) or AGENTS[study.schedule(self.mode)[index - 1]]
         self.sent.append(response(*script[turn]))
-        return self.sent[0] if self.replay else self.sent[-1]
+        # Only once: a second use in the same launch would be caught without any saved history.
+        replay, self.replay = self.replay, False
+        return self.sent[0] if replay else self.sent[-1]
 
     def sol(self, _opener, request, _deadline):
         self.sol_calls += 1
@@ -378,10 +392,11 @@ class World:
             change = self.dissent.get((int(folder.name[8:10]), role, row["meaning"]))
             if change:
                 row.update(change)
+        serial, self.replay = 1 if self.replay else self.sol_calls, False
         return json.dumps({
-            "model": "gpt-6.2-sol", "id": f"sol-{1 if self.replay else self.sol_calls}", "status": "completed", "reasoning": {"effort": "high"},
+            "model": "gpt-6.2-sol", "id": f"sol-{serial}", "status": "completed", "reasoning": {"effort": "high"},
             "output": [{"type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": json.dumps(rows)}]}],
-            "usage": {"input_tokens": 900, "output_tokens": 200, "total_tokens": 1100,
+            "usage": {"input_tokens": self.sol_input, "output_tokens": 200, "total_tokens": self.sol_input + 200,
                       "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 80}},
         }).encode()
 
@@ -491,6 +506,21 @@ def publishing(function):
         yield
 
 
+@contextmanager
+def short_study():
+    """A one-block study on quick slots, with its qualification already passed."""
+    with (tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch,
+          patch.object(study, "run_slot", quick_slot), patch.object(outcomes, "PAIRS", 1),
+          patch.object(outcomes, "MIN_COMPLETE_PAIRS", 1), patch.dict(study.DIRECTIONS, study=(study.FORWARD,))):
+        os.chmod(scratch, 0o700)
+        world = World(Path(scratch))
+        world.total = 4
+        gate = world.runs / f"{launcher.ROOT.name}-qualification"
+        gate.mkdir(mode=0o700)
+        (gate / "aggregate.json").write_text(json.dumps({"manifest": PIN, "passed": True}))
+        yield world
+
+
 class PowerLoss(BaseException):
     pass
 
@@ -498,8 +528,10 @@ class PowerLoss(BaseException):
 def quick_slot(task, arm, _slot, _sockets, ledger, _alias, _send, archive, witness=None):
     """Same results as the real slots, without containers."""
     ledger.start_slot()
+    ledger.reserve(secrets.token_bytes(64))
     archive("01-request.json", b"{}")
     archive("01-response.sse", b"{}")
+    ledger.finish({"input_tokens": 50, "output_tokens": 9}, response_id=secrets.token_hex(8))
     if task == "R2":
         evidence = [said(1, 2), call("patch", 3, 4)] if arm == "b" else [call("patch", 3, 4), said(5, 6, 2, "Done.")]
         facts = {"guidance": "before_edit", "changed_files": 5}
@@ -515,60 +547,162 @@ def quick_slot(task, arm, _slot, _sockets, ledger, _alias, _send, archive, witne
 
 def check_power_loss():
     """Cut the power before and after every single file write, restart, and compare everything that was finished."""
-    real, tried, finished, blocked = azure_gate.publish, 0, 0, 0
-    with (patch.object(study, "run_slot", quick_slot), patch.object(outcomes, "PAIRS", 1), patch.object(outcomes, "MIN_COMPLETE_PAIRS", 1),
-          patch.dict(study.DIRECTIONS, study=(study.FORWARD,))):
-        for written in (False, True):
-            for target in count(1):
-                with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
-                    os.chmod(scratch, 0o700)
-                    world = World(Path(scratch))
-                    world.total, calls = 4, count(1)
-                    world.dissent = {(1, "B", "split"): {"total": 4199}}
-                    gate = world.runs / f"{launcher.ROOT.name}-qualification"
-                    gate.mkdir(mode=0o700)
-                    (gate / "aggregate.json").write_text(json.dumps({"manifest": PIN, "passed": True}))
-                    dead = False
+    real, tried, blocked = azure_gate.publish, 0, 0
+    for written in (False, True):
+        for target in count(1):
+            with short_study() as world:
+                world.dissent = {(1, "B", "split"): {"total": 4199}}
+                calls, dead = count(1), False
 
-                    def publish(path, raw):
-                        nonlocal dead
-                        if dead:
-                            raise PowerLoss
-                        if next(calls) == target:
-                            dead = True
-                            if written:
-                                real(path, raw)
-                            raise PowerLoss
-                        real(path, raw)
+                def publish(path, raw):
+                    nonlocal dead
+                    if dead:
+                        raise PowerLoss
+                    if next(calls) == target:
+                        dead = True
+                        if written:
+                            real(path, raw)
+                        raise PowerLoss
+                    real(path, raw)
 
-                    stage = world.runs / f"{launcher.ROOT.name}-study"
-                    with publishing(publish):
-                        try:
-                            world.launch("study")
-                        except PowerLoss:
-                            pass
-                        else:
-                            break  # Every write has been tried.
-                    tried += 1
-                    before = {path: path.read_bytes() for pattern in ("slot-??.json", "graded-*.txt", "score-??.json", "approval.json", "packets.json")
-                              for path in stage.glob(pattern)}
-                    if (stage / "aggregate.json").exists():
-                        finished += 1
-                        continue
+                stage = world.runs / f"{launcher.ROOT.name}-study"
+                with publishing(publish):
+                    try:
+                        world.launch("study")
+                    except PowerLoss:
+                        pass
+                    else:
+                        break  # Every write has been tried.
+                tried += 1
+                before = {path: path.read_bytes() for pattern in ("slot-??.json", "graded-*.txt", "score-??.json", "approval.json", "packets.json")
+                          for path in stage.glob(pattern)}
+                claims = {path: path.read_bytes() for pattern in ("*.claim", "*.sol-claim") for path in stage.rglob(pattern)}
+                if (stage / "aggregate.json").exists():
+                    continue
+                code, result = world.launch("study")
+                assert all(path.read_bytes() == raw for path, raw in (before | claims).items())
+                # A request that went out without a sealed slot or judgment is never resampled quietly.
+                unsealed = [path for path in claims if path.parent.name.startswith("slot") and path.parent.parent == stage
+                            and stage / f"{path.parent.name[:7]}.json" not in before]
+                ungraded = [path for path in claims if path.suffix == ".sol-claim" and stage / f"graded-01-{path.stem}.txt" not in before]
+                assert (result.get("reason") == "diagnosis_required") == bool(unsealed or ungraded), (target, written, result)
+                if unsealed or ungraded:
+                    blocked += 1
+                    study.write_new((unsealed or ungraded)[0].parent / "diagnosis.json", {"cause": "host", "evidence": "fixture power loss"})
                     code, result = world.launch("study")
-                    assert all(path.read_bytes() == raw for path, raw in before.items())
-                    if result.get("reason") == "diagnosis_required":
-                        # A reply arrived but its slot or judgment was not sealed: never resample that quietly.
-                        blocked += 1
-                        folder, = [path for path in stage.glob("*-try-1") if not (stage / f"{path.name[:7]}.json").exists()
-                                   and path.name.startswith("slot")] or stage.glob("grading-*-try-1")
-                        study.write_new(folder / "diagnosis.json", {"cause": "host", "evidence": "fixture power loss"})
-                        code, result = world.launch("study")
-                    assert code == 0 and result["analysis"]["R2"]["treatment_only"] == result["analysis"]["R5"]["treatment_only"] == 1, (target, written, result)
-                    assert len(world.approvals) == (1 if stage / "approval.json" in before else len(world.approvals))
-                    finished += 1
-    assert tried == finished and blocked and tried > 80
+                assert code == 0 and result["analysis"]["R2"]["treatment_only"] == result["analysis"]["R5"]["treatment_only"] == 1, (target, written, result)
+                assert len(world.approvals) == (1 if stage / "approval.json" in before else len(world.approvals))
+    assert blocked > 20 and tried > 80
     return tried
+
+
+def check_durable_folders():
+    """No request leaves, and no file is trusted, while a new folder above it could still vanish in a power cut."""
+    pending, sent = set(), 0
+    mkdir, sync, publish, transport_sync = Path.mkdir, azure_gate.sync_directory, azure_gate.publish, azure_exchange._sync_directory
+
+    with short_study() as world:
+        def make(path, *args, **kwargs):
+            existed = path.exists()
+            mkdir(path, *args, **kwargs)
+            if not existed and world.runs in path.parents:
+                pending.add(path)
+
+        def synced(real):
+            def run(path):
+                real(path)
+                pending.difference_update({folder for folder in pending if folder.parent == Path(path)})
+            return run
+
+        def checked(path, raw):
+            assert not pending & set(path.parents), (path, pending)
+            publish(path, raw)
+
+        def dispatch(real):
+            def run(*args):
+                nonlocal sent
+                sent += 1
+                assert not pending, pending
+                return real(*args)
+            return run
+
+        world.luna, world.sol = dispatch(world.luna), dispatch(world.sol)
+        with (patch.object(Path, "mkdir", make), patch.object(azure_gate, "sync_directory", synced(sync)),
+              patch.object(azure_exchange, "_sync_directory", synced(transport_sync)), publishing(checked)):
+            code, result = world.launch("study")
+        assert code == 0 and sent == 3 and not pending, (sent, pending, result)
+
+
+def check_grading_limits():
+    """Charges above the reservation stop grading, and used-up tries never strand replies that are already saved."""
+    with short_study() as world:
+        world.sol_input = 60_000
+        code, result = world.launch("study")
+        assert code == 1 and result["reason"] == "charge_above_reservation" and not list(world.stage.glob("graded-*"))
+        assert Decimal(result["sol_usd"]) == (60_000 * Decimal("16.8") + 200 * 18) / 1_000_000
+        assert world.launch("study")[1]["reason"] == "diagnosis_required"
+    with short_study() as world:
+        assert world.launch("study")[0] == 0
+        asked = world.sol_calls
+        for name in ("aggregate.json", "score-01.json"):
+            (world.stage / name).unlink()
+        for number in range(2, study.MAX_TRIES + 1):
+            (world.stage / f"grading-01-try-{number}").mkdir(mode=0o700)
+        assert world.launch("study")[0] == 0 and world.sol_calls == asked
+        for name in ("aggregate.json", "score-01.json", "graded-01-B.txt"):
+            (world.stage / name).unlink()
+        study.write_new(world.stage / "grading-01-try-1" / "diagnosis.json", {"cause": "host"})
+        assert world.launch("study")[1]["reason"] == "grading_tries_exhausted" and world.sol_calls == asked
+
+
+def check_launcher():
+    """Changed grader code never runs, and a host problem stops the launch before the worker or any request."""
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+        root = Path(scratch)
+        copy, marker = root / "qualifier", root / "executed"
+        shutil.copytree(launcher.QUALIFIER, copy)
+        code = copy / "run_qualification.py"
+        code.chmod(0o600)
+        code.write_text(f"open({str(marker)!r}, 'w').close()\n" + code.read_text())
+        with patch.object(launcher, "QUALIFIER", copy):
+            assert refuses(lambda: launcher.verify(PIN)) and not marker.exists()
+
+        locked = root / "locked"
+        locked.mkdir(mode=0o500)
+        real, runs = launcher.subprocess.run, root / "runs"
+        missing = lambda command, **options: real(["false"] if command[0] == "docker" else command, **options)
+        for name, change in (("scratch", patch.object(study, "SCRATCH", locked)), ("image", patch.object(launcher.subprocess, "run", missing))):
+            with change, patch.object(launcher, "RUNS", runs), patch.object(os, "posix_spawn") as spawn:
+                try:
+                    launcher.start("qualification", PIN, ("fixture", SECRET))
+                except (OSError, ValueError):
+                    pass
+                else:
+                    raise AssertionError(name)
+                spawn.assert_not_called()
+                assert not list(runs.iterdir()), name
+        with patch.object(launcher, "RUNS", runs):
+            launcher.check_host()
+        assert not list(runs.iterdir())
+
+
+def check_bindings():
+    """A swapped packet, score or slot is refused instead of being analyzed."""
+    for name, reason in (("packets.json", "packet_mismatch"), ("score-01.json", "score_mismatch"), ("slot-01.json", "packet_mismatch")):
+        with short_study() as world:
+            assert world.launch("study")[0] == 0
+            (world.stage / "aggregate.json").unlink()
+            path = world.stage / name
+            data = json.loads(path.read_bytes())
+            if name == "packets.json":
+                data["traces"][0], data["traces"][1] = data["traces"][1], data["traces"][0]
+            elif name == "score-01.json":
+                data["rows"][0]["outcome"], data["rows"][0]["arm"] = "before", "b"
+            else:
+                data["facts"]["changed_files"] = 0
+            path.write_text(json.dumps(data))
+            code, result = world.launch("study")
+            assert code == 1 and result["reason"] == reason, result
 
 
 def check_grader_faults():
@@ -643,15 +777,8 @@ def check_replay():
         world.replay = True
         code, result = world.launch("qualification")
         assert code == 1 and (result["reason"], result["slots_sealed"]) == ("response_replay", 1), result
-    with (tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch,
-          patch.object(study, "run_slot", quick_slot), patch.object(outcomes, "PAIRS", 1),
-          patch.object(outcomes, "MIN_COMPLETE_PAIRS", 1), patch.dict(study.DIRECTIONS, study=(study.FORWARD,))):
-        os.chmod(scratch, 0o700)
-        world = World(Path(scratch))
-        world.total, world.sol_faults = 4, {2, 3}
-        gate = world.runs / f"{launcher.ROOT.name}-qualification"
-        gate.mkdir(mode=0o700)
-        (gate / "aggregate.json").write_text(json.dumps({"manifest": PIN, "passed": True}))
+    with short_study() as world:
+        world.sol_faults = {2, 3}
         code, result = world.launch("study")
         assert code == 1 and result["reason"] == "transport"
         world.replay = True
@@ -688,6 +815,13 @@ def check_hard_stops():
         assert code == 0 and result["slots_sealed"] == 8, result
     with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
         os.chmod(scratch, 0o700)
+        world = World(Path(scratch))
+        used_up = lambda stage, kind: Decimal("5") if kind == "luna" and len(list(stage.glob("slot-??.json"))) == 3 else Decimal(0)
+        with patch.object(study, "run_slot", quick_slot), patch.object(study, "spent", used_up):
+            code, result = world.launch("qualification")
+        assert code == 1 and (result["reason"], result["slots_sealed"]) == ("luna_budget", 3), result
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+        os.chmod(scratch, 0o700)
         world, real = World(Path(scratch)), azure_gate.publish
 
         def full_disk(path, raw):
@@ -714,7 +848,8 @@ def check_hard_stops():
 
 
 if __name__ == "__main__":
-    for check in (check_registry, check_ordering_and_outcomes, check_binding, check_analysis, check_slots, check_power_loss, check_bindings, check_grader_faults, check_replay, check_hard_stops, check_protocol):
+    for check in (check_registry, check_ordering_and_outcomes, check_binding, check_analysis, check_slots, check_launcher, check_power_loss, check_durable_folders, check_bindings, check_grading_limits,
+                  check_grader_faults, check_replay, check_hard_stops, check_protocol):
         began = time.monotonic()
         detail = check()
         print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if detail else ""), flush=True)

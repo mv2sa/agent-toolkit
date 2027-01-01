@@ -7,7 +7,7 @@ import secrets
 from pathlib import Path
 
 from azure_gate import publish
-from grader_request import QUALIFICATION, QUALIFICATION_PIN, prepare
+from grader_request import prepare
 from normalize import normalize
 from outcomes import classify
 from slots import TASK_KIND, TOO_LONG
@@ -105,8 +105,6 @@ def settle(votes):
 
 def score_block(slots, traces, approved, resource, request, code, saved):
     """Ask two or three graders. `saved(role)` names the file that keeps each accepted reply, so none is asked twice."""
-    launch = runpy.run_path(str(QUALIFICATION / "run_qualification.py"))
-    launch["verify_release"](QUALIFICATION_PIN)
     batch = open_batch(traces, code)
     judgments, votes = {}, [[] for _ in slots]
 

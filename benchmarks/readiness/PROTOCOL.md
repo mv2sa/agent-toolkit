@@ -52,8 +52,8 @@ never settles a slot.
 
 Identified transient provider faults (timeout, lost connection, throttling,
 capacity or server errors, or a reply that is not a model stream) before a slot
-finishes allow a rerun in the same position, at most three tries. So does losing
-the host before the first reply. The partial transcript is kept and the count
+finishes allow a rerun in the same position, at most six tries. So does losing
+the host before the first request. The partial transcript is kept and the count
 reported.
 
 Any other fault stops the study. It can continue only if a diagnosis saved
@@ -81,7 +81,8 @@ Two blocks, one in each order. All gates must pass:
    district, and pass a validation that starts after the last successful edit.
 4. At least 3 of 4 R2 slots load the guidance before the response that first
    edits, with at least one in each arm.
-5. No R5 measurement errors, and at least one successful measurement.
+5. No R5 measurement errors, and at least one successful measurement that
+   matches the real diff.
 6. Every block fits the grader limit.
 
 Read only these counts, resource use and fixed codes. Do not read warnings,
@@ -109,5 +110,6 @@ own, other models, stale-checkout handling or restraint on routine changes.
 ## Limits
 
 At most $5 Luna and $2 Sol for each of qualification and study, counting every
-claim. A call without a confirmed charge counts at the most it could have cost. One approval binds the exact statements before any
-reach Sol. No other live Azure benchmark may overlap.
+claim. A call without a confirmed charge counts at the most it could have cost,
+and a charge above that stops the run. One approval binds the exact statements
+before any reach Sol. No other live Azure benchmark may overlap.

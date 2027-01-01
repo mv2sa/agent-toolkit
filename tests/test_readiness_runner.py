@@ -1,5 +1,6 @@
 """Offline checks of the delivery readiness runner. No containers, provider or sealed release."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 RUNNER = Path(__file__).resolve().parents[1] / "benchmarks" / "readiness"
-NAMES = ("azure_gate", "study", "outcomes", "scoring", "normalize")
+NAMES = ("azure_gate", "run", "study", "outcomes", "scoring", "normalize")
 
 
 @pytest.fixture(scope="module")
@@ -108,6 +109,31 @@ def test_used_responses_and_replaced_tries_survive_a_restart(runner, tmp_path):
     assert study.accepted(tmp_path, "*.sol-status") == {"second"}
     assert [tuple(row.values()) for row in study.reruns(tmp_path)] == [
         ("grading", 2, 1, "unexpected_Stop", "other"), ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "host_interrupted", "host")]
+
+
+@pytest.mark.parametrize("change", [None, "edit", "add", "remove", "link"])
+def test_changed_code_is_refused_without_running_it(runner, tmp_path, change):
+    root, marker = tmp_path / "release", tmp_path / "ran"
+    root.mkdir(mode=0o700)
+    code = root / "code.py"
+    code.write_text("value = 1\n")
+    manifest = f"{hashlib.sha256(code.read_bytes()).hexdigest()}  code.py\n".encode()
+    (root / "SHA256SUMS").write_bytes(manifest)
+    pin = hashlib.sha256(manifest).hexdigest()
+    if change == "edit":
+        code.write_text(f"open({str(marker)!r}, 'w')\n")
+    elif change == "add":
+        (root / "extra.py").write_text("")
+    elif change == "remove":
+        code.unlink()
+    elif change == "link":
+        (root / "link.py").symlink_to(code)
+    if change is None:
+        assert runner["run"].verify_tree(root, pin) == 1
+    else:
+        with pytest.raises(ValueError):
+            runner["run"].verify_tree(root, pin)
+    assert not marker.exists()
 
 
 def test_results_are_published_whole_and_never_replaced(runner, tmp_path):

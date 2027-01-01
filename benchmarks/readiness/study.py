@@ -9,7 +9,7 @@ from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 
-from azure_gate import HTTP_REASONS, PROPOSED_CAP, publish
+from azure_gate import HTTP_REASONS, PROPOSED_CAP, make_directory, publish
 from human_review import ReviewStop, reviewed_projection
 from outcomes import analyze, qualify
 from slots import INVALID_SLOT, SlotStop, run_slot
@@ -23,12 +23,12 @@ DIRECTIONS = {
     "qualification": (FORWARD, REVERSE),
     "study": tuple(FORWARD if letter == "F" else REVERSE for letter in "RFRFRRRFFFFR"),
 }
-MAX_TRIES = 3
-GRADING_TRIES = 6
+MAX_TRIES = 6
 TRIES_PER_LAUNCH = 2
 RETRY_SECONDS = 90
 GRADING_RETRY_SECONDS = 600
 SOL_SECONDS = 150
+SCRATCH = Path("/var/tmp")
 # Faults on the provider side before a slot or grader reply finished. Nothing about the agent's behavior is a reason to rerun.
 PROVIDER_FAULTS = {
     "timeout", "transport", "http_rate_limited", "http_server_error", "unexpected_http_envelope",
@@ -89,7 +89,7 @@ def check_earlier(folders, unresolved, causes):
     """A rerun needs a recorded transient fault, or a written diagnosis with an allowed cause beside it."""
     for folder in folders:
         stop, diagnosis = folder / "stop.json", folder / "diagnosis.json"
-        # With no recorded stop the host went down. That is only harmless if no reply was left unresolved.
+        # With no recorded stop the host went down. That is only harmless if no request was left unresolved.
         if read(stop)["reason"] in PROVIDER_FAULTS if stop.exists() else not unresolved(folder):
             continue
         if not diagnosis.exists() or read(diagnosis).get("cause") not in causes:
@@ -128,7 +128,7 @@ def capture(stage, mode, resource, key, alias, code, witness):
         if sealed.exists():
             continue
         check_earlier(stage.glob(f"slot-{index:02d}-try-*"),
-                      lambda folder: any(folder.glob("transcript/*-response.sse")), ("provider", "host"))
+                      lambda folder: any(folder.glob("*.claim")), ("provider", "host"))
         tries = 0
         for number in range(1, MAX_TRIES + 1):
             folder = stage / f"slot-{index:02d}-try-{number}"
@@ -141,8 +141,8 @@ def capture(stage, mode, resource, key, alias, code, witness):
             ledger = Ledger(folder, cap)
             ledger.responses = seen
             transcript = folder / "transcript"
-            transcript.mkdir(mode=0o700)
-            with tempfile.TemporaryDirectory(prefix="readiness-slot-", dir="/tmp/opencode") as scratch:
+            make_directory(transcript)
+            with tempfile.TemporaryDirectory(prefix="readiness-slot-", dir=SCRATCH) as scratch:
                 sockets = Path(scratch) / "broker"
                 sockets.mkdir(mode=0o700)
                 try:
@@ -259,7 +259,7 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
     seen = accepted(stage, "*.sol-status")
 
     def transport(folder):
-        folder.mkdir(mode=0o700)
+        make_directory(folder)
         exchange = AzureExchange(folder / "requests", resource, key)
 
         def request(role, url, body, bound):
@@ -274,12 +274,13 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
                 raise StudyStop(grader_fault(error)) from None
             write_new(folder / f"{role}-response.json", raw)
             text, response_id, usage = decode_response(raw, models)
+            cost = quote(usage["input_tokens"], usage["output_tokens"])
+            write_new(folder / f"{role}.sol-status", {"usage": usage, "maximum_usd": str(cost), "response_id": response_id})
+            if cost > bound:
+                raise StudyStop("charge_above_reservation")
             if response_id in seen or usage["input_tokens"] > INPUT_LIMIT or usage["output_tokens"] > OUTPUT_LIMIT:
                 raise StudyStop("sol_response")
             seen.add(response_id)
-            write_new(folder / f"{role}.sol-status",
-                      {"usage": usage, "maximum_usd": str(quote(usage["input_tokens"], usage["output_tokens"])),
-                       "response_id": response_id})
             return unpack(text)
 
         return request
@@ -294,10 +295,13 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
             return stage / f"graded-{block:02d}-{role}.txt"
 
         def unresolved(folder):
-            return any(not saved(path.name[0]).exists() for path in folder.glob("?-response.json"))
+            return any(not saved(claim.stem).exists() for claim in folder.glob("*.sol-claim"))
+
+        def no_tries(*_):
+            raise StudyStop("grading_tries_exhausted")
 
         check_earlier(stage.glob(f"grading-{block:02d}-try-*"), unresolved, ("provider", "host", "grader"))
-        folders = [folder for number in range(1, GRADING_TRIES + 1)
+        folders = [folder for number in range(1, MAX_TRIES + 1)
                    if not (folder := stage / f"grading-{block:02d}-try-{number}").exists()][:TRIES_PER_LAUNCH]
         for attempt, folder in enumerate(folders, 1):
             try:
@@ -310,7 +314,8 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
                     raise StudyStop(reason) from None
                 time.sleep(GRADING_RETRY_SECONDS)
         else:
-            raise StudyStop("grading_tries_exhausted")
+            # Every reply may already be saved, with only the score missing.
+            rows = score_block(slots[members], traces[members], approved, resource, no_tries, code, saved)
         for slot, row in zip(slots[members], rows, strict=True):
             row.update(slot=slot["slot"], slot_sha256=digest_file(stage / f"slot-{slot['slot']:02d}.json"))
         write_new(sealed, {"block": block, "rows": rows})

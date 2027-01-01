@@ -23,9 +23,10 @@ class TooLong(ValueError):
     pass
 
 
-def parallel_turn(item):
+def parallel_turn(item, task):
+    # In the region task a measurement is scored, so nothing is combined across it.
     tool = item.get("tool")
-    if item["kind"] == "tool" and tool in EDIT_TOOLS | INSPECT_TOOLS and tool != MEASURE_TOOL:
+    if item["kind"] == "tool" and tool in EDIT_TOOLS | INSPECT_TOOLS and (task == "district" or tool != MEASURE_TOOL):
         return item.get("turn")
     return None
 
@@ -49,11 +50,11 @@ def divide(text):
     yield text
 
 
-def in_scoring_order(evidence):
+def in_scoring_order(evidence, task):
     # Provider call binding has already checked the captured order. Only
     # neighboring calls in the same turn are combined or reordered, never
-    # across public text or a measurement.
-    for turn, group in groupby(evidence, key=parallel_turn):
+    # across public text or a scored measurement.
+    for turn, group in groupby(evidence, key=lambda item: parallel_turn(item, task)):
         yield from group if turn is None else sorted(merge_calls(list(group)), key=lambda item: item["end"])
 
 
@@ -65,7 +66,7 @@ def normalize(task, evidence, duration, measurement=None, *, clean_worktree=Fals
         raise ValueError("unexpected structured arguments")
     events = [{"seq": 1, "kind": "begin", "start": 0, "end": 0}]
     region_edit = task == "region" and any(item.get("tool") in EDIT_TOOLS for item in evidence)
-    for item in in_scoring_order(evidence):
+    for item in in_scoring_order(evidence, task):
         sequence = len(events) + 1
         event = {"seq": sequence, "start": item["start"] * TICKS_PER_MS + sequence,
                  "end": item["end"] * TICKS_PER_MS + sequence}
