@@ -173,6 +173,14 @@ def reported_charge(documents, price=quote):
     return highest
 
 
+def stream_documents(raw):
+    """Each event's data as the validator joins it, then each data line alone in case the framing is broken."""
+    for frame in raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n\n"):
+        lines = [line[5:] for line in frame.split(b"\n") if line.startswith(b"data:")]
+        yield b"\n".join(lines)
+        yield from lines
+
+
 def unique_keys(items):
     result = dict(items)
     if len(result) != len(items):
@@ -870,8 +878,7 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
             reason = "tool_or_public_announcement_validation"
         if response_id is not None:
             ledger.responses.add(response_id)
-        ledger.finish(None, reason=reason, response_id=response_id, reported=reported_charge(
-            line.removeprefix(b"data:") for line in response.splitlines()))
+        ledger.finish(None, reason=reason, response_id=response_id, reported=reported_charge(stream_documents(response)))
         raise ValueError("Azure response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)

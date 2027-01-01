@@ -147,9 +147,9 @@ def test_used_responses_and_replaced_tries_survive_a_restart(runner, tmp_path):
             study.write_new(tmp_path / name / "diagnosis.json", {"cause": cause, "evidence": "private words"})
     study.write_new(tmp_path / "slot-06-try-3/1.1.status", {"status": "received", "response_id": "first"})
     study.write_new(tmp_path / "slot-06-try-1/1.1.status", {"status": "unreconciled", "reason": "timeout"})
-    study.write_new(tmp_path / "grading-02-try-1/A.sol-status", {"response_id": "second"})
+    study.write_new(tmp_path / "grading-02-try-1/A.sol-received", {"response_id": "second"})
     assert study.accepted(tmp_path, "*.status") == {"first"}
-    assert study.accepted(tmp_path, "*.sol-status") == {"second"}
+    assert study.accepted(tmp_path, "*.sol-received") == {"second"}
     assert [tuple(row.values()) for row in study.reruns(tmp_path)] == [
         ("grading", 2, 1, "unexpected_Stop", "other"), ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "host_interrupted", "host")]
 

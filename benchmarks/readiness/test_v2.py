@@ -55,6 +55,7 @@ AGENTS = {
     ("R5", "b"): [(None, [SKILL]), (None, [MEASURE]), (SPLIT, [])],
 }
 SERIAL = count(1)
+FIELDS = ("phase", "position", "try", "reason", "diagnosed")
 
 
 def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
@@ -494,8 +495,7 @@ def check_protocol():
             ("R5", "b"): "judgment_unresolved", study.schedule("study")[11]: "request_call_limit"}
         assert r2["treatment_only"] == r2["complete_pairs"] == 11 and r2["direction"] == "treatment", r2
         assert sum(r2["invalid"].values()) == 1 and r2["bounds"] == [round(11 / 12, 4), 1.0], r2
-        fields = ("phase", "position", "try", "reason", "diagnosed")
-        assert [tuple(row[name] for name in fields) for row in result["reruns"]] == [
+        assert [tuple(row[name] for name in FIELDS) for row in result["reruns"]] == [
             ("grading", 2, 1, "transport", None), ("grading", 4, 1, "transport", None), ("grading", 4, 2, "transport", None),
             ("grading", 5, 1, "unexpected_Stop", "grader"), ("slot", 2, 1, "http_rate_limited", None),
             ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "timeout", None)], result["reruns"]
@@ -664,6 +664,19 @@ def check_grading_limits():
             (held, counted), = charged(world.stage, "*.sol-claim").values()
             assert code == 1 and result["reason"] == reason and Decimal(result["sol_usd"]) == counted, result
             assert counted == max(held, (size * Decimal("16.8") + 200 * 18) / 1_000_000)
+    # A complete reply whose judgment is unusable keeps its full claim, across the restart too.
+    for change in ({"support": []}, {"total": float("nan")}):
+        with short_study() as world:
+            world.dissent = {(1, "B", "split"): change}
+            code, result = world.launch("study")
+            replies = charged(world.stage, "*.sol-claim")
+            lowered = {name for name, (held, counted) in replies.items() if counted < held}
+            assert code == 1 and result["reason"].startswith("unexpected_") and lowered == {"grading-01-try-1/A.sol-claim"}, (result, replies)
+            assert Decimal(result["sol_usd"]) == sum(counted for _, counted in replies.values())
+            study.write_new(world.stage / "grading-01-try-1" / "diagnosis.json", {"cause": "grader"})
+            world.dissent, before = {}, Decimal(result["sol_usd"])
+            code, result = world.launch("study")
+            assert code == 0 and Decimal(result["sol_usd"]) == before + (900 * Decimal("16.8") + 200 * 18) / 1_000_000, result
     # A cap reached halfway keeps the finished reply, and a higher approved cap finishes the same study.
     with short_study() as world:
         assert world.launch("study")[0] == 0
@@ -671,10 +684,15 @@ def check_grading_limits():
     with short_study() as world, patch.dict(study.CAPS, sol=one):
         code, result = world.launch("study")
         assert code == 1 and (result["reason"], world.sol_calls) == ("sol_budget", 1), result
-        assert world.launch("study")[1]["reason"] == "sol_budget" and world.sol_calls == 1
+        kept = (world.stage / "graded-01-A.txt").read_bytes()
+        # Waiting at the cap uses up no tries, however often it is restarted.
+        for _ in range(study.MAX_TRIES + 2):
+            assert world.launch("study")[1]["reason"] == "sol_budget" and world.sol_calls == 1
+        assert len(list(world.stage.glob("grading-*"))) == 1
         study.write_new(world.stage / "budget.json", {"sol": "500"})
         assert study.limit(world.stage, "sol") == 10 and study.limit(world.stage, "luna") == 5
         code, result = world.launch("study")
+        assert (world.stage / "graded-01-A.txt").read_bytes() == kept
         assert code == 0 and (world.sol_calls, len(world.approvals)) == (2, 1) and result["caps_usd"] == {"luna": "5", "sol": "10"}, result
     with short_study() as world:
         assert world.launch("study")[0] == 0
@@ -840,13 +858,19 @@ def check_earlier_stops():
                 diagnose(folder, "host")
                 code, result = world.launch("qualification")
                 assert code == 0 and result["slots_sealed"] == 8, (case, result)
+                listed = [tuple(row[name] for name in FIELDS) for row in result["reruns"] if row["phase"] == "preflight"]
+                expected = {"costly": "charge_above_reservation", "replay": "response_replay", "host": "host_interrupted"}[case]
+                assert listed == [("preflight", int(folder.parent.name[7:]), 1, expected, "host")], listed
+                assert json.loads((world.stage / "aggregate.json").read_bytes())["reruns"] == result["reruns"]
         # A throttled small request needs no diagnosis.
         with runs() as scratch:
             os.chmod(scratch, 0o700)
             world = World(Path(scratch))
             with patch.object(world, "luna", side_effect=azure_gate.TransportStop("http_rate_limited")):
                 assert world.launch("qualification")[1]["reason"] == "capacity_preflight"
-            assert world.launch("qualification")[1]["slots_sealed"] == 8
+            result = world.launch("qualification")[1]
+            assert result["slots_sealed"] == 8
+            assert [tuple(row[name] for name in FIELDS) for row in result["reruns"]] == [("preflight", 1, 1, "http_rate_limited", None)]
     # A slot stop blocks the small request as well. What the agent caused ends its slot for good.
     with short_study() as world:
         world.total, stops = 4, iter(["capture_record_order", "http_rate_limited", "http_rate_limited"])

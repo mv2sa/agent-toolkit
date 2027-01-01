@@ -538,7 +538,14 @@ class AzureGate(unittest.TestCase):
         start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []})
         failed = lambda usage: start + frame("response.failed", 1, response={
             "id": "resp_fixture", "model": gate.SERVING_MODELS[1], "error": {"code": "server_error"}, "usage": usage})
+        # One event may spread its JSON over several data lines, with any line ending.
+        spread = completion(usage=high).replace(b', "usage"', b',\ndata: "usage"')
+        self.assertEqual(spread.count(b"\ndata: \"usage\""), 1)
+        over = (gate.quote(90_000, 15), "charge_above_reservation")
         for label, stream, observe, replayed, charge, reason in (
+            ("announcement, high over two lines", spread, reject, False, *over),
+            ("announcement, high over two lines, CRLF", spread.replace(b"\n", b"\r\n"), reject, False, *over),
+            ("broken framing, high", failed(high).replace(b"\n\n", b"\n"), None, False, *over),
             ("announcement, low", completion(usage=low), reject, False, None, "tool_or_public_announcement_validation"),
             ("announcement, high", completion(usage=high), reject, False, gate.quote(90_000, 15), "charge_above_reservation"),
             ("replay, low", completion(usage=low), None, True, None, "response_replay"),

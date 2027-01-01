@@ -88,17 +88,28 @@ def diagnosed(folder):
     return read(path).get("cause") if path.exists() else None
 
 
+def listed_cause(folder):
+    cause = diagnosed(folder)
+    return cause if cause in (None, "provider", "host", "grader", "agent") else "other"
+
+
 def reruns(stage):
-    """Every try that stopped early: where, its fixed stop code and the diagnosed cause. Never any text."""
+    """Every early stop: where, its fixed stop code and the diagnosed cause. Never any text."""
     rows = []
+    for folder in sorted(stage.glob("launch-*/capacity"), key=lambda path: int(path.parent.name[7:])):
+        receipt = folder / "aggregate.json"
+        reason = read(receipt)["reason"] if receipt.exists() else "host_interrupted"
+        if reason != "rate_headroom_attested":
+            rows.append({"phase": "preflight", "position": int(folder.parent.name[7:]), "try": 1,
+                         "reason": reason, "diagnosed": listed_cause(folder)})
     for folder in sorted(stage.glob("*-try-*")):
         phase, position, _, number = folder.name.split("-")
-        stop, cause = folder / "stop.json", diagnosed(folder)
+        stop = folder / "stop.json"
         if not stop.exists() and not (stage / f"{phase}-{position}-try-{int(number) + 1}").exists():
             continue
         rows.append({"phase": phase, "position": int(position), "try": int(number),
                      "reason": read(stop)["reason"] if stop.exists() else "host_interrupted",
-                     "diagnosed": cause if cause in (None, "provider", "host", "grader", "agent") else "other"})
+                     "diagnosed": listed_cause(folder)})
     return rows
 
 
@@ -301,15 +312,18 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
     from grader_request import INPUT_LIMIT, OUTPUT_LIMIT, quote
     from scoring import score_block
 
-    seen = accepted(stage, "*.sol-status")
+    seen = accepted(stage, "*.sol-received")
 
     def transport(folder):
-        make_directory(folder)
-        exchange = AzureExchange(folder / "requests", resource, key)
+        exchange = None
 
         def request(role, url, body, bound):
+            nonlocal exchange
             if spent(stage, "sol") + bound > limit(stage, "sol"):
                 raise StudyStop("sol_budget")
+            if exchange is None:
+                make_directory(folder)
+                exchange = AzureExchange(folder / "requests", resource, key)
             write_new(folder / f"{role}.sol-claim", {"maximum_usd": str(bound)})
             write_new(folder / f"{role}-request.json", body)
             try:
@@ -323,13 +337,12 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
                 write_new(status, {"maximum_usd": str(charge)})
                 raise StudyStop("charge_above_reservation")
             text, response_id, usage = decode_response(raw, models)
-            # A reply that is refused here or above keeps its full claim.
             if response_id in seen or usage["input_tokens"] > INPUT_LIMIT or usage["output_tokens"] > OUTPUT_LIMIT:
                 raise StudyStop("sol_response")
-            write_new(status, {"usage": usage, "maximum_usd": str(quote(usage["input_tokens"], usage["output_tokens"])),
-                               "response_id": response_id})
+            write_new(folder / f"{role}.sol-received", {"response_id": response_id})
             seen.add(response_id)
-            return unpack(text)
+            # The full claim counts until the judgment itself is accepted and saved.
+            return unpack(text), lambda: write_new(status, {"usage": usage, "maximum_usd": str(charge)})
 
         return request
 
@@ -357,6 +370,11 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
                 break
             except Exception as error:
                 reason = str(error) if isinstance(error, StudyStop) else f"unexpected_{type(error).__name__}"
+                if not folder.exists():
+                    # Reaching the cap before anything was asked is not a try.
+                    if reason == "sol_budget":
+                        raise
+                    make_directory(folder)
                 write_new(folder / "stop.json", {"reason": reason})
                 if reason not in PROVIDER_FAULTS or attempt == len(folders):
                     raise StudyStop(reason) from None

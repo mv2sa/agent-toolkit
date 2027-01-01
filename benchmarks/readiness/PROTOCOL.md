@@ -63,7 +63,8 @@ The diagnosis is made without reading any other slot. A provider or host cause
 allows a rerun. If the agent caused the stop, for example with a malformed tool
 call, the slot is invalid, never replaced, and shown to graders as empty. A
 harness cause needs a new release. The result lists every early stop with its
-position, stop code and diagnosed cause.
+position, or its launch number for the small check, its stop code and its
+diagnosed cause.
 
 Restarting continues from the first unsealed slot. Sealed slots and scores are
 never rerun. Each accepted grader reply is saved at once and never asked for
@@ -114,7 +115,8 @@ own, other models, stale-checkout handling or restraint on routine changes.
 ## Limits
 
 At most $5 Luna and $2 Sol for each of qualification and study, counting every
-claim. A call counts at the most it could have cost until its reply is accepted.
+claim. A call counts at the most it could have cost until its reply is accepted,
+which for a grader means its judgment is valid and saved.
 A higher reported charge always counts, even in a refused reply, and stops the
 run. If a cap stops the run, the owner can approve a higher one, up to $10 each,
 recorded beside the run and in the result. It can only finish the same slots and

@@ -104,7 +104,10 @@ def settle(votes):
 
 
 def score_block(slots, traces, approved, resource, request, code, saved):
-    """Ask two or three graders. `saved(role)` names the file that keeps each accepted reply, so none is asked twice."""
+    """Ask two or three graders. `saved(role)` names the file that keeps each accepted reply, so none is asked twice.
+
+    `request` returns the reply and a function to call once that reply is safely saved.
+    """
     batch = open_batch(traces, code)
     judgments, votes = {}, [[] for _ in slots]
 
@@ -114,10 +117,11 @@ def score_block(slots, traces, approved, resource, request, code, saved):
         else:
             deck = batch.packets(role)
             url, body, bound = prepare(resource, deck, approved=approved_subset(approved, traces), mapping=batch.maps[role])
-            rows = request(role, url, body, bound)
+            rows, accept = request(role, url, body, bound)
             batch.submit(role, deck, rows, code["seal"](batch.keys[role], role, [code["digest"](deck), rows]))
             batch._open(role)
             publish(saved(role), ascii(vars(batch)).encode("ascii"))
+            accept()
         judgments[role] = batch._open(role)
         for slot, trace, cast in zip(slots, traces, votes, strict=True):
             grade = judgments[role][trace["trace"]]
