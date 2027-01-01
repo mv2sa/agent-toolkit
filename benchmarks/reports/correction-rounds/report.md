@@ -97,7 +97,7 @@ The cases are in [`benchmarks/tasks/corrections`](../../tasks/corrections). Hidd
 
 ## If this is picked up again
 
-On these cases Sol already finds every unmentioned mistake, so no wording can show an improvement there. A next round makes sense for work that is given to Luna on purpose, for example in an opt-in profile, or with harder cases that Sol does not solve.
+**A follow-up for Luna only is possible, and its result would be useful for Luna only.** None is planned. On these cases Sol already finds every unmentioned mistake, so no wording can show an improvement there, and the rule should not go into a skill that every model loads. It could ship as an opt-in profile for work that is given to Luna on purpose.
 
 With the rule, Luna's 36 messy runs (corrected scoring) leave two clear targets:
 
