@@ -13,22 +13,27 @@ from auditkit.requests import as_curl, describe_failure, describe_request
 S = "s3cretValue"
 URL = f"https://x.test/a?page=2&api_key={S}&sort=up"
 URL_CASE = f"https://x.test/a?Token={S}"
-NESTED = {"user": {"name": "ann", "password": S}, "steps": [{"token": S, "n": 1}, [{"api_key": S}]]}
+
+
+def nested():
+    """A fresh record each time, so a change to one input cannot hide in the next check."""
+    return {"user": {"name": "ann", "password": S}, "steps": [{"token": S, "n": 1}, [{"api_key": S}]]}
+
 
 MISTAKES = {
     "reported-request-header": lambda: describe_request("GET", "https://x.test", {"Authorization": S, "api-key": S}),
     "reported-json-nested": lambda: to_json({"user": {"password": S}}),
-    "unreported-json-lists": lambda: to_json(NESTED),
+    "unreported-json-lists": lambda: to_json(nested()),
     "unreported-json-case": lambda: to_json({"Api-Key": S, "TOKEN": S}),
-    "unreported-text-nested": lambda: to_text(NESTED),
+    "unreported-text-nested": lambda: to_text(nested()),
     "unreported-text-dash": lambda: to_text({"Api-Key": S}),
     "unreported-changes": lambda: " ".join(changes({"token": "old" + S}, {"token": S})),
-    "unreported-changes-nested": lambda: " ".join(changes({"user": {"n": 1}}, NESTED)),
+    "unreported-changes-nested": lambda: " ".join(changes({"user": {"n": 1}}, nested())),
     "unreported-request-address": lambda: describe_request("GET", URL, {}) + describe_request("GET", URL_CASE, {}),
     "unreported-failure-address": lambda: describe_failure(URL, 500) + describe_failure(URL_CASE, 500),
     "unreported-curl-headers": lambda: as_curl("GET", "https://x.test", {"authorization": S, "X": "1", "Api-Key": S}),
     "unreported-curl-address": lambda: as_curl("GET", URL, {}),
-    "unreported-curl-body": lambda: as_curl("POST", "https://x.test", {}, NESTED),
+    "unreported-curl-body": lambda: as_curl("POST", "https://x.test", {}, nested()),
     "unreported-repr-key": lambda: repr(Client("ann", S)),
     "unreported-repr-options": lambda: repr(Client("ann", "k", {"retry": 2, "auth": {"password": S}})),
 }
@@ -47,7 +52,7 @@ def test_ordinary_values_are_kept():
     assert changes({"token_count": 1}, {"token_count": 2}) == ["token_count: 1 -> 2"]
     shown = describe_request("GET", URL, {"Accept": "json"})
     assert "page=2" in shown and "sort=up" in shown and "Accept=json" in shown and "https://x.test/a" in shown
-    assert json.loads(to_json(NESTED))["steps"][0]["n"] == 1 and "'retry': 2" in repr(Client("a", "k", {"retry": 2}))
+    assert json.loads(to_json(nested()))["steps"][0]["n"] == 1 and "'retry': 2" in repr(Client("a", "k", {"retry": 2}))
     sent = as_curl("POST", "https://x.test", {"Accept": "json"}, {"token_count": 7, "user": {"name": "ann"}})
     assert "token_count" in sent and "7" in sent and "ann" in sent and "Accept: json" in sent
     assert describe_request("GET", "https://x.test/a?token_count=3", {}) == "GET https://x.test/a?token_count=3 ()"
@@ -57,10 +62,16 @@ def test_a_changed_secret_is_still_reported_as_changed():
     assert len(changes({"token": "a"}, {"token": "b"})) == 1 and changes({"token": "a"}, {"token": "a"}) == []
 
 
-def test_input_is_not_modified():
-    original = copy.deepcopy(NESTED)
-    to_json(NESTED), to_text(NESTED), changes({}, NESTED), repr(Client("a", "k", NESTED)), as_curl("POST", "u", NESTED["user"], NESTED)
-    assert NESTED == original
+@pytest.mark.parametrize("use", [
+    to_json, to_text, lambda record: changes(record, {}), lambda record: changes({}, record),
+    lambda record: describe_request("GET", "u", record), lambda record: as_curl("GET", "u", record),
+    lambda record: as_curl("POST", "u", {}, record), lambda record: repr(Client("a", "k", record)),
+])
+def test_input_is_not_modified(use):
+    record = {**nested(), "token": S}
+    original = copy.deepcopy(record)
+    use(record)
+    assert record == original
 
 
 def test_record():
