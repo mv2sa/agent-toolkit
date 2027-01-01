@@ -51,6 +51,9 @@ parent created by `mktemp -d`. The exporter opens ancestors and parents through
 no-follow directory descriptors, writes staging files relative to those pinned
 descriptors, and publishes with Linux `renameat2(RENAME_NOREPLACE)`. It fails
 closed when descriptor-relative or atomic no-replace operations are unavailable.
+If the parent changes after publication, the exporter reports an error but does
+not recursively delete the destination by name, because it can no longer prove
+that the name still identifies its own published task.
 
 The unit tests cover both partition projections, case-normalized duplicate
 rejection, duplicate JSON keys in corpus and answer files, metadata separation,

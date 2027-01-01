@@ -546,13 +546,10 @@ def test_exact_answers():
         _assert_parent_still_pinned(root, parent, parent_fd)
         _rename_directory_no_replace(parent_fd, stage_name, destination_name)
         stage_name = None
-        try:
-            _assert_parent_still_pinned(root, parent, parent_fd)
-        except CorpusError:
-            os.close(stage_fd)
-            stage_fd = None
-            _remove_tree_at(parent_fd, destination_name)
-            raise
+        # Publication relinquishes our staging name. Never remove the
+        # destination by name after this point: another operation may have
+        # replaced it, so a failed post-publication check must preserve it.
+        _assert_parent_still_pinned(root, parent, parent_fd)
         return len(selected)
     except FileExistsError:
         if stage_fd is not None:

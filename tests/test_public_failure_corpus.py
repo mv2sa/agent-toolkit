@@ -268,7 +268,7 @@ def test_export_parent_replacement_before_staging_fails_and_cleans_pinned_tree(
     assert list(moved_parent.iterdir()) == []
 
 
-def test_export_parent_replacement_before_publication_fails_without_escape(
+def test_export_parent_replacement_during_publication_preserves_competing_directory(
     tmp_path: Path, monkeypatch
 ):
     temp_root = tmp_path / "temporary"
@@ -284,14 +284,20 @@ def test_export_parent_replacement_before_publication_fails_without_escape(
     def replace_then_publish(parent_fd: int, stage_name: str, destination_name: str):
         parent.rename(moved_parent)
         parent.symlink_to(outside, target_is_directory=True)
-        return original_publish(parent_fd, stage_name, destination_name)
+        original_publish(parent_fd, stage_name, destination_name)
+        published = moved_parent / destination_name
+        shutil.rmtree(published)
+        competitor = moved_parent / destination_name
+        competitor.mkdir(mode=0o700)
+        (competitor / "sentinel.txt").write_text("keep me", encoding="utf-8")
 
     monkeypatch.setattr(corpus_module, "_rename_directory_no_replace", replace_then_publish)
     with pytest.raises(CorpusError, match="parent changed during export"):
         export_partition("development", parent / "task")
 
     assert list(outside.iterdir()) == []
-    assert list(moved_parent.iterdir()) == []
+    assert sorted(path.name for path in moved_parent.iterdir()) == ["task"]
+    assert (moved_parent / "task/sentinel.txt").read_text(encoding="utf-8") == "keep me"
 
 
 def test_export_cleans_pinned_staging_after_parent_swap_during_write_failure(
