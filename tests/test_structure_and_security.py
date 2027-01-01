@@ -1525,14 +1525,20 @@ def _workflow_run_commands(workflow: str) -> str:
             commands.append(match.group(1))
             if match.group(1)[:1] in ("|", ">"):
                 block_indent = line.index("run:")
-    return "\n".join(commands)
+    return "\n".join(commands).replace("\\\n", " ")
+
+
+def _unrun_test_modules(commands: str, modules: list[str]) -> list[str]:
+    if re.search(r"\bpytest\b.*\s(?:[\w./-]*/)?tests/?(?=\s|$)", commands, re.MULTILINE):
+        return []
+    return [name for name in modules if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", commands)]
 
 
 def test_every_test_module_runs_in_a_workflow():
     workflows = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
     commands = "\n".join(_workflow_run_commands(path.read_text(encoding="utf-8")) for path in workflows)
     modules = sorted(path.name for path in (REPO_ROOT / "tests").glob("test_*.py"))
-    missing = [name for name in modules if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", commands)]
+    missing = _unrun_test_modules(commands, modules)
     assert modules and not missing, f"Test modules no workflow runs: {missing}"
 
     never_run = """on:
@@ -1547,9 +1553,15 @@ jobs:
       - run: true # test_x.py
       - name: test_x.py
 """
-    assert "test_x.py" not in _workflow_run_commands(never_run)
-    assert "test_x.py" in _workflow_run_commands(never_run.replace("true  #", "pytest test_x.py  #"))
-    assert "test_x.py" in _workflow_run_commands(never_run.replace("run: true", "run: pytest test_x.py"))
+    for before, after, unrun in [
+        ("", "", ["test_x.py"]),
+        ("true  #", "pytest -q \\\n            tests/test_x.py  #", []),
+        ("run: true", "run: pytest tests/test_x.py", []),
+        ("run: true", "run: uv run pytest -q ../tests", []),
+        ("run: true", "run: pytest tests/other.py", ["test_x.py"]),
+        ("run: true", "run: ls tests", ["test_x.py"]),
+    ]:
+        assert _unrun_test_modules(_workflow_run_commands(never_run.replace(before, after)), ["test_x.py"]) == unrun
 
 
 def test_independent_hosted_review_policy_parity_and_evidence_fields():
