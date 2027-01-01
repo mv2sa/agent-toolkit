@@ -853,6 +853,9 @@ class CodexRolloutAdapter(ExternalTelemetryAdapter):
         rows: list[dict[str, Any]] = []
         user_turns: list[tuple[int, str]] = []
         zero_tokens = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0}
+        # A finished turn without a readable time cannot be placed in the revision window, so the totals are incomplete.
+        if any(t["outcome"] is not None and t["done"] is None for t in turns.values()):
+            scan_stats["truncated"] = True
         scan_damaged = scan_stats["truncated"] or scan_stats["decode_error"]
         for tid in order:
             t = turns[tid]

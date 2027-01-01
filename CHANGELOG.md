@@ -24,6 +24,8 @@ All notable changes to `mv2sa/agent-toolkit` are documented here.
 
 ### Fixed
 - **Interrupted rollbacks can be resumed.** Stopping `toolkit rollback` partway used to make rollback, install and uninstall all refuse with "ownership drift". Rollback now records its recovery point before changing anything, and the next rollback, install or uninstall finishes it. It stops instead if you changed one of those files in the meantime. An interrupted `attach` can be retried or detached, `detach` no longer leaves stale Git exclude lines, and a partly written backup no longer hides older ones (issue #60).
+- **Codex provenance reports incomplete totals honestly.** A finished turn with an unreadable timestamp was dropped while the record still said `auto_collected`. It is now marked incomplete, as the Antigravity reader already did (issue #60).
+- **Every `toolkit` command reports a refusal as a short message.** `model`, `install`, `attach`, `rollback` and others could print a Python traceback instead. These failures now exit with code 2 (issue #60).
 - **CI now runs every test module.** The locked step names the `tests` folder instead of listing files, so the provenance adapter tests and future modules are no longer skipped (issue #60).
 
 ## [1.3.0] - 2026-12-17
