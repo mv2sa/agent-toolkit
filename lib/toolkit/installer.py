@@ -1136,12 +1136,12 @@ def _completed_rollback_entries(manifest: dict[str, Any], managed: dict[str, str
     for entry in manifest["entries"]:
         rel = entry["rel_key"]
         target = Path(entry["path"])
-        if rel == "opencode.json":
-            _check_rendered_config_destination(target)
-        elif rel != "__toolkit__/current" and not rel.startswith("__extra__/"):
+        if rel != "__toolkit__/current" and not rel.startswith("__extra__/"):
             if _matches_snapshot(target, entry):
                 continue
-            if os.path.lexists(target) and rel not in managed:
+            if rel == "opencode.json":
+                _check_rendered_config_destination(target)
+            elif os.path.lexists(target) and rel not in managed:
                 raise RuntimeError(f"Rollback will not overwrite an unowned path: {target}")
         entries.append(entry)
     return entries
@@ -1411,6 +1411,8 @@ def _attach_profile_unlocked(
     # An interrupted attach can leave other links recorded but missing. They are recreated below if that is possible.
     missing = {rel: rec for rel, rec in owned_paths.items() if rel not in planned and not os.path.lexists(repo / rel)}
     for rel_posix, record in missing.items():
+        if _git_is_tracked(repo, rel_posix):
+            raise RuntimeError(f"Refusing to overwrite git-tracked path: {repo / rel_posix}")
         if not Path(record["target"]).exists():
             raise RuntimeError(
                 f"{repo / rel_posix} is attached but missing, and the installed release no longer has that skill. "

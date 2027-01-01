@@ -429,6 +429,9 @@ def _interruption_fixture(root: Path, operation: str, extra_backup_paths: tuple[
     commit("v1")
     for rel, text in zip(("AGENTS.md", "opencode.json", "notes.txt", "skills/added/SKILL.md"), _USER_TEXT):
         _write(config / rel, text)
+    if operation == "rollback to linked config":
+        (config / "opencode.json").rename(paths.home / "dotfiles.json")
+        (config / "opencode.json").symlink_to(paths.home / "dotfiles.json")
     for name in ("one", "two"):
         _write(root / "extra" / name, "Backed up.\n")
     _write(checkout / ".git/info/exclude", "my-scratch-folder\n")
@@ -440,6 +443,7 @@ def _interruption_fixture(root: Path, operation: str, extra_backup_paths: tuple[
         )["backup_id"]),
         "rollback": lambda: rollback_toolkit(paths),
         "rollback to first": lambda: rollback_toolkit(paths, backups[0]),
+        "rollback to linked config": lambda: rollback_toolkit(paths, backups[0]),
         "rollback after uninstall": lambda: rollback_toolkit(paths),
         "uninstall": lambda: uninstall_toolkit(paths, detach_all=True),
         "attach": lambda: attach_profile(paths, checkout, "ui"),
@@ -496,6 +500,7 @@ def _observable_state(paths: ToolkitPaths, checkout: Path) -> dict[str, object]:
     ("upgrade", ("upgrade", "rollback", "uninstall")),
     ("rollback", ("rollback", "install", "uninstall")),
     ("rollback to first", ("rollback to first", "rollback", "install", "uninstall")),
+    ("rollback to linked config", ("rollback to linked config", "install", "uninstall")),
     ("rollback after uninstall", ("rollback", "install", "uninstall")),
     ("uninstall", ("uninstall",)),
     ("attach", ("attach", "attach other", "detach", "uninstall")),
@@ -600,6 +605,17 @@ def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(
     assert (config / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v1.\n"
     assert json.loads((config / "opencode.json").read_text(encoding="utf-8"))["version"] == 1
     assert extra.read_text(encoding="utf-8") == "Before.\n"
+
+
+def test_attach_never_recreates_a_link_over_a_tracked_path(tmp_path: Path):
+    paths, checkout, commands = _interruption_fixture(tmp_path, "attach")
+    commands["attach"]()
+    link = checkout / ".opencode/skills/ui-skill"
+    subprocess.run(["git", "-C", str(checkout), "add", "-f", str(link)], check=True)
+    link.unlink()
+    with pytest.raises(RuntimeError, match="git-tracked"):
+        commands["attach other"]()
+    assert not os.path.lexists(link)
 
 
 def test_attach_refuses_to_hide_a_recorded_skill_the_release_no_longer_has(tmp_path: Path):
