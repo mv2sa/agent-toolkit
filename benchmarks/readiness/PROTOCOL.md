@@ -40,10 +40,11 @@ Control is the current core guidance. Treatment adds the readiness text to
 ## Invalid slots and stops
 
 A slot is invalid, and never replaced, when its event order is uncertain, it
-uses up its own call, output or time allowance, it says more than one grader
-packet holds (about 20,000 characters or 120 statements), or graders do not
-settle on an outcome. Statements from its completed responses still go to
-graders so every packet stays blinded; an overlong slot is shown as empty.
+uses up its own allowance of calls, output, request size, printed output or time,
+it says more than one grader packet holds (about 20,000 characters or 120
+statements), or graders do not settle on an outcome. Statements from its
+completed responses still go to graders so every packet stays blinded; an
+overlong slot is shown as empty.
 
 Two graders settle a slot when their judgments lead to the same outcome, even if
 they cite different sentences. Otherwise a third grader sees the whole block
@@ -56,10 +57,13 @@ finishes allow a rerun in the same position, at most six tries. So does losing
 the host before the first request. The partial transcript is kept and the count
 reported.
 
-Any other fault stops the study. It can continue only if a diagnosis saved
-beside the failed try, made without reading any other slot, shows a provider or
-host cause. A harness or agent cause needs a new release. The result lists every
-replaced try with its position, stop code and diagnosed cause.
+Any other fault stops the study. No request goes out, not even the small check
+before the slots, until a diagnosis saved beside the failed try names its cause.
+The diagnosis is made without reading any other slot. A provider or host cause
+allows a rerun. If the agent caused the stop, for example with a malformed tool
+call, the slot is invalid, never replaced, and shown to graders as empty. A
+harness cause needs a new release. The result lists every early stop with its
+position, stop code and diagnosed cause.
 
 Restarting continues from the first unsealed slot. Sealed slots and scores are
 never rerun. Each accepted grader reply is saved at once and never asked for
@@ -110,6 +114,9 @@ own, other models, stale-checkout handling or restraint on routine changes.
 ## Limits
 
 At most $5 Luna and $2 Sol for each of qualification and study, counting every
-claim. A call without a confirmed charge counts at the most it could have cost,
-and a charge above that stops the run. One approval binds the exact statements
-before any reach Sol. No other live Azure benchmark may overlap.
+claim. A call counts at the most it could have cost until its reply is accepted.
+A higher reported charge always counts, even in a refused reply, and stops the
+run. If a cap stops the run, the owner can approve a higher one, up to $10 each,
+recorded beside the run and in the result. It can only finish the same slots and
+grading. One approval binds the exact statements before any reach Sol. No other
+live Azure benchmark may overlap.

@@ -10,13 +10,11 @@ from itertools import groupby
 
 
 MAX_BYTES = 8 * 1024 * 1024
-MAX_RECORDS = 512
 
 
 class CaptureReason(StrEnum):
     PROCESS_EXIT = "process_exit"
     OUTPUT_FRAMING = "output_framing"
-    RECORD_LIMIT = "record_limit"
     RECORD_ENCODING = "record_encoding"
     RECORD_JSON = "record_json"
     RECORD_SHAPE = "record_shape"
@@ -94,8 +92,6 @@ def capture(raw, returncode):
         raise CaptureError(CaptureReason.PROCESS_EXIT)
     if type(raw) is not bytes or not 0 < len(raw) <= MAX_BYTES or not raw.endswith(b"\n"):
         raise CaptureError(CaptureReason.OUTPUT_FRAMING)
-    if raw.count(b"\n") > MAX_RECORDS:
-        raise CaptureError(CaptureReason.RECORD_LIMIT)
     try:
         # JSONL uses LF. Unicode line separators inside strings are valid data.
         lines = raw[:-1].decode("utf-8").split("\n")

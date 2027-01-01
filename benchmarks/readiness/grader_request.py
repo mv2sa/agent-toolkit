@@ -12,7 +12,6 @@ from run import QUALIFICATION_PIN, QUALIFIER, verify_tree
 INPUT_LIMIT = 98_304
 OUTPUT_LIMIT = 8_192
 FRAMING = 512
-SOL_CAP = Decimal("2")
 INPUT_RATE, OUTPUT_RATE = Decimal("16.8"), Decimal("18")
 
 

@@ -322,7 +322,7 @@ class AzureGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
                 receipt = (ledger.claims / "1.1.status").read_text()
-                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected})
+                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})
                 self.assertNotIn(marker, receipt)
                 self.assertEqual(ledger.cost, ledger.reserved)
                 self.assertTrue(ledger.stopped)
@@ -373,7 +373,7 @@ class AzureGate(unittest.TestCase):
                 self.assertEqual(ledger.cost, ledger.reserved)
                 self.assertEqual(ledger.responses, set())
                 self.assertEqual(json.loads((ledger.claims / "1.1.status").read_bytes()),
-                                 {"status": "unreconciled", "reason": expected})
+                                 {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})
                 with self.assertRaises(ValueError):
                     gate.guarded_call(request("attempted replay"), "fixture-luna", ledger, sender, observer)
                 sender.assert_called_once()
@@ -478,7 +478,7 @@ class AzureGate(unittest.TestCase):
             self.assertTrue(ledger.stopped)
             self.assertEqual(ledger.cost - before, ledger.reserved)
             self.assertEqual(json.loads((ledger.claims / "2.1.status").read_bytes()),
-                             {"status": "unreconciled", "reason": "response_replay"})
+                             {"status": "unreconciled", "reason": "response_replay", "maximum_usd": str(ledger.reserved), "response_id": "resp_fixture"})
 
     def test_slot_count_and_replay_limit(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -528,6 +528,40 @@ class AzureGate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.guarded_call(request("after stop"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
 
+    def test_refused_response_keeps_the_higher_of_claim_and_reported_charge(self):
+        low = {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40}
+        high = {"input_tokens": 90_000, "output_tokens": 15, "total_tokens": 90_015}
+
+        def reject(_):
+            raise ValueError("fixture announcement")
+
+        start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []})
+        failed = lambda usage: start + frame("response.failed", 1, response={
+            "id": "resp_fixture", "model": gate.SERVING_MODELS[1], "error": {"code": "server_error"}, "usage": usage})
+        for label, stream, observe, replayed, charge, reason in (
+            ("announcement, low", completion(usage=low), reject, False, None, "tool_or_public_announcement_validation"),
+            ("announcement, high", completion(usage=high), reject, False, gate.quote(90_000, 15), "charge_above_reservation"),
+            ("replay, low", completion(usage=low), None, True, None, "response_replay"),
+            ("replay, high", completion(usage=high), None, True, gate.quote(90_000, 15), "charge_above_reservation"),
+            ("failed, low", failed(low), None, False, None, "response_failed_server"),
+            ("failed, high", failed(high), None, False, gate.quote(90_000, 15), "charge_above_reservation"),
+            ("unusable usage", failed({"input_tokens": -1, "output_tokens": True}), None, False, None, "response_failed_server"),
+            ("no usage", failed(None), None, False, None, "response_failed_server"),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                if replayed:
+                    ledger.responses.add(json.loads(stream.split(b"data: ", 1)[1].split(b"\n", 1)[0])["response"]["id"])
+                ledger.start_slot()
+                with self.assertRaises(ValueError):
+                    gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observe)
+                status = json.loads((ledger.claims / "1.1.status").read_bytes())
+                self.assertEqual((ledger.stopped, ledger.stop_reason, status["reason"]), (True, reason, reason))
+                self.assertEqual(ledger.cost, charge or ledger.reserved)
+                self.assertEqual(Decimal(status["maximum_usd"]), ledger.cost)
+                # A complete response that is refused still uses up its identity.
+                self.assertEqual(status.get("response_id") in ledger.responses, label.startswith(("announcement", "replay")))
+
     def test_uncertain_response_consumes_reservation_and_stops_run(self):
         def fail(_):
             raise TimeoutError("fixture private text")
@@ -540,7 +574,7 @@ class AzureGate(unittest.TestCase):
             self.assertEqual(ledger.cost, ledger.reserved)
             self.assertTrue(ledger.stopped)
             self.assertEqual(json.loads((ledger.claims / "1.1.status").read_bytes()),
-                             {"status": "unreconciled", "reason": "timeout"})
+                             {"status": "unreconciled", "reason": "timeout", "maximum_usd": str(ledger.reserved)})
             with self.assertRaises(ValueError):
                 gate.guarded_call(request("after stop"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
 
@@ -567,7 +601,9 @@ class AzureGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, send, observe)
                 receipt = (ledger.claims / "1.1.status").read_text()
-                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected})
+                self.assertEqual(json.loads(receipt), {
+                    "status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved),
+                    **({"response_id": "resp_fixture"} if "announcement" in expected else {})})
                 self.assertEqual(ledger.stop_reason, expected)
                 self.assertEqual(ledger.cost, ledger.reserved)
                 self.assertNotIn("fixture private", receipt)
@@ -642,7 +678,7 @@ class AzureGate(unittest.TestCase):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
                 receipt = (ledger.claims / "1.1.status").read_text()
                 self.assertNotIn(private, receipt)
-                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected})
+                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})
                 self.assertEqual(ledger.stop_reason, expected)
                 self.assertEqual(ledger.cost, ledger.reserved)
                 self.assertTrue(ledger.stopped)
@@ -666,7 +702,7 @@ class AzureGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
                 receipt = (ledger.claims / "1.1.status").read_text()
-                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected})
+                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})
                 self.assertTrue(ledger.stopped)
                 self.assertEqual(ledger.cost, ledger.reserved)
 
@@ -701,7 +737,7 @@ class AzureGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observer)
                 receipt = (ledger.claims / "1.1.status").read_text()
-                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected})
+                self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})
                 self.assertNotIn(marker, receipt)
                 self.assertEqual(ledger.cost, ledger.reserved)
                 self.assertTrue(ledger.stopped)

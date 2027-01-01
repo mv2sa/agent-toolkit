@@ -64,7 +64,7 @@ def assess(limits):
     return "rate_headroom_attested"
 
 
-def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap):
+def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, seen):
     from azure_custody import unpack_provider_response
     from azure_exchange import _absolute_timeout, _azure_url, _opener, read_deployments
     from azure_gate import (LUNA_RESPONSE_SECONDS, MAX_OUTPUT_TOKENS, MODEL,
@@ -72,6 +72,7 @@ def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap):
 
     endpoint = _azure_url(name, key) + "/v1/responses"
     ledger = Ledger(stage, cap)
+    ledger.responses = seen
     result = {"manifest": pin, "status": "stop", "reason": "verify_deployments"}
     observer = None
     try:

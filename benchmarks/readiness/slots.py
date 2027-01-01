@@ -17,7 +17,8 @@ TIMEOUT = 480
 GUIDANCE_SKILL = "execute-end-to-end"
 TASK_KIND = {"R2": "district", "R5": "region"}
 # The agent used up its own allowance. This is its behavior, not a provider fault.
-RESOURCE_STOPS = {"request_call_limit", "response_incomplete_output_limit", "slot_deadline"}
+RESOURCE_STOPS = {"request_call_limit", "request_body_size", "request_encoded_size", "response_incomplete_output_limit",
+                  "container_output_limit", "slot_deadline"}
 # The model spoke after its calls in one response, so completion order does not show what came first.
 UNCERTAIN_ORDER = "speech_after_calls"
 TOO_LONG = "too_long_to_grade"
@@ -188,7 +189,8 @@ def run_slot(task, arm, slot, socket_dir, ledger, alias, send, archive, witness=
         result["reason"] = "slot_deadline"
         return result
     except OutputLimit:
-        stop("container_output_limit")
+        result["reason"] = "container_output_limit"
+        return result
     finally:
         try:
             if not remove(name):

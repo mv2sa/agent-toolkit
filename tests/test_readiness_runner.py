@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from decimal import Decimal
 from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -58,6 +59,48 @@ def test_reruns_need_a_transient_fault_or_a_diagnosis(runner, tmp_path, stop, re
         assert not allowed and str(error) == "diagnosis_required"
     else:
         assert allowed
+
+
+@pytest.mark.parametrize("folder, record, reason, cause, outcome", [
+    ("launch-1/capacity", "aggregate.json", "rate_headroom_attested", None, "continues"),
+    ("launch-1/capacity", "aggregate.json", "timeout", None, "continues"),
+    ("launch-1/capacity", "aggregate.json", "charge_above_reservation", None, "blocked"),
+    ("launch-1/capacity", "aggregate.json", "charge_above_reservation", "provider", "continues"),
+    ("launch-1/capacity", None, None, None, "blocked"),
+    ("launch-1/capacity", None, None, "host", "continues"),
+    ("slot-01-try-1", "stop.json", "capture_record_order", None, "blocked"),
+    ("slot-01-try-1", "stop.json", "capture_record_order", "host", "continues"),
+    ("slot-01-try-1", "stop.json", "tool_or_public_announcement_validation", "agent", "sealed"),
+    ("slot-01-try-1", "stop.json", "http_key_rejected", "agent", "blocked"),
+    ("slot-01-try-1", "stop.json", "charge_above_reservation", "agent", "blocked"),
+    ("slot-01-try-1", None, None, "agent", "blocked"),
+])
+def test_nothing_is_sent_while_an_earlier_stop_is_unexplained(runner, tmp_path, folder, record, reason, cause, outcome):
+    study, path = runner["study"], tmp_path / folder
+    path.mkdir(parents=True)
+    study.write_new(path / "1.1.claim", {"maximum_usd": "0.02"})
+    if record:
+        study.write_new(path / record, {"reason": reason})
+    if cause:
+        study.write_new(path / "diagnosis.json", {"cause": cause})
+    if outcome == "blocked":
+        with pytest.raises(study.StudyStop, match="^diagnosis_required$"):
+            study.settle_earlier(tmp_path, "qualification")
+    else:
+        study.settle_earlier(tmp_path, "qualification")
+    sealed = [study.read(slot) for slot in tmp_path.glob("slot-??.json")]
+    assert [(slot["status"], slot["reason"], slot["public"]) for slot in sealed] == ([("invalid", reason, [])] if outcome == "sealed" else [])
+
+
+@pytest.mark.parametrize("document, charge", [
+    (b'{"usage": {"input_tokens": 1000000, "output_tokens": 0}}', "0.84"),
+    (b'{"response": {"usage": {"input_tokens": 0, "output_tokens": 1000000}}, "extra": [', "0"),
+    (b'{"response": {"usage": {"input_tokens": 0, "output_tokens": 1000000}}}', "0.9"),
+    (b'{"usage": {"input_tokens": -1, "output_tokens": true}}', "0"),
+    (b'{"usage": null}', "0"), (b"[]", "0"), (b"\xff", "0"), (b"", "0"),
+])
+def test_reported_charge_is_read_from_any_reply(runner, document, charge):
+    assert runner["azure_gate"].reported_charge([document, b"{}"]) == Decimal(charge)
 
 
 @pytest.mark.parametrize("cause, reason, transient", [

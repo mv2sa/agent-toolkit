@@ -158,6 +158,21 @@ def reservation(size):
 
 
 
+def reported_charge(documents, price=quote):
+    """The highest charge a reply reports, however unusable the rest of it is. Zero if none can be read."""
+    highest = Decimal(0)
+    for document in documents:
+        try:
+            data = json.loads(document)
+            usage = data.get("response", data)["usage"]
+            counts = usage["input_tokens"], usage["output_tokens"]
+        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
+            continue
+        if all(type(count) is int and count >= 0 for count in counts):
+            highest = max(highest, price(*counts))
+    return highest
+
+
 def unique_keys(items):
     result = dict(items)
     if len(result) != len(items):
@@ -784,20 +799,24 @@ class Ledger:
         except OSError:
             raise RequestStop(RequestReason.CLAIM_WRITE) from None
 
-    def finish(self, usage, *, reason=None, response_id=None):
+    def finish(self, usage, *, reason=None, response_id=None, reported=Decimal(0)):
+        """Only an accepted response lowers its reservation. A higher charge always counts and stops the run."""
         if not self.pending:
             raise ValueError("no reserved request")
         if usage is None:
+            charge = max(self.reserved, reported)
             self.stopped = True
             self.stop_reason = reason if reason in FAILURE_REASONS else "other_response_validation"
-            fields = {"status": "unreconciled", "reason": self.stop_reason}
         else:
-            cost = quote(usage["input_tokens"], usage["output_tokens"])
-            if cost > self.reserved:
-                self.stopped = True
-                self.stop_reason = "charge_above_reservation"
-            self.cost += cost - self.reserved
-            fields = {"status": "received", "usage": usage, "maximum_usd": str(cost), "response_id": response_id}
+            charge = quote(usage["input_tokens"], usage["output_tokens"])
+        if charge > self.reserved:
+            self.stopped = True
+            self.stop_reason = "charge_above_reservation"
+        self.cost += charge - self.reserved
+        fields = {"status": "unreconciled", "reason": self.stop_reason} if usage is None else {"status": "received", "usage": usage}
+        fields["maximum_usd"] = str(charge)
+        if response_id is not None:
+            fields["response_id"] = response_id
         self.record(f"{self.slot}.{self.count}.status", fields)
         self.pending = False
 
@@ -825,7 +844,7 @@ def exchange(body, url, key, opener):
 def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
     body = prepare_request(raw, alias, allowed=allowed)
     ledger.reserve(body)
-    phase = "transport"
+    phase, response, response_id = "transport", b"", None
     try:
         response = send(body)
         phase = "response"
@@ -849,7 +868,10 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
                 reason = ResponseReason.VALIDATOR_ERROR.value
         else:
             reason = "tool_or_public_announcement_validation"
-        ledger.finish(None, reason=reason)
+        if response_id is not None:
+            ledger.responses.add(response_id)
+        ledger.finish(None, reason=reason, response_id=response_id, reported=reported_charge(
+            line.removeprefix(b"data:") for line in response.splitlines()))
         raise ValueError("Azure response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)
@@ -873,10 +895,12 @@ class BrokerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         lengths = self.headers.get_all("Content-Length", ())
-        if (self.path != PATH or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0])
-                or self.headers.get("Transfer-Encoding") is not None
-                or not 0 < int(lengths[0]) <= MAX_REQUEST_BYTES):
+        if (self.path != PATH or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", lengths[0])
+                or self.headers.get("Transfer-Encoding") is not None):
             self.deny("broker_request_shape", "Request denied")
+            return
+        if int(lengths[0]) > MAX_REQUEST_BYTES:
+            self.deny(RequestReason.BODY_SIZE.value, "Request denied")
             return
         try:
             self.connection.settimeout(10)
