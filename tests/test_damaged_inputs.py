@@ -99,7 +99,7 @@ class _Inputs:
 
 
 def _call(argv: list[str]) -> tuple[int | str, str]:
-    """Return the exit code and output, or the crash. RuntimeError is how the CLI refuses an unsafe installation."""
+    """Return the exit code and output, or the crash."""
     out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -107,7 +107,7 @@ def _call(argv: list[str]) -> tuple[int | str, str]:
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
     except Exception as exc:
-        code = 1 if type(exc) is RuntimeError else f"{type(exc).__name__}: {str(exc)[:80]}"
+        code = f"{type(exc).__name__}: {str(exc)[:80]}"
     return code, out.buffer.getvalue().decode("utf-8")
 
 

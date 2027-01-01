@@ -212,8 +212,13 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
-    paths = ToolkitPaths.from_env(args.home)
+    try:
+        return _run_command(parser, args, ToolkitPaths.from_env(args.home))
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))
 
+
+def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace, paths: ToolkitPaths) -> int:
     if args.cmd == "install":
         res = install_toolkit(
             args.source,
