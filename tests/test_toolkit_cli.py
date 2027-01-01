@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import errno
 import io
@@ -441,6 +442,7 @@ def _interruption_fixture(root: Path, operation: str, extra_backup_paths: tuple[
         "install": lambda: backups.append(install_toolkit(
             src, paths, extra_backup_paths=[root / "extra", *extra_backup_paths]
         )["backup_id"]),
+        "install from folder": lambda: install_toolkit(src, paths, allow_working_tree=True),
         "rollback": lambda: rollback_toolkit(paths),
         "rollback to first": lambda: rollback_toolkit(paths, backups[0]),
         "rollback to linked config": lambda: rollback_toolkit(paths, backups[0]),
@@ -507,7 +509,7 @@ def _observable_state(paths: ToolkitPaths, checkout: Path) -> dict[str, object]:
     ("detach", ("detach", "attach", "uninstall")),
     ("enable", ("enable", "disable")),
     ("disable", ("disable", "enable")),
-    ("model", ("model --force", "rollback", "uninstall")),
+    ("model", ("model", "model --force", "rollback", "uninstall")),
 ])
 def test_every_interruption_point_is_recoverable(tmp_path: Path, monkeypatch, operation: str, follow_ups):
     """Whatever command comes next must act as if the interrupted one had either not started or finished."""
@@ -599,12 +601,149 @@ def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(
     with pytest.raises(RuntimeError, match="changed after the rollback was interrupted"):
         commands["rollback"]()
     (tmp_path / "extra/my empty folder").rmdir()
+    for changed in (tmp_path / "extra/one", tmp_path / "extra"):
+        mode = changed.stat().st_mode
+        changed.chmod(0o700)
+        with pytest.raises(RuntimeError, match="changed after the rollback was interrupted"):
+            commands["rollback"]()
+        changed.chmod(mode)
     (config / "opencode.json").rename(config / "moved-aside.json")
     assert rollback_toolkit(paths, unfinished)["rolled_back_to"] == unfinished
     assert "pending_rollback_backup" not in json.loads(paths.state_file.read_text(encoding="utf-8"))
     assert (config / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v1.\n"
     assert json.loads((config / "opencode.json").read_text(encoding="utf-8"))["version"] == 1
     assert extra.read_text(encoding="utf-8") == "Before.\n"
+
+
+class _DiskOrder:
+    """Follow what a power cut could still undo, and note each step that relies on it."""
+
+    def __init__(self, monkeypatch, records: tuple[Path, ...]):
+        self.records, self.seen, self.problems = {str(path) for path in records}, 0, []
+        self.changed: list[str] = []  # names added, moved or removed since the last flush
+        self.unwritten: set[str] = set()  # files whose contents may not be on disk
+        self.unsaved: str | None = None  # a record whose new name may not be on disk
+        for name in ("replace", "rename", "symlink", "unlink", "rmdir", "mkdir", "fsync", "sync"):
+            monkeypatch.setattr(os, name, self._with(getattr(os, name), getattr(self, name, self.change)))
+        for module in (io, builtins):
+            monkeypatch.setattr(module, "open", self._with(open, self.opened))
+
+    @staticmethod
+    def _with(real, note):
+        def call(*args, **kwargs):
+            if note.__name__ in ("fsync", "sync"):
+                real(*args, **kwargs)  # A flush that fails saves nothing.
+                return note(*args, **kwargs)
+            note(*args, **kwargs)
+            return real(*args, **kwargs)
+        return call
+
+    def _is_record(self, path):
+        return str(path) in self.records or Path(path).name == "backup-manifest.json"
+
+    def change(self, path, *_, **__):
+        if self.unsaved:
+            self.problems.append(f"{path} changed before {self.unsaved} was safe")
+        self.changed.append(str(path))
+
+    def mkdir(self, path, *_, **__):
+        if not os.path.lexists(path):
+            self.change(path)
+
+    def unlink(self, path, *_, **kwargs):
+        if "dir_fd" in kwargs or os.path.lexists(path):
+            self._moved(path)
+
+    def replace(self, source, target, **_):
+        lost = [path for path in self.unwritten if Path(path).is_relative_to(source)]
+        if lost:
+            self.problems.append(f"{target} was put in place before its contents were safe")
+        self._moved(target)
+
+    rename = replace
+
+    def _moved(self, path):
+        if self._is_record(path):
+            self.seen += 1
+            if self.changed or self.unwritten:
+                self.problems.append(f"{path} was updated before {self.changed or self.unwritten} was safe")
+        self.change(path)
+        if self._is_record(path):
+            self.unsaved = str(path)
+
+    def opened(self, file, mode="r", *_, **__):
+        if set(mode) & set("wax+"):
+            self.unwritten.add(os.readlink(f"/proc/self/fd/{file}") if isinstance(file, int) else str(file))
+
+    def fsync(self, fd):
+        path = os.readlink(f"/proc/self/fd/{fd}")
+        self.unwritten.discard(path)
+        if self.unsaved and path == str(Path(self.unsaved).parent):
+            self.unsaved = None
+
+    def sync(self):
+        self.changed, self.unwritten, self.unsaved = [], set(), None
+
+
+@pytest.mark.parametrize("operation, resumed_by", [
+    ("install", None), ("install from folder", None), ("upgrade", None), ("upgrade", "rollback"), ("rollback", None), ("rollback", "install"),
+    ("rollback to first", None), ("rollback after uninstall", None), ("uninstall", None),
+    ("attach", None), ("detach", None), ("model", None),
+])
+def test_records_and_the_changes_they_describe_survive_a_power_cut_in_order(
+    tmp_path: Path, monkeypatch, operation: str, resumed_by: str | None,
+):
+    """A record is on disk before the changes it announces, and those changes before the record that ends them."""
+    paths, _, commands = _interruption_fixture(tmp_path, operation)
+    if resumed_by:
+        config, after = paths.opencode_config_dir / "opencode.json", 0
+        before = config.read_bytes()
+        while config.read_bytes() == before:
+            with _InterruptedWrites(monkeypatch, after), contextlib.suppress(_Killed):
+                commands[operation]()
+            after += 1
+        assert any(key.startswith("pending") for key in json.loads(paths.state_file.read_text(encoding="utf-8")))
+    with monkeypatch.context() as patch:
+        order = _DiskOrder(patch, (paths.state_file, paths.attachments_file))
+        commands[resumed_by or operation]()
+    assert order.seen
+    assert not order.problems, "\n".join(order.problems)
+    assert order.unsaved is None, f"{order.unsaved} was not safe when the command finished"
+
+
+@pytest.mark.parametrize("error, works", [(errno.EINVAL, True), (errno.EIO, False)])
+def test_a_record_that_cannot_be_made_permanent_stops_the_command(tmp_path: Path, monkeypatch, error: int, works: bool):
+    """A filesystem that cannot flush a folder gets a full flush instead. A failing disk changes nothing."""
+    paths, checkout, commands = _interruption_fixture(tmp_path, "upgrade")
+    before, real = _observable_state(paths, checkout), os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(error, os.strerror(error))
+        real(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fsync)
+        order = _DiskOrder(patch, (paths.state_file, paths.attachments_file))
+        with contextlib.nullcontext() if works else pytest.raises(OSError, match=os.strerror(error)):
+            commands["upgrade"]()
+    if works:
+        assert not order.problems and order.unsaved is None
+    else:
+        assert _observable_state(paths, checkout) == before
+        commands["upgrade"]()
+    assert (paths.opencode_config_dir / "AGENTS.md").read_text(encoding="utf-8") == "Toolkit v2.\n"
+
+
+@pytest.mark.parametrize("state, message", [
+    ({"pending_rollback_backup": "b"}, "A rollback was interrupted"),
+    ({"pending_install_backup": "b"}, "An upgrade was interrupted"),
+])
+def test_qualification_names_the_interruption_before_anything_missing(tmp_path: Path, state, message: str):
+    paths = ToolkitPaths.from_env(tmp_path)
+    _write(paths.state_file, json.dumps(state))
+    with pytest.raises(ValueError, match=message):
+        resolve_manifest_path(paths)
 
 
 def test_attach_never_recreates_a_link_over_a_tracked_path(tmp_path: Path):

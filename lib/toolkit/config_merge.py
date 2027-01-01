@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -175,6 +176,21 @@ def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
+def sync_directory(path: Path) -> None:
+    """Make earlier renames and deletions in a folder permanent, so a power cut cannot undo them."""
+    try:
+        directory = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        # Some filesystems cannot flush one folder, and a folder can be writable but not readable.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EACCES):
+            raise
+        os.sync()
+
+
 def atomic_write_private(path: Path, content: str, mode: int = 0o600) -> str:
     """Atomically write UTF-8 text with private permissions and fsync."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -189,6 +205,7 @@ def atomic_write_private(path: Path, content: str, mode: int = 0o600) -> str:
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
         os.chmod(path, mode)
+        sync_directory(path.parent)
     except BaseException:
         try:
             tmp_path.unlink(missing_ok=True)
