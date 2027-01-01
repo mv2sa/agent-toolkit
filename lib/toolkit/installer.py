@@ -365,6 +365,12 @@ def _check_config_root(paths: ToolkitPaths, state: dict[str, Any]) -> None:
 def _require_completed_install(state: dict[str, Any]) -> None:
     if state.get("pending_install_backup"):
         raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` or retry `toolkit install`.")
+    if state.get("pending_rollback_backup"):
+        raise RuntimeError("A rollback was interrupted. Run `toolkit rollback` to finish it.")
+
+
+def _has_unfinished_change(state: dict[str, Any]) -> bool:
+    return bool(state.get("pending_install_backup") or state.get("pending_rollback_backup"))
 
 
 def _profile_registry_target(paths: ToolkitPaths, profile: str) -> Path:
@@ -674,7 +680,7 @@ def install_toolkit(
         prev_state = _load_json(paths.state_file, {})
         _reject_experimental_profile_links(prev_state)
         _check_config_root(paths, prev_state)
-        if prev_state.get("pending_install_backup"):
+        if _has_unfinished_change(prev_state):
             _rollback_toolkit_unlocked(paths)
             prev_state = _load_json(paths.state_file, {})
         _check_current_release_link(paths, prev_state)
@@ -941,13 +947,18 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
     _reject_experimental_profile_links(state)
     _check_config_root(paths, state)
     pending = state.get("pending_install_backup")
-    if pending is not None and (not isinstance(pending, str) or not re.fullmatch(r"\d{8}T\d{6}Zx*", pending)):
-        raise RuntimeError("Invalid interrupted-upgrade backup ID in Toolkit state.")
-    if pending and backup_id and backup_id != pending:
-        raise RuntimeError("An upgrade was interrupted. Run `toolkit rollback` without a backup ID first.")
-    bid = backup_id or pending or state.get("last_backup_id")
+    resuming = state.get("pending_rollback_backup")
+    for kind, unfinished in (("upgrade", pending), ("rollback", resuming)):
+        if unfinished is not None and (
+            not isinstance(unfinished, str) or not re.fullmatch(r"\d{8}T\d{6}Zx*", unfinished)
+        ):
+            raise RuntimeError(f"Invalid interrupted-{kind} backup ID in Toolkit state.")
+        if unfinished and backup_id and backup_id != unfinished:
+            raise RuntimeError(f"An earlier {kind} was interrupted. Run `toolkit rollback` without a backup ID first.")
+    bid = backup_id or pending or resuming or state.get("last_backup_id")
     if not bid:
-        backups = sorted(p.name for p in paths.backups_dir.iterdir() if p.is_dir()) if paths.backups_dir.is_dir() else []
+        # An install that stops while copying its backup leaves a directory without a manifest.
+        backups = sorted(p.parent.name for p in paths.backups_dir.glob("*/backup-manifest.json"))
         if not backups:
             raise FileNotFoundError("No toolkit backups available for rollback.")
         bid = backups[-1]
@@ -966,15 +977,22 @@ def _rollback_toolkit_unlocked(paths: ToolkitPaths, backup_id: str | None = None
     _validate_rollback_destinations(paths, manifest)
 
     if not pending:
-        _check_current_release_link(paths, state)
+        managed = state.get("managed_links") or {}
+        # A resumed rollback has already restored some paths, so they no longer match the newer release.
+        restored = {
+            e["rel_key"] for e in manifest["entries"] if resuming and _matches_snapshot(Path(e["path"]), e)
+        }
+        managed = {rel: target for rel, target in managed.items() if rel not in restored}
+        if "__toolkit__/current" not in restored:
+            _check_current_release_link(paths, state)
         release = _backup_release(paths, manifest)
         _validate_profile_rollback(paths, manifest, backup_root, release)
         _validate_checkout_release(paths, release)
-        managed = state.get("managed_links") or {}
         _check_owned_links(paths.opencode_config_dir, managed)
         # A deliberate rollback may remove links managed by a later completed install.
         snap_paths = {e["path"] for e in manifest["entries"]}
         manifest["entries"] = _completed_rollback_entries(manifest, managed)
+        _save_json_private(paths.state_file, dict(state, pending_rollback_backup=bid))
         for rel, target in managed.items():
             if str(paths.opencode_config_dir / rel) not in snap_paths:
                 _remove_owned_link(paths.opencode_config_dir, rel, target)
@@ -1157,7 +1175,7 @@ def _uninstall_toolkit_unlocked(paths: ToolkitPaths, *, detach_all: bool = False
     state = _load_json(paths.state_file, {})
     _reject_experimental_profile_links(state)
     _check_config_root(paths, state)
-    if state.get("pending_install_backup"):
+    if _has_unfinished_change(state):
         _rollback_toolkit_unlocked(paths)
         state = _load_json(paths.state_file, {})
     profiles = _enabled_profiles(paths)
@@ -1343,6 +1361,13 @@ def _attach_profile_unlocked(
     if dry_run:
         return {"dry_run": True, "repo": repo_key, "profile": profile, "planned": sorted(planned.keys())}
 
+    # Journal new links before creating them, so an interrupted attach can be retried or detached.
+    profiles = sorted(set(repo_rec.get("profiles") or []) | {profile})
+    planned_records = {rel: {"profile": profile, "target": str(target)} for rel, target in planned.items()}
+    journaled, managed = {**planned_records, **owned_paths}, {**owned_paths, **planned_records}
+    attachments[repo_key] = {"profiles": profiles, "managed_paths": journaled}
+    _save_json_private(paths.attachments_file, attachments)
+
     for rel_posix, target in planned.items():
         _assert_safe_parent(repo, rel_posix)
         dest = repo / rel_posix
@@ -1352,13 +1377,9 @@ def _attach_profile_unlocked(
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.symlink_to(target)
 
-    profiles = sorted(set(repo_rec.get("profiles") or []) | {profile})
-    managed = dict(repo_rec.get("managed_paths") or {})
-    for rel_posix, target in planned.items():
-        managed[rel_posix] = {"profile": profile, "target": str(target)}
-
-    attachments[repo_key] = {"profiles": profiles, "managed_paths": managed}
-    _save_json_private(paths.attachments_file, attachments)
+    if managed != journaled:
+        attachments[repo_key] = {"profiles": profiles, "managed_paths": managed}
+        _save_json_private(paths.attachments_file, attachments)
     _update_git_exclude(repo, list(managed.keys()), attachments=attachments)
     return {"repo": repo_key, "profile": profile, "attached": sorted(planned.keys())}
 
@@ -1394,8 +1415,9 @@ def _detach_profile_unlocked(
     else:
         attachments.pop(repo_key, None)
 
-    _save_json_private(paths.attachments_file, attachments)
+    # Journal last, so an interrupted detach can be retried.
     _update_git_exclude(repo, list(remaining.keys()), attachments=attachments)
+    _save_json_private(paths.attachments_file, attachments)
     return {"repo": repo_key, "removed": sorted(removed)}
 
 
