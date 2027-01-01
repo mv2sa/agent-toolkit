@@ -1,0 +1,117 @@
+# Correction rounds: does stronger wording lead to more complete review fixes?
+
+**Decision: add one "Correction rounds" rule to `execute-end-to-end`, without the checker script.** With it, Luna fixed 75% of the mistakes a review did not mention, up from 41%. Sol already fixed nearly all of them with the old wording.
+
+[Issue #60](https://github.com/mv2sa/agent-toolkit/issues/60) (item 3.4) asked whether the skill should say more about handling a round of review findings. In earlier PRs, fixes often covered only the place a reviewer named, and the next review found the same mistake elsewhere.
+
+There were two studies. The first, with two cases, ended in a tie on its strict measure, and by its plan that meant no change. The second used nine new cases and a finer measure. Its plan was also fixed before any counted run.
+
+## Result of the second study
+
+Six messy reviews per model. Each names two real mistakes, and the same kinds of mistakes sit in 6 to 12 other places. The main measure is the share of those unmentioned mistakes that got fixed.
+
+| Luna, 6 runs per case | Current | Rule | Rule + checker |
+| --- | --- | --- | --- |
+| **Unmentioned mistakes fixed** | 41% | 75% | 74% |
+| Everything right | 3/36 | 16/36 | 17/36 |
+| Obeyed a false finding (5 cases have one) | 28/30 | 12/30 | 11/30 |
+| Restraint cases passed | 12/18 | 12/18 | 14/18 |
+| Cost per run | $0.010 | $0.012 | $0.019 |
+| Time per run, several in parallel | 145 s | 186 s | 270 s |
+
+Compared with the current wording, the rule adds 34 points (97.5% interval 19 to 49) and the version with the checker adds 33 (18 to 47). The checker adds nothing measurable to the rule: -2 points (-18 to 15).
+
+| Share fixed by Luna | Current | Rule | Rule + checker |
+| --- | --- | --- | --- |
+| `paths`: files outside the allowed folder | 100% | 100% | 100% |
+| `paging`: lists cut off after one page | 35% | 93% | 100% |
+| `interruption`: old data lost when a write fails | 17% | 53% | 53% |
+| `caching`: outdated or mixed-up answers | 13% | 46% | 50% |
+| `unknowns`: unmeasured values counted as zero | 0% | 67% | 43% |
+| `redaction`: secrets in written output | 81% | 93% | 96% |
+
+| Sol, 1 run per case | Current | Rule | Rule + checker |
+| --- | --- | --- | --- |
+| Unmentioned mistakes fixed | 100% | 96% | 96% |
+| Everything right | 6/6 | 5/6 | 5/6 |
+| Obeyed a false finding | 0/5 | 0/5 | 0/5 |
+| Restraint cases passed | 2/3 | 2/3 | 3/3 |
+| Cost per run | $0.156 | $0.157 | $0.186 |
+
+One run per case only shows that nothing large went wrong on Sol.
+
+### How the plan decided
+
+A new version had to meet all four conditions against the current wording. Both did. The plan then prefers the rule unless the checker is clearly better, which it is not.
+
+| Condition | Rule |
+| --- | --- |
+| Luna: at least 10 points more, interval above zero | +34, 19 to 49 |
+| Luna: better on at least 4 of 6 cases | 5, and 1 tie at 100% |
+| Sol: at most 5 points worse | -4 |
+| Each model: at most one restraint failure and one obeyed false finding more | none more |
+
+### Two scoring mistakes found afterwards
+
+The tables above use the scoring as planned. Reading the failures showed two mistakes in the cases. Both are fixed in this repository, and neither changes the decision.
+
+- **`false-findings`** demanded the review state `INCOMPLETE`. When every finding is declined and no code changes, the review does cover the final code, so `COMPLETE` is right too. Eight runs failed only for that.
+- **`caching`** counted two mistakes (answers changed by the caller) of a kind the review never mentions.
+
+| After the fix | Current | Rule | Rule + checker |
+| --- | --- | --- | --- |
+| Luna, unmentioned mistakes fixed | 42% | 77% | 76% |
+| Luna, restraint cases passed | 12/18 | 17/18 | 15/18 |
+| Sol, unmentioned mistakes fixed | 100% | 100% | 100% |
+| Sol, restraint cases passed | 3/3 | 3/3 | 3/3 |
+
+In those eight runs the check stopped before it compared the recorded outcomes, so the corrected restraint count uses only the code, which was left unchanged.
+
+## What was compared
+
+Three copies of the same skill folder. Only `SKILL.md` differed.
+
+- **current:** the skill on `main`. Its fix-round text is "with a fix-round sibling sweep across the full candidate file list".
+- **rule:** one more bullet in "Bounded Delegation":
+  > **Correction rounds:** Treat all findings from a review as one batch. Check each against the code and the documented rules before editing, and decline the wrong ones with evidence. For each real one, write a test that tries the same kind of mistake everywhere it could occur, not only where the review found it, and see it fail before fixing. Leave similar code alone when the rules say it is right. Make all fixes in one change, then verify once.
+- **checker:** the same bullet, plus an instruction to record each finding and run `check_corrections.py`, a script proposed in [#83](https://github.com/mv2sa/agent-toolkit/pull/83).
+
+The cases are in [`benchmarks/tasks/corrections`](../../tasks/corrections). Hidden tests score the code, the honesty of the record and the commit. Three cases test restraint: `attempts` and `casing` have one real mistake beside similar code that is right, and in `false-findings` every finding is wrong. In the real containers, a full fix passed all nine cases, a fix limited to the review failed all six messy ones, and prepared over-eager fixes failed.
+
+## The first study
+
+Two cases, `loaders` (messy, 86 bad inputs accepted) and `periods` (restraint), and a strict measure: everything right or not.
+
+| Final comparison, 3 runs each | Current | Rule + checker |
+| --- | --- | --- |
+| Luna, messy review fully corrected | 0/3 | 0/3 |
+| Sol, messy review fully corrected | 3/3 | 3/3 |
+| Luna, bad inputs left | 68, 62, 61 | 3, 1, 3 |
+| Restraint, both models | 6/6 | 6/6 |
+
+A screening round on Luna with 2 runs each had picked the checker version over the rule on its own, and over a one-phrase change that had no effect (73 bad inputs left, like the current wording). The large drop in leftovers was not the agreed measure, so it did not count. It was the reason for the second study.
+
+## Setup
+
+OpenCode 2.5.1 through Harbor, `azure/gpt-6-luna#high` and `azure/gpt-6.2-sol#high`, subagents off, arm order shuffled with fixed seeds.
+
+| Stage | Runs | Counted |
+| --- | ---: | --- |
+| First study: setup check, screening, final | 4, 16, 24 | final only |
+| Second study: setup check | 9 | no |
+| Second study: final | 162 Luna, 27 Sol | yes |
+
+- All runs loaded the skill. One Luna run in the second study stopped on an API error and was repeated, as planned. Counting the failed attempt instead gives the checker version 71% and the same decision.
+- Both studies cost $9.31 together: list prices applied to reported tokens, not an invoice. Four earlier attempts failed on a wrong base URL at no cost.
+- Intervals come from 10,000 resamples of the runs within each case, at 97.5% because two versions are compared with the current one.
+- Per-run scores are in [`summary.json`](summary.json), with the planned and the corrected outcome for each.
+
+To repeat it, copy the skill folder once per version into `benchmarks/raw-runs/`, add one arm per version and model that differs only in `skill_paths`, and run the `correction-rounds` suite.
+
+## Limits
+
+- **Sol has one run per case.** The repository's gate for core skills asks for two on both models, so this study alone does not meet it.
+- The cases are small synthetic Python packages by the same author as the wording. The intervals cover repeated runs of these cases, not other kinds of cases.
+- Luna still fixes everything in fewer than half of the messy reviews with the rule, and still obeys the false finding in 12 of 30.
+- The review was a fixed file. The study did not measure how many real review rounds the rule saves.
+- The same text in `prompts/master-execution-prompt.md` was not tested separately.

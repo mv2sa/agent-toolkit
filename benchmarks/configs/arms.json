@@ -88,6 +88,23 @@
         "a6-artist-svg"
       ]
     },
+    "correction-rounds": {
+      "local_path": "tasks/corrections",
+      "resume_trajectory": false,
+      "tasks": [
+        "paths",
+        "paging",
+        "interruption",
+        "caching",
+        "unknowns",
+        "redaction",
+        "attempts",
+        "casing",
+        "false-findings",
+        "loaders",
+        "periods"
+      ]
+    },
     "e2e-skill": {
       "local_path": "tasks/agents",
       "resume_trajectory": true,
