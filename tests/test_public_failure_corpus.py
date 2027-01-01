@@ -113,6 +113,41 @@ def test_normalized_duplicate_input_is_rejected_across_partitions():
         validate_corpus(document)
 
 
+def test_normalized_duplicate_dictionary_keys_are_rejected_across_partitions():
+    document = json.loads(DEFAULT_CORPUS.read_text(encoding="utf-8"))
+    heldout = next(case for case in document["cases"] if case["partition"] == "heldout")
+    development = next(case for case in document["cases"] if case["partition"] == "development")
+
+    def change_key_case(value):
+        if isinstance(value, dict):
+            return {key.swapcase(): change_key_case(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [change_key_case(item) for item in value]
+        return value
+
+    heldout["input"] = change_key_case(development["input"])
+
+    with pytest.raises(CorpusError, match="normalized evidence reused"):
+        validate_corpus(document)
+
+
+def test_ambiguous_normalized_dictionary_keys_are_rejected():
+    document = json.loads(DEFAULT_CORPUS.read_text(encoding="utf-8"))
+    document["cases"][0]["input"]["marker"] = "first"
+    document["cases"][0]["input"]["MARKER"] = "second"
+
+    with pytest.raises(CorpusError, match="ambiguous normalized evidence keys"):
+        validate_corpus(document)
+
+
+def test_reserved_model_visible_key_is_rejected_case_insensitively():
+    document = json.loads(DEFAULT_CORPUS.read_text(encoding="utf-8"))
+    document["cases"][0]["input"]["Expected"] = "duplicate"
+
+    with pytest.raises(CorpusError, match="scoring metadata"):
+        validate_corpus(document)
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [

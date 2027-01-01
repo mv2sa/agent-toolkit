@@ -105,14 +105,26 @@ class CorpusError(ValueError):
     """A corpus validation or export error with a safe diagnostic."""
 
 
+def _normalize_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value)
+    return " ".join(normalized.casefold().split())
+
+
 def _normal_form(value: Any) -> Any:
     if isinstance(value, str):
-        normalized = unicodedata.normalize("NFKC", value)
-        return " ".join(normalized.casefold().split())
+        return _normalize_text(value)
     if isinstance(value, list):
         return [_normal_form(item) for item in value]
     if isinstance(value, dict):
-        return {key: _normal_form(value[key]) for key in sorted(value)}
+        normalized: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise CorpusError("corpus: evidence object keys must be strings")
+            normalized_key = _normalize_text(key)
+            if normalized_key in normalized:
+                raise CorpusError("corpus: ambiguous normalized evidence keys")
+            normalized[normalized_key] = _normal_form(item)
+        return normalized
     return value
 
 
@@ -123,9 +135,13 @@ def _input_fingerprint(value: dict[str, Any]) -> str:
 
 def _contains_reserved_key(value: Any) -> bool:
     if isinstance(value, dict):
-        return bool(RESERVED_INPUT_KEYS.intersection(value)) or any(
-            _contains_reserved_key(item) for item in value.values()
-        )
+        normalized_reserved_keys = {_normalize_text(key) for key in RESERVED_INPUT_KEYS}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise CorpusError("corpus: evidence object keys must be strings")
+            if _normalize_text(key) in normalized_reserved_keys or _contains_reserved_key(item):
+                return True
+        return False
     if isinstance(value, list):
         return any(_contains_reserved_key(item) for item in value)
     return False
