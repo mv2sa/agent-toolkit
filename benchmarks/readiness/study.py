@@ -9,7 +9,7 @@ from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 
-from azure_gate import HTTP_REASONS, PROPOSED_CAP, make_directory, publish, reported_charge
+from azure_gate import HTTP_REASONS, PROPOSED_CAP, make_directory, publish
 from human_review import ReviewStop, reviewed_projection
 from outcomes import analyze, qualify
 from slots import INVALID_SLOT, SlotStop, run_slot
@@ -332,15 +332,17 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
             except (ValueError, HTTPException) as error:
                 raise StudyStop(grader_fault(error)) from None
             write_new(folder / f"{role}-response.json", raw)
-            status, charge = folder / f"{role}.sol-status", reported_charge(raw, quote)
-            if charge > bound:
-                write_new(status, {"maximum_usd": str(charge)})
-                raise StudyStop("charge_above_reservation")
             text, response_id, usage = decode_response(raw, models)
-            if response_id in seen or usage["input_tokens"] > INPUT_LIMIT or usage["output_tokens"] > OUTPUT_LIMIT:
+            if response_id in seen:
                 raise StudyStop("sol_response")
             write_new(folder / f"{role}.sol-received", {"response_id": response_id})
             seen.add(response_id)
+            status, charge = folder / f"{role}.sol-status", quote(usage["input_tokens"], usage["output_tokens"])
+            if charge > bound:
+                write_new(status, {"usage": usage, "maximum_usd": str(charge)})
+                raise StudyStop("charge_above_reservation")
+            if usage["input_tokens"] > INPUT_LIMIT or usage["output_tokens"] > OUTPUT_LIMIT:
+                raise StudyStop("sol_response")
             # The full claim counts until the judgment itself is accepted and saved.
             return unpack(text), lambda: write_new(status, {"usage": usage, "maximum_usd": str(charge)})
 

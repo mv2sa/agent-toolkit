@@ -528,50 +528,32 @@ class AzureGate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.guarded_call(request("after stop"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
 
-    def test_refused_response_keeps_the_higher_of_claim_and_reported_charge(self):
-        low = {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40}
-        high = {"input_tokens": 90_000, "output_tokens": 15, "total_tokens": 90_015}
-
+    def test_refused_response_keeps_its_full_reservation(self):
         def reject(_):
             raise ValueError("fixture announcement")
 
         start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []})
-        failed = lambda usage: start + frame("response.failed", 1, response={
-            "id": "resp_fixture", "model": gate.SERVING_MODELS[1], "error": {"code": "server_error"}, "usage": usage})
-        # One event may spread its JSON over several data lines, with any line ending.
-        spread = completion(usage=high).replace(b', "usage"', b',\ndata: "usage"')
-        self.assertEqual(spread.count(b"\ndata: \"usage\""), 1)
-        over = (gate.quote(90_000, 15), "charge_above_reservation")
-        for label, stream, observe, replayed, charge, reason in (
-            ("announcement, high over two lines", spread, reject, False, *over),
-            ("announcement, high over two lines, CRLF", spread.replace(b"\n", b"\r\n"), reject, False, *over),
-            ("announcement, high under an escaped name", completion(usage=high).replace(b'"usage"', b'"\\u0075sage"'), reject, False, *over),
-            ("failed, high around a comment line", failed(high).replace(b'"usage": {', b'"usage":\n: note\ndata: {'), None, False, *over),
-            ("prefix missing, high", b"{".join(completion(usage=high).rsplit(b"data: {", 1)), None, False, *over),
-            ("JSON cut off after the charge, high", failed(high)[:-4], None, False, *over),
-            ("broken framing, high", failed(high).replace(b"\n\n", b"\n"), None, False, *over),
-            ("announcement, low", completion(usage=low), reject, False, None, "tool_or_public_announcement_validation"),
-            ("announcement, high", completion(usage=high), reject, False, gate.quote(90_000, 15), "charge_above_reservation"),
-            ("replay, low", completion(usage=low), None, True, None, "response_replay"),
-            ("replay, high", completion(usage=high), None, True, gate.quote(90_000, 15), "charge_above_reservation"),
-            ("failed, low", failed(low), None, False, None, "response_failed_server"),
-            ("failed, high", failed(high), None, False, gate.quote(90_000, 15), "charge_above_reservation"),
-            ("unusable usage", failed({"input_tokens": -1, "output_tokens": True}), None, False, None, "response_failed_server"),
-            ("no usage", failed(None), None, False, None, "response_failed_server"),
-        ):
-            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
-                if replayed:
-                    ledger.responses.add(json.loads(stream.split(b"data: ", 1)[1].split(b"\n", 1)[0])["response"]["id"])
-                ledger.start_slot()
-                with self.assertRaises(ValueError):
-                    gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observe)
-                status = json.loads((ledger.claims / "1.1.status").read_bytes())
-                self.assertEqual((ledger.stopped, ledger.stop_reason, status["reason"]), (True, reason, reason))
-                self.assertEqual(ledger.cost, charge or ledger.reserved)
-                self.assertEqual(Decimal(status["maximum_usd"]), ledger.cost)
-                # A complete response that is refused still uses up its identity.
-                self.assertEqual(status.get("response_id") in ledger.responses, label.startswith(("announcement", "replay")))
+        for tokens in (25, 90_000):
+            usage = {"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15}
+            failed = start + frame("response.failed", 1, response={
+                "id": "resp_fixture", "model": gate.SERVING_MODELS[1], "error": {"code": "server_error"}, "usage": usage})
+            for stream, observe, replayed, reason in (
+                (completion(usage=usage), reject, False, "tool_or_public_announcement_validation"),
+                (completion(usage=usage), None, True, "response_replay"),
+                (failed, None, False, "response_failed_server"),
+            ):
+                with self.subTest(reason, tokens=tokens), tempfile.TemporaryDirectory() as scratch:
+                    ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                    if replayed:
+                        ledger.responses.add("resp_fixture")
+                    ledger.start_slot()
+                    with self.assertRaises(ValueError):
+                        gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observe)
+                    status = json.loads((ledger.claims / "1.1.status").read_bytes())
+                    self.assertEqual((ledger.stopped, ledger.stop_reason, status["reason"]), (True, reason, reason))
+                    self.assertEqual((ledger.cost, Decimal(status["maximum_usd"])), (ledger.reserved, ledger.reserved))
+                    # A complete response that is refused still uses up its identity.
+                    self.assertEqual(status.get("response_id") in ledger.responses, stream != failed)
 
     def test_uncertain_response_consumes_reservation_and_stops_run(self):
         def fail(_):

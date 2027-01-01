@@ -158,20 +158,6 @@ def reservation(size):
 
 
 
-def reported_charge(raw, price=quote):
-    """The highest charge found anywhere in a reply, even if its framing or JSON is broken. Zero if there is none."""
-    text, highest = re.sub(r"[\r\n]+(?:data:|(?:event)?:[^\r\n]*)?", "\n", raw.decode("utf-8", "replace")), Decimal(0)
-    for match in re.finditer(r'"usage"\s*:\s*', text):
-        try:
-            usage, _ = json.JSONDecoder().raw_decode(text, match.end())
-            counts = usage["input_tokens"], usage["output_tokens"]
-        except (ValueError, RecursionError, KeyError, TypeError):
-            continue
-        if all(type(count) is int and count >= 0 for count in counts):
-            highest = max(highest, price(*counts))
-    return highest
-
-
 def unique_keys(items):
     result = dict(items)
     if len(result) != len(items):
@@ -798,12 +784,12 @@ class Ledger:
         except OSError:
             raise RequestStop(RequestReason.CLAIM_WRITE) from None
 
-    def finish(self, usage, *, reason=None, response_id=None, reported=Decimal(0)):
-        """Only an accepted response lowers its reservation. A higher charge always counts and stops the run."""
+    def finish(self, usage, *, reason=None, response_id=None):
+        """A refused response keeps its full reservation. An accepted one counts at its cost, and stops the run if that is higher."""
         if not self.pending:
             raise ValueError("no reserved request")
         if usage is None:
-            charge = max(self.reserved, reported)
+            charge = self.reserved
             self.stopped = True
             self.stop_reason = reason if reason in FAILURE_REASONS else "other_response_validation"
         else:
@@ -843,7 +829,7 @@ def exchange(body, url, key, opener):
 def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
     body = prepare_request(raw, alias, allowed=allowed)
     ledger.reserve(body)
-    phase, response, response_id, usage = "transport", b"", None, None
+    phase, response_id = "transport", None
     try:
         response = send(body)
         phase = "response"
@@ -869,8 +855,7 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
             reason = "tool_or_public_announcement_validation"
         if response_id is not None:
             ledger.responses.add(response_id)
-        confirmed = quote(usage["input_tokens"], usage["output_tokens"]) if usage else Decimal(0)
-        ledger.finish(None, reason=reason, response_id=response_id, reported=max(confirmed, reported_charge(response)))
+        ledger.finish(None, reason=reason, response_id=response_id)
         raise ValueError("Azure response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)

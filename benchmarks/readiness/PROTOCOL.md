@@ -116,9 +116,9 @@ own, other models, stale-checkout handling or restraint on routine changes.
 
 At most $5 Luna and $2 Sol for each of qualification and study, counting every
 claim. A call counts at the most it could have cost until its reply is accepted,
-which for a grader means its judgment is valid and saved.
-A higher reported charge always counts, even in a refused reply, and stops the
-run. If a cap stops the run, the owner can approve a higher one, up to $10 each,
+which for a grader means its judgment is valid and saved. A refused reply keeps
+that amount. A valid reply that cost more counts in full and stops the run.
+If a cap stops the run, the owner can approve a higher one, up to $10 each,
 recorded beside the run and in the result. It can only finish the same slots and
 grading. One approval binds the exact statements before any reach Sol. No other
 live Azure benchmark may overlap.

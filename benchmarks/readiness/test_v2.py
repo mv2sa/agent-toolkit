@@ -657,13 +657,19 @@ def check_grading_limits():
         assert code == 1 and result["reason"] == "charge_above_reservation" and not list(world.stage.glob("graded-*"))
         assert Decimal(result["sol_usd"]) == (60_000 * Decimal("16.8") + 200 * 18) / 1_000_000
         assert world.launch("study")[1]["reason"] == "diagnosis_required"
-    for size, status, reason in ((60_000, "failed", "charge_above_reservation"), (900, "failed", "unexpected_ValueError")):
+    # A refused reply keeps the full claim, whatever it says it cost.
+    for size in (900, 60_000):
         with short_study() as world:
-            world.sol_input, world.sol_status = size, status
+            world.sol_input, world.sol_status = size, "failed"
             code, result = world.launch("study")
             (held, counted), = charged(world.stage, "*.sol-claim").values()
-            assert code == 1 and result["reason"] == reason and Decimal(result["sol_usd"]) == counted, result
-            assert counted == max(held, (size * Decimal("16.8") + 200 * 18) / 1_000_000)
+            assert code == 1 and result["reason"] == "unexpected_ValueError" and Decimal(result["sol_usd"]) == counted == held, result
+    # An accepted reply counts at its decoded cost, however its JSON is spelled.
+    with short_study() as world:
+        plain = world.sol
+        world.sol = lambda *request: plain(*request).replace(b'"usage"', b'"\\u0075sage"')
+        code, result = world.launch("study")
+        assert code == 0 and Decimal(result["sol_usd"]) == 2 * (900 * Decimal("16.8") + 200 * 18) / 1_000_000, result
     # A complete reply whose judgment is unusable keeps its full claim, across the restart too.
     for change in ({"support": []}, {"total": float("nan")}):
         with short_study() as world:
@@ -823,7 +829,8 @@ def check_earlier_stops():
     requests = lambda world: len(list(world.stage.rglob("*.claim")))
     blocked = lambda world: world.launch("qualification")[1]["reason"] == "diagnosis_required"
     diagnose = lambda folder, cause: (folder / "diagnosis.json").unlink(missing_ok=True) or study.write_new(folder / "diagnosis.json", {"cause": cause})
-    costly = response("Three lanterns.", []).replace(b'"input_tokens": 9000', b'"input_tokens": 900000')
+    costly = response("Three lanterns.", []).replace(
+        b'"input_tokens": 9000', b'"input_tokens": 900000').replace(b'"total_tokens": 9200', b'"total_tokens": 900200')
     with patch.object(study, "run_slot", quick_slot):
         # The small request before the slots costs too much, repeats an earlier reply, or is lost with the host.
         for case in ("costly", "replay", "host"):
