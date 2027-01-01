@@ -1513,11 +1513,12 @@ def _workflow_run_commands(workflow: str) -> str:
     """Return only `run:` text, so a `paths:` filter cannot pass for an executed test."""
     commands, block_indent = [], None
     for line in workflow.splitlines():
+        line = re.sub(r"(^|\s)#.*", "", line)
         indent = len(line) - len(line.lstrip())
         if block_indent is not None and line.strip() and indent <= block_indent:
             block_indent = None
         if block_indent is not None:
-            commands.append(line.split(" #", 1)[0] if not line.lstrip().startswith("#") else "")
+            commands.append(line)
             continue
         match = re.match(r"\s*(?:- )?run:\s*(.*)$", line)
         if match:
@@ -1534,8 +1535,21 @@ def test_every_test_module_runs_in_a_workflow():
     missing = [name for name in modules if not re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", commands)]
     assert modules and not missing, f"Test modules no workflow runs: {missing}"
 
-    filtered_only = "on:\n  push:\n    paths: ['tests/test_x.py']\njobs:\n  a:\n    steps:\n      - run: |\n          # test_y.py\n          true\n      - name: test_z.py\n"
-    assert not re.search(r"test_[xyz]\.py", _workflow_run_commands(filtered_only))
+    never_run = """on:
+  push:
+    paths: ['tests/test_x.py']
+jobs:
+  a:
+    steps:
+      - run: |  # test_x.py
+          # test_x.py
+          true  # test_x.py
+      - run: true # test_x.py
+      - name: test_x.py
+"""
+    assert "test_x.py" not in _workflow_run_commands(never_run)
+    assert "test_x.py" in _workflow_run_commands(never_run.replace("true  #", "pytest test_x.py  #"))
+    assert "test_x.py" in _workflow_run_commands(never_run.replace("run: true", "run: pytest test_x.py"))
 
 
 def test_independent_hosted_review_policy_parity_and_evidence_fields():
