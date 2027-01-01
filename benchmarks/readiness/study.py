@@ -332,7 +332,7 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
             except (ValueError, HTTPException) as error:
                 raise StudyStop(grader_fault(error)) from None
             write_new(folder / f"{role}-response.json", raw)
-            status, charge = folder / f"{role}.sol-status", reported_charge([raw], quote)
+            status, charge = folder / f"{role}.sol-status", reported_charge(raw, quote)
             if charge > bound:
                 write_new(status, {"maximum_usd": str(charge)})
                 raise StudyStop("charge_above_reservation")

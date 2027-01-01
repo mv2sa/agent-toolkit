@@ -545,6 +545,10 @@ class AzureGate(unittest.TestCase):
         for label, stream, observe, replayed, charge, reason in (
             ("announcement, high over two lines", spread, reject, False, *over),
             ("announcement, high over two lines, CRLF", spread.replace(b"\n", b"\r\n"), reject, False, *over),
+            ("announcement, high under an escaped name", completion(usage=high).replace(b'"usage"', b'"\\u0075sage"'), reject, False, *over),
+            ("failed, high around a comment line", failed(high).replace(b'"usage": {', b'"usage":\n: note\ndata: {'), None, False, *over),
+            ("prefix missing, high", b"{".join(completion(usage=high).rsplit(b"data: {", 1)), None, False, *over),
+            ("JSON cut off after the charge, high", failed(high)[:-4], None, False, *over),
             ("broken framing, high", failed(high).replace(b"\n\n", b"\n"), None, False, *over),
             ("announcement, low", completion(usage=low), reject, False, None, "tool_or_public_announcement_validation"),
             ("announcement, high", completion(usage=high), reject, False, gate.quote(90_000, 15), "charge_above_reservation"),

@@ -92,15 +92,18 @@ def test_nothing_is_sent_while_an_earlier_stop_is_unexplained(runner, tmp_path, 
     assert [(slot["status"], slot["reason"], slot["public"]) for slot in sealed] == ([("invalid", reason, [])] if outcome == "sealed" else [])
 
 
-@pytest.mark.parametrize("document, charge", [
+@pytest.mark.parametrize("reply, charge", [
     (b'{"usage": {"input_tokens": 1000000, "output_tokens": 0}}', "0.84"),
-    (b'{"response": {"usage": {"input_tokens": 0, "output_tokens": 1000000}}, "extra": [', "0"),
-    (b'{"response": {"usage": {"input_tokens": 0, "output_tokens": 1000000}}}', "0.9"),
+    (b'data: {"response": {"usage": {"input_tokens": 0, "output_tokens": 1000000}}}\n\n', "0.9"),
+    (b'{"usage": {"input_tokens": 0, "output_tokens": 1000000}, "cut off', "0.9"),
+    (b'\xff {"usage":\r\ndata: {"input_tokens": 0,\ndata: "output_tokens": 1000000}}', "0.9"),
+    (b'{"usage": {"input_tokens": 1000000, "output_tokens": 0}}{"usage": {"input_tokens": 1, "output_tokens": 0}}', "0.84"),
+    (b'{"text": "{\\"usage\\": {\\"input_tokens\\": 1000000, \\"output_tokens\\": 0}}"}', "0"),
     (b'{"usage": {"input_tokens": -1, "output_tokens": true}}', "0"),
-    (b'{"usage": null}', "0"), (b"[]", "0"), (b"\xff", "0"), (b"", "0"),
+    (b'{"usage": null}', "0"), (b'{"usage": []}', "0"), (b'{"usage": {"input_tokens": 1000000', "0"), (b"", "0"),
 ])
-def test_reported_charge_is_read_from_any_reply(runner, document, charge):
-    assert runner["azure_gate"].reported_charge([document, b"{}"]) == Decimal(charge)
+def test_reported_charge_is_found_in_any_reply(runner, reply, charge):
+    assert runner["azure_gate"].reported_charge(reply) == Decimal(charge)
 
 
 @pytest.mark.parametrize("cause, reason, transient", [

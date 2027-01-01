@@ -158,27 +158,18 @@ def reservation(size):
 
 
 
-def reported_charge(documents, price=quote):
-    """The highest charge a reply reports, however unusable the rest of it is. Zero if none can be read."""
-    highest = Decimal(0)
-    for document in documents:
+def reported_charge(raw, price=quote):
+    """The highest charge found anywhere in a reply, even if its framing or JSON is broken. Zero if there is none."""
+    text, highest = re.sub(r"[\r\n]+(?:data:|(?:event)?:[^\r\n]*)?", "\n", raw.decode("utf-8", "replace")), Decimal(0)
+    for match in re.finditer(r'"usage"\s*:\s*', text):
         try:
-            data = json.loads(document)
-            usage = data.get("response", data)["usage"]
+            usage, _ = json.JSONDecoder().raw_decode(text, match.end())
             counts = usage["input_tokens"], usage["output_tokens"]
-        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        except (ValueError, RecursionError, KeyError, TypeError):
             continue
         if all(type(count) is int and count >= 0 for count in counts):
             highest = max(highest, price(*counts))
     return highest
-
-
-def stream_documents(raw):
-    """Each event's data as the validator joins it, then each data line alone in case the framing is broken."""
-    for frame in raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n\n"):
-        lines = [line[5:] for line in frame.split(b"\n") if line.startswith(b"data:")]
-        yield b"\n".join(lines)
-        yield from lines
 
 
 def unique_keys(items):
@@ -852,7 +843,7 @@ def exchange(body, url, key, opener):
 def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
     body = prepare_request(raw, alias, allowed=allowed)
     ledger.reserve(body)
-    phase, response, response_id = "transport", b"", None
+    phase, response, response_id, usage = "transport", b"", None, None
     try:
         response = send(body)
         phase = "response"
@@ -878,7 +869,8 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
             reason = "tool_or_public_announcement_validation"
         if response_id is not None:
             ledger.responses.add(response_id)
-        ledger.finish(None, reason=reason, response_id=response_id, reported=reported_charge(stream_documents(response)))
+        confirmed = quote(usage["input_tokens"], usage["output_tokens"]) if usage else Decimal(0)
+        ledger.finish(None, reason=reason, response_id=response_id, reported=max(confirmed, reported_charge(response)))
         raise ValueError("Azure response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)
