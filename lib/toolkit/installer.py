@@ -288,6 +288,10 @@ def _tree_checksums(root: Path) -> tuple[dict[str, str], dict[str, str]]:
     return tree_files, tree_symlinks
 
 
+def _tree_directories(root: Path) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_dir() and not p.is_symlink())
+
+
 def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str, Any]:
     """Snapshot a single path safely: record symlink targets without traversing them."""
     if target.is_symlink():
@@ -320,6 +324,7 @@ def _snapshot_target(target: Path, backup_root: Path, rel_key: str) -> dict[str,
             "kind": "dir",
             "tree_files": tree_files,
             "tree_symlinks": tree_symlinks,
+            "tree_dirs": _tree_directories(dst),
         }
     return {"path": str(target), "rel_key": rel_key, "kind": "absent"}
 
@@ -928,7 +933,10 @@ def _matches_snapshot(path: Path, snapshot: dict[str, Any]) -> bool:
     if kind == "file" and path.is_file():
         return stat.S_IMODE(path.stat().st_mode) == snapshot["mode"] and sha256_file(path) == snapshot["sha256"]
     if kind == "dir" and path.is_dir():
-        return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"])
+        # Backups made before `tree_dirs` existed cannot tell whether an empty folder was added.
+        return _tree_checksums(path) == (snapshot["tree_files"], snapshot["tree_symlinks"]) and (
+            "tree_dirs" not in snapshot or _tree_directories(path) == snapshot["tree_dirs"]
+        )
     return False
 
 
@@ -1101,7 +1109,9 @@ def _describe_path(path: Path) -> dict[str, Any]:
         return {"kind": "file", "mode": stat.S_IMODE(path.stat().st_mode), "sha256": sha256_file(path)}
     if path.is_dir():
         tree_files, tree_symlinks = _tree_checksums(path)
-        return {"kind": "dir", "tree_files": tree_files, "tree_symlinks": tree_symlinks}
+        return {
+            "kind": "dir", "tree_files": tree_files, "tree_symlinks": tree_symlinks, "tree_dirs": _tree_directories(path),
+        }
     return {"kind": "absent"}
 
 
@@ -1340,7 +1350,10 @@ def _update_git_exclude(
         kept.append(EXCLUDE_BEGIN)
         kept.extend(sorted(combined))
         kept.append(EXCLUDE_END)
-    exclude_file.write_text("\n".join(kept).rstrip("\n") + ("\n" if kept else ""), encoding="utf-8")
+    atomic_write_private(
+        exclude_file.resolve(), "\n".join(kept).rstrip("\n") + ("\n" if kept else ""),
+        mode=stat.S_IMODE(exclude_file.stat().st_mode) if exclude_file.is_file() else 0o644,
+    )
 
 
 def _assert_safe_parent(root: Path, rel_posix: str) -> None:

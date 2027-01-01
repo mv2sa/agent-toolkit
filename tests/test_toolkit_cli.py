@@ -362,6 +362,7 @@ class _Killed(BaseException):
 class _InterruptedWrites:
     """Count filesystem changes and stop a command after `after` of them.
 
+    A file whose opening is stopped is left empty, as when the disk fills up between opening and writing.
     "kill" refuses every later change, so cleanup handlers cannot run. "fail" refuses one change, like a full disk.
     """
 
@@ -374,10 +375,12 @@ class _InterruptedWrites:
         def call(*args, **kwargs):
             if not changes(*args, **kwargs):
                 return real(*args, **kwargs)
-            if self.mode == "kill" and self.after is not None and self.count >= self.after:
+            position, self.count = self.count, self.count + 1
+            if position == self.after and real is self.real_open:
+                real(*args, **kwargs).close()
+            if self.mode == "kill" and self.after is not None and position >= self.after:
                 raise _Killed
-            self.count += 1
-            if self.mode == "fail" and self.after == self.count - 1:
+            if self.mode == "fail" and position == self.after:
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real(*args, **kwargs)
         return call
@@ -385,8 +388,10 @@ class _InterruptedWrites:
     def __enter__(self):
         self.patch = self.monkeypatch.context()
         patch = self.patch.__enter__()
+        self.real_open = None
         for name in self.CALLS:
             patch.setattr(os, name, self._wrap(getattr(os, name)))
+        self.real_open = io.open
         patch.setattr(io, "open", self._wrap(io.open, lambda file, mode="r", *_, **__: set(mode) & set("wax+")))
         return self
 
@@ -426,6 +431,7 @@ def _interruption_fixture(root: Path, operation: str, extra_backup_paths: tuple[
         _write(config / rel, text)
     for name in ("one", "two"):
         _write(root / "extra" / name, "Backed up.\n")
+    _write(checkout / ".git/info/exclude", "my-scratch-folder\n")
 
     backups = []
     commands = {
@@ -584,6 +590,10 @@ def test_interrupted_rollback_blocks_other_writers_and_keeps_later_user_changes(
                 commands[command]()
             assert edited.read_text(encoding="utf-8") == "Mine now.\n"
         os.replace(original, edited)
+    (tmp_path / "extra/my empty folder").mkdir()
+    with pytest.raises(RuntimeError, match="changed after the rollback was interrupted"):
+        commands["rollback"]()
+    (tmp_path / "extra/my empty folder").rmdir()
     (config / "opencode.json").rename(config / "moved-aside.json")
     assert rollback_toolkit(paths, unfinished)["rolled_back_to"] == unfinished
     assert "pending_rollback_backup" not in json.loads(paths.state_file.read_text(encoding="utf-8"))
