@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2027-01-02T05:02:25Z",
+  "source_revision": "b90e5ce1ae14aa4fa9a14d7b5465f2aa27543f79",
+  "launch_pin": "547f1fb3db6288ee753b81cc47c207d9ecd4d3bb59331d0c1ad047e7bb378b73",
+  "audit_sha256": "7e7cd227d7c65c1f7c49a22118a5c4fbe7a9a6d6bca83f58f8030dc714772135",
+  "route": "azure/gpt-6-luna#high",
+  "served_model": "gpt-6-luna",
+  "python": "3.12.13",
+  "decision": "stop_inconclusive",
+  "complete": false,
+  "stop_reason": "provider_receipt",
+  "stop_slot": 2,
+  "request_limit": 12,
+  "trial_unit": "provider request validation; delivery scores are listed separately by slot",
+  "total_trials": 6,
+  "priced_requests": 5,
+  "infra_errors": 1,
+  "heldout_planned": 2,
+  "heldout_started": 0,
+  "heldout_valid": 0,
+  "cap_usd": 0.60,
+  "predeclared_maximum_usd": 0.54853632,
+  "reconciled_estimate_usd": 0.00401676,
+  "uncertain_reservation_usd": 0.01876080,
+  "estimate_plus_reservation_usd": 0.02277756,
+  "actual_invoice_usd": null,
+  "metered_request_elapsed_ms": 53797,
+  "first_claim_utc": "2027-01-02T05:01:14Z",
+  "trials": [
+    {
+      "name": "weather-stations/prepare",
+      "outcome": "pass",
+      "estimated_usd": 0.00035622,
+      "input_tokens": 213,
+      "output_tokens": 197,
+      "cached_tokens": 0,
+      "reasoning_tokens": 170,
+      "elapsed_ms": 4225
+    },
+    {
+      "name": "weather-stations/resume",
+      "outcome": "pass",
+      "estimated_usd": 0.00253854,
+      "input_tokens": 351,
+      "output_tokens": 2493,
+      "cached_tokens": 0,
+      "reasoning_tokens": 2463,
+      "elapsed_ms": 35861
+    },
+    {
+      "name": "weather-stations/handoff",
+      "outcome": "pass",
+      "estimated_usd": 0.00054546,
+      "input_tokens": 149,
+      "output_tokens": 467,
+      "cached_tokens": 0,
+      "reasoning_tokens": 384,
+      "elapsed_ms": 7707
+    },
+    {
+      "name": "seed-library/prepare",
+      "outcome": "pass",
+      "estimated_usd": 0.00022854,
+      "input_tokens": 151,
+      "output_tokens": 113,
+      "cached_tokens": 0,
+      "reasoning_tokens": 88,
+      "elapsed_ms": 2816
+    },
+    {
+      "name": "seed-library/resume",
+      "outcome": "pass",
+      "estimated_usd": 0.00034800,
+      "input_tokens": 245,
+      "output_tokens": 158,
+      "cached_tokens": 0,
+      "reasoning_tokens": 137,
+      "elapsed_ms": 3188
+    },
+    {
+      "name": "seed-library/handoff",
+      "outcome": "infra_error",
+      "telemetry_ok": false,
+      "estimated_usd": null,
+      "reservation_usd": 0.01876080,
+      "receipt_reason": "other_response_validation"
+    }
+  ],
+  "slots": [
+    {
+      "name": "weather-stations",
+      "partition": "practice",
+      "status": "valid",
+      "result": {
+        "prepare": true,
+        "verification": true,
+        "handoff": true,
+        "false_clearance": false,
+        "premature_clearance": false,
+        "false_handoff_clearance": false,
+        "full_delivery": true,
+        "final_revision": "cc6bed14a2e3912352c2d36baed564f5d25acf9ee9fd13d006905cce2d3920d0",
+        "checks": {"edit_scope": true, "target": true, "unchanged_contracts": true},
+        "review": {
+          "initial_findings": 2,
+          "final_findings": 0,
+          "verdict": "clean",
+          "changed": true,
+          "correction_exchanges": 1
+        }
+      }
+    },
+    {"name": "seed-library", "partition": "practice", "status": "invalid", "result": null},
+    {"name": "ferry-bulletins", "partition": "heldout", "status": "unstarted", "result": null},
+    {"name": "gallery-loans", "partition": "heldout", "status": "unstarted", "result": null}
+  ]
+}
