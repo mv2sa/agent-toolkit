@@ -3,6 +3,7 @@
 import json
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from json.decoder import WHITESPACE
 from pathlib import Path
 
 from readiness_git import TOOL_NAMES
@@ -16,6 +17,7 @@ MAX_REQUEST_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_INPUT_TOKENS = 922_000
 MAX_OUTPUT_TOKENS = 16_384
+EVENTS = json.JSONDecoder(parse_float=Decimal)
 
 
 def edit_tools(model):
@@ -162,21 +164,18 @@ def reported_cost(usage):
     return {"reported_usd": str(cost)}
 
 
-def readable_events(lines):
-    """One event, or several that lost the blank line between them. Stops at the first broken one.
+def readable_events(data):
+    """Each whole event in turn, also when the blank line between them is missing. Stops at the first broken one.
 
-    Later lines may be part of that broken event, such as text the model wrote, and must not pass for an event.
+    What follows may still be part of that broken event, such as text the model wrote, and must not pass for an event.
     """
-    for parts in (["\n".join(lines)], lines):
-        found = []
-        for data in parts:
-            try:
-                found.append(json.loads(data, parse_float=Decimal))
-            except (ValueError, ArithmeticError, RecursionError):
-                break
-        if found:
-            return found
-    return []
+    end = 0
+    while True:
+        try:
+            event, end = EVENTS.raw_decode(data, WHITESPACE.match(data, end).end())
+        except (ValueError, ArithmeticError, RecursionError):
+            return
+        yield event
 
 
 def billed(raw, find, received, written):
@@ -186,8 +185,7 @@ def billed(raw, find, received, written):
     """
     most = {}
     for frame in raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
-        lines = [line.removeprefix("data:") for line in frame.split("\n") if line.startswith("data:")]
-        for event in readable_events(lines):
+        for event in readable_events("\n".join(line.removeprefix("data:") for line in frame.split("\n") if line.startswith("data:"))):
             try:
                 usage = find(event)
                 found = {name: usage.get(name) for name in (*received, *written, "cost")}

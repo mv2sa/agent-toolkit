@@ -179,6 +179,8 @@ class GeminiFormat(unittest.TestCase):
             (stream(paid(9, "STOP"), closing), Decimal(9), "charge_above_reservation"),
             (stream(paid(float(small), "STOP"), closing).replace(b', "modelVersion"', b',\r\ndata: "modelVersion"'), small, "price_above_list"),
             (stream(paid(9, "MAX_TOKENS")).replace(b', "modelVersion"', b',\r\ndata: "modelVersion"'), Decimal(9), "charge_above_reservation"),
+            (stream(chunk({"text": "Hi."}), paid(9, "STOP")).replace(b', "', b',\r\ndata: "').replace(b"\r\n\r\n", b"\r\n"), Decimal(9), "charge_above_reservation"),
+            (stream(chunk({"text": "Hi."}), paid(float(small), "STOP")).replace(b', "', b',\r\ndata: "').replace(b"\r\n\r\n", b"\r\n"), None, "price_above_list"),
             (stream(paid(float(small), "MAX_TOKENS")), None, "price_above_list"), (stream(paid(9, "SAFETY")), Decimal(9), "charge_above_reservation"),
             (stream(paid(9, None)), Decimal(9), "charge_above_reservation"), (stream(paid(9, "STOP"))[:-2], Decimal(9), "charge_above_reservation"),
         ):

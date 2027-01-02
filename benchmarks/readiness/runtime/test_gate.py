@@ -588,10 +588,16 @@ class RequestBroker(unittest.TestCase):
         usage = {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": 9}
         refused = lambda **changes: completion(usage={**usage, **changes}, status="failed", error={"code": "server_error"})
         whole = refused()
+        lines = lambda raw: raw.replace(b', "', b',\ndata: "')
+        before = completion(usage={**usage, "cost": None})
         cut = Mock(side_effect=IncompleteRead(whole))
         cases = {
             "several lines": whole.replace(b', "usage"', b',\ndata: "usage"'), "no blank line at the end": whole[:-1],
             "no blank line between events": whole.replace(b"\n\n", b"\n"), "cut off later": whole + b'event: x\ndata: {"resp',
+            "several lines and no blank line between events": lines(before + whole).replace(b"\n\n", b"\n"),
+            "the charge comes first": lines(whole + before).replace(b"\n\n", b"\n"),
+            "the next event is cut off": lines(whole).replace(b"\n\n", b"\n") + lines(before)[:-40],
+            "an earlier event is broken": lines(before)[:-40] + b"\n\n" + lines(whole),
             "other line endings": whole.replace(b"\n", b"\r"), "not text": whole + b"data: \xff\n\n",
             "a bad number beside it": refused(input_tokens=25.5), "only a cost": refused(input_tokens=None, output_tokens=None),
             "a repeated field": whole.replace(b'"usage"', b'"id": "other", "usage"'), "not JSON": whole.replace(b'"usage"', b'"x": NaN, "usage"'),
