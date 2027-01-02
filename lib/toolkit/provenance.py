@@ -1535,22 +1535,34 @@ def _hash_msg_id(msg_id: str) -> str:
     return hashlib.sha256(msg_id.encode("utf-8")).hexdigest()[:16]
 
 
+def _local_ancestor(repo: Path, candidate: str, cutoff: str) -> bool:
+    try:
+        check = subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(repo), "merge-base", "--is-ancestor", candidate, cutoff],
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, capture_output=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return check.returncode == 0
+
+
 def _load_local_watermark(
     paths: ToolkitPaths | None,
+    repo: Path,
     boundary: dict[str, Any],
     *,
     current_head: str,
     chain_head_shas: list[str],
-) -> tuple[int | None, set[str]]:
+) -> tuple[int | None, set[str], set[str]]:
     """Recover exact boundaries and replay exclusions from the matching private PR ledger."""
     if paths is None:
-        return None, set()
+        return None, set(), set()
     ledger = default_local_ledger_path(paths)
     if not ledger.is_file() or ledger.is_symlink():
-        return None, set()
+        return None, set(), set()
     entries = []
-    matches = []
-    anchor_chain: list[str] = []
+    matches = set()
+    anchor_chain = {boundary["head_sha"]}
     keys = ("head_sha", "merge_base_sha", "recorded_at")
     recorded_cutoff = _parse_iso_utc_ms(boundary["recorded_at"])
     try:
@@ -1570,29 +1582,35 @@ def _load_local_watermark(
             if not isinstance(head, str) or not SHA_RE.fullmatch(head):
                 continue
             if 0 < lm["watermark_done_ms"] <= recorded_cutoff and all(cur.get(key) == boundary.get(key) for key in keys):
-                matches.append((len(entries), scope, lm["watermark_done_ms"]))
+                matches.add((scope, lm["watermark_done_ms"]))
                 archived = prov.get("revisions")
-                anchor_chain = [
-                    rev["head_sha"] for rev in archived
-                    if isinstance(rev, dict) and isinstance(rev.get("head_sha"), str)
-                ] if isinstance(archived, list) else []
+                if isinstance(archived, list):
+                    anchor_chain.update(
+                        rev["head_sha"] for rev in archived
+                        if isinstance(rev, dict) and isinstance(rev.get("head_sha"), str)
+                    )
             entries.append((scope, head, lm["watermark_done_ms"], lm.get("included_msg_hashes")))
     except Exception:
-        return None, set()
-    if not matches or len({match[1:] for match in matches}) != 1:
-        return None, set()
-    anchor, scope, watermark = matches[-1]
-    linked_heads = set(chain_head_shas) | set(anchor_chain)
+        return None, set(), set()
+    if len(matches) != 1:
+        return None, set(), set()
+    scope, watermark = matches.pop()
+    equal_time_hashes: dict[str, set[str]] = defaultdict(set)
+    for entry_scope, head, completed, hashes in entries:
+        if entry_scope == scope and head != current_head and completed == watermark and isinstance(hashes, list):
+            equal_time_hashes[head].update(h for h in hashes if isinstance(h, str))
     seen = set()
-    for index, (entry_scope, head, completed, hashes) in enumerate(entries):
-        if entry_scope != scope or head == current_head or completed != watermark:
-            continue
-        # Older checkpoints in the same private PR stream remain available
-        # when their whole summaries no longer fit in the public archive.
-        if index <= anchor or head in linked_heads:
-            if isinstance(hashes, list):
-                seen.update(h for h in hashes if isinstance(h, str))
-    return watermark, seen
+    for head, hashes in equal_time_hashes.items():
+        if hashes and (head in anchor_chain or _local_ancestor(repo, head, boundary["head_sha"])):
+            seen.update(hashes)
+    # A rewritten prior HEAD may not be recoverable from Git or the private
+    # boundary row. Retain its link if it contributes distinct exclusions.
+    replay_links = set()
+    for head in chain_head_shas:
+        if equal_time_hashes.get(head, set()) - seen:
+            replay_links.add(head)
+            seen.update(equal_time_hashes[head])
+    return watermark, seen, replay_links
 
 
 def _collect_sessions_readonly(
@@ -1811,37 +1829,35 @@ def _prior_revision_has_ai(revision: dict[str, Any]) -> bool:
     return bool(revision.get("dev_succeeded")) or _prior_revision_ai_review_exists([revision])
 
 
-def _drop_optional_revision(revisions: list[dict[str, Any]]) -> bool:
+def _drop_optional_revision(revisions: list[dict[str, Any]], replay_links: set[str]) -> bool:
     """Drop the oldest optional summary, preserving the cutoff and any sole AI witness."""
-    if len(revisions) < 2:
-        return False
-    keep_oldest = _prior_revision_has_ai(revisions[0]) and not any(
-        _prior_revision_has_ai(revision) for revision in revisions[1:]
-    )
-    if keep_oldest and len(revisions) == 2:
-        return False
-    revisions.pop(1 if keep_oldest else 0)
-    return True
+    ai_count = sum(_prior_revision_has_ai(revision) for revision in revisions)
+    for index, revision in enumerate(revisions[:-1]):
+        if revision["head_sha"] not in replay_links and (ai_count != 1 or not _prior_revision_has_ai(revision)):
+            revisions.pop(index)
+            return True
+    return False
 
 
-def _compact_protected_history(revisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Preserve the newest cutoff and, if recorded, one genuine AI-use reference."""
-    latest = revisions[-1]
-    cutoff = {**latest, "dev_succeeded": [], "internal_review_succeeded": [], "coarse_tokens": None}
+def _compact_protected_history(revisions: list[dict[str, Any]], replay_links: set[str]) -> list[dict[str, Any]]:
+    """Preserve cutoff/replay links and the smallest genuine AI-use witness."""
+    required = replay_links | {revisions[-1]["head_sha"]}
+    slim = [{**rev, "dev_succeeded": [], "internal_review_succeeded": [], "coarse_tokens": None} for rev in revisions]
     candidates = []
-    for revision in reversed(revisions):
-        summary = {**revision, "dev_succeeded": [], "internal_review_succeeded": [], "coarse_tokens": None}
-        trailing_cutoff = [] if revision is latest else [cutoff]
-        candidates.extend([{**summary, "dev_succeeded": [ref]}, *trailing_cutoff] for ref in revision["dev_succeeded"])
+    for index in reversed(range(len(revisions))):
+        revision, summary = revisions[index], slim[index]
+        leading = [item for item in slim[:index] if item["head_sha"] in required]
+        trailing = [item for item in slim[index + 1:] if item["head_sha"] in required]
+        candidates.extend([*leading, {**summary, "dev_succeeded": [ref]}, *trailing] for ref in revision["dev_succeeded"])
         candidates.extend(
-            [{**summary, "internal_review_succeeded": [ref]}, *trailing_cutoff]
+            [*leading, {**summary, "internal_review_succeeded": [ref]}, *trailing]
             for ref in revision["internal_review_succeeded"]
             if _is_archived_ai_review(ref)
         )
     return min(
         candidates,
         key=_compact_size,
-        default=[cutoff],
+        default=[item for item in slim if item["head_sha"] in required],
     )
 
 
@@ -2069,6 +2085,7 @@ def _review_witnesses(
     declared: list[dict[str, Any]],
     *,
     review_mode: str | None,
+    review_strategy: str | None,
     self_reviewed: bool,
 ) -> tuple[dict[str, Any], ...]:
     need_mode = review_mode not in (None, "none", "unknown") and not declared
@@ -2084,7 +2101,11 @@ def _review_witnesses(
     )
     def projected_size(group: tuple[dict[str, Any], ...]) -> int:
         compact = [_compact_automatic_group(p) for p in group] + declared
-        return _compact_size([{**p, "pass": number} for number, p in enumerate(compact, 1)])
+        passes = [{**p, "pass": number} for number, p in enumerate(compact, 1)]
+        mode, strategy, passes = _infer_review_mode_and_strategy(
+            passes, override_mode=review_mode, override_strategy=review_strategy, default_when_empty=("unknown", "unknown")
+        )
+        return _compact_size({"mode": mode, "strategy": strategy, "passes": passes})
 
     return min(choices, key=projected_size, default=())
 
@@ -2097,23 +2118,26 @@ def _fit_collected_core(
     review_mode: str | None,
     review_strategy: str | None,
     self_reviewed: bool,
+    replay_links: set[str] | None = None,
 ) -> None:
     """Fit the wire limit without moving the cutoff or dropping current declarations."""
     revisions = payload["revisions"]
     prior_summaries = revisions.copy()
+    replay_links = replay_links or set()
     revisions[:] = [_bounded_revision_summary(summary) for summary in revisions]
     while len(revisions) > 50:
-        _drop_optional_revision(revisions)
+        if not _drop_optional_revision(revisions, replay_links):
+            raise ValueError("Provenance exceeds the v1 revision limit with required replay checkpoints retained")
     if _core_fits(payload):
         return
     if payload["telemetry_status"] == "auto_collected":
         payload["telemetry_status"] = "partial"
         payload["missing_reason"] = "telemetry_unavailable"
-    while _drop_optional_revision(revisions):
+    while _drop_optional_revision(revisions, replay_links):
         if _core_fits(payload):
             return
     if prior_summaries:
-        revisions[:] = _compact_protected_history(prior_summaries)
+        revisions[:] = _compact_protected_history(prior_summaries, replay_links)
         if _core_fits(payload):
             return
 
@@ -2127,7 +2151,7 @@ def _fit_collected_core(
     dev_options = successful_dev or ([] if declared_dev else auto_dev)
     dev_witness = min(dev_options, key=lambda group: _compact_size(_compact_automatic_group(group)), default=None)
     review_witnesses = _review_witnesses(
-        auto_passes, declared_passes, review_mode=review_mode, self_reviewed=self_reviewed
+        auto_passes, declared_passes, review_mode=review_mode, review_strategy=review_strategy, self_reviewed=self_reviewed
     )
 
     def renumber_review() -> None:
@@ -2190,6 +2214,7 @@ def collect_pr_provenance(
         _fit_collected_core(
             payload, auto_development=auto_development, auto_reviews=auto_reviews,
             review_mode=review_mode, review_strategy=review_strategy, self_reviewed=self_reviewed,
+            replay_links=replay_links,
         )
         result["digest"] = compute_digest12(payload)
         telemetry_sources = result.get("local_metrics", {}).get("telemetry_sources")
@@ -2290,6 +2315,7 @@ def collect_pr_provenance(
     #    above prior included completion times, so exact `> since_ms` avoids dropping later same-second turns).
     since_ms: int | None = None
     excluded_msg_hashes: set[str] = set()
+    replay_links: set[str] = set()
     used_coarse_prior_cutoff = False
     if since_iso is not None:
         since_ms = _parse_iso_utc_ms(since_iso)
@@ -2303,8 +2329,8 @@ def collect_pr_provenance(
                 for r in revisions
                 if isinstance(r, dict) and isinstance(r.get("head_sha"), str)
             ]
-            wm_ms, wm_hashes = _load_local_watermark(
-                paths, boundary_rev, current_head=shas["head_sha"], chain_head_shas=prior_chain_shas
+            wm_ms, wm_hashes, replay_links = _load_local_watermark(
+                paths, repo.resolve(), boundary_rev, current_head=shas["head_sha"], chain_head_shas=prior_chain_shas
             )
             if wm_ms is not None:
                 since_ms = wm_ms

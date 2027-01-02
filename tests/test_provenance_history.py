@@ -330,7 +330,8 @@ def test_oversized_automatic_telemetry_keeps_a_real_success_and_declarations(che
     assert "earlier revisions used AI models" in p.render_plain_disclosure(manual)
 
 
-def test_refresh_keeps_same_watermark_hashes_after_pruning_public_history(checkout, tmp_path):
+@pytest.mark.parametrize("oldest_order", ["before", "after", "rewritten"])
+def test_refresh_keeps_same_watermark_hashes_after_pruning_public_history(checkout, tmp_path, oldest_order):
     args, _, oldest_head = checkout
     paths = ToolkitPaths.from_env(tmp_path / "home")
     codex_home = tmp_path / "codex"
@@ -354,13 +355,25 @@ def test_refresh_keeps_same_watermark_hashes_after_pruning_public_history(checko
     store = {"external_stores": {"codex": codex_home}, "paths": paths}
     cutoff = {"since_iso": "2026-12-28T10:00:00Z"}
     oldest = p.collect_pr_provenance(**args, **store, **cutoff, external_sessions=[oldest_session])
-    p.append_local_provenance_ledger(**ledger, payload=oldest["payload"], local_metrics=oldest["local_metrics"])
+    if oldest_order == "rewritten":
+        oldest_head = "a" * 40
+        oldest["payload"]["current"]["head_sha"] = oldest_head
+    if oldest_order == "before":
+        p.append_local_provenance_ledger(**ledger, payload=oldest["payload"], local_metrics=oldest["local_metrics"])
     unrelated = p.collect_pr_provenance(**args, **store, **cutoff, external_sessions=[same_ms_session])
     unrelated["payload"]["current"]["head_sha"] = "d" * 40
     p.append_local_provenance_ledger(paths, pr_ref="example/other#1", payload=unrelated["payload"], local_metrics=unrelated["local_metrics"])
     middle_head = advance(args["repo"])
     middle = p.collect_pr_provenance(**args, **store, **cutoff, external_sessions=[middle_session], dev_declarations=LONG_REFS)
     p.append_local_provenance_ledger(**ledger, payload=middle["payload"], local_metrics=middle["local_metrics"])
+    if oldest_order != "before":
+        p.append_local_provenance_ledger(**ledger, payload=oldest["payload"], local_metrics=oldest["local_metrics"])
+    # A same-PR checkpoint at the same millisecond outside B's Git ancestry
+    # must not suppress C's new turn just because its ledger row exists.
+    unrelated["payload"]["current"]["head_sha"] = subprocess.check_output(
+        ["git", "rev-parse", "main"], cwd=args["repo"], text=True,
+    ).strip()
+    p.append_local_provenance_ledger(**ledger, payload=unrelated["payload"], local_metrics=unrelated["local_metrics"])
     assert oldest["local_metrics"]["watermark_done_ms"] == middle["local_metrics"]["watermark_done_ms"]
     assert not set(oldest["local_metrics"]["included_msg_hashes"]) & set(middle["local_metrics"]["included_msg_hashes"])
     middle["payload"]["revisions"] = p._archive_prior_revision(oldest["payload"], middle_head)
@@ -374,7 +387,8 @@ def test_refresh_keeps_same_watermark_hashes_after_pruning_public_history(checko
     current = p.collect_pr_provenance(**args, **store, **refresh, prior_body=body(middle))
     assert current["local_metrics"]["exact_tokens"]["input"] == 900
     kept = [entry["head_sha"] for entry in current["payload"]["revisions"]]
-    assert oldest_head not in kept and kept[-1] == middle_head
+    assert kept[-1] == middle_head
+    assert (oldest_head in kept) == (oldest_order == "rewritten")
     rendered = body(current)
     for record_current in (False, True):
         if record_current:
@@ -384,6 +398,45 @@ def test_refresh_keeps_same_watermark_hashes_after_pruning_public_history(checko
         assert p.validate_pr_provenance_body(body(repeated))["ok"]
     boundary = current["payload"]["revisions"][-1]
     stale = {**boundary, "recorded_at": CUTOFF_A}
-    assert p._load_local_watermark(paths, stale, current_head=current["payload"]["current"]["head_sha"], chain_head_shas=kept) == (None, set())
+    lookup = {"current_head": current["payload"]["current"]["head_sha"], "chain_head_shas": kept}
+    assert p._load_local_watermark(paths, args["repo"], stale, **lookup) == (None, set(), set())
     p.append_local_provenance_ledger(paths, pr_ref="example/other#1", payload=middle["payload"], local_metrics=middle["local_metrics"])
-    assert p._load_local_watermark(paths, boundary, current_head=current["payload"]["current"]["head_sha"], chain_head_shas=kept) == (None, set())
+    assert p._load_local_watermark(paths, args["repo"], boundary, **lookup) == (None, set(), set())
+
+
+def test_review_witness_size_includes_inferred_mode_and_strategy(checkout):
+    args, _, head = checkout
+    declarations = [f"{role}={ref}" for role in sorted(p.DEV_ROLES)[:4] for ref in LONG_REFS * 2][:71]
+    payload = p.collect_pr_provenance(**args, dev_declarations=declarations)["payload"]
+    current = payload["current"]
+    fresh = p.parse_review_pass_declaration(
+        "code_reviewer:independent_fresh_session=example/a", pass_num=1,
+        default_scope="full_diff", default_coverage="unconfirmed", head_sha=head, blocking_findings=None,
+    )
+    self_pass = p.parse_review_pass_declaration(
+        "self_review=example/self-aaa", pass_num=1,
+        default_scope="full_diff", default_coverage="unconfirmed", head_sha=head, blocking_findings=None,
+    )
+    assert p._compact_size(fresh) < p._compact_size(self_pass)
+    standalone = {"mode": "independent_fresh_session", "strategy": "single_pass_code", "passes": [fresh]}
+    self_review = {"mode": "self_review", "strategy": "custom", "passes": [self_pass]}
+    first_dev = current["development"][0]
+    original = first_dev["succeeded"][0]["model"]
+    model_refs = [ref for ref in [*first_dev["attempts"], *first_dev["succeeded"]] if ref["model"] == original]
+    for width in range(1, len(original) + 1):
+        for ref in model_refs:
+            ref["model"] = original[:width]
+        current["internal_review"] = standalone
+        larger = wire_size(payload)
+        current["internal_review"] = self_review
+        if wire_size(payload) <= p.PROV_MAX_BYTES < larger:
+            break
+    else:
+        pytest.fail("fixture must allow only the full self-review object")
+
+    current["internal_review"] = {
+        "mode": "mixed", "strategy": "single_pass_code", "passes": [fresh, {**self_pass, "pass": 2}],
+    }
+    p._fit_collected_core(payload, auto_development=0, auto_reviews=2, review_mode=None, review_strategy=None, self_reviewed=False)
+    assert current["internal_review"] == self_review
+    assert p.validate_pr_provenance_body(p.render_pr_provenance_markdown(payload))["ok"]
