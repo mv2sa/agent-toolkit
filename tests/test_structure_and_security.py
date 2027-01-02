@@ -1893,6 +1893,87 @@ def test_check_delivery_state_counts_text_that_becomes_binary_and_the_reverse(tm
     assert (size["additions"], size["deletions"], size["binary_files"]) == (70, 5000, 0)
 
 
+def test_check_delivery_state_ignores_attributes_that_call_binary_text(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "moved.bin").write_bytes(b"\0same\n" * 50)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "before")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "moved.bin").rename(tmp_path / "renamed.bin")
+    (tmp_path / "image.bin").write_bytes(b"\0\n" * 5000)
+    (tmp_path / "late.bin").write_bytes(b"line\n" * 2000 + b"\0")  # Git reads this as text without attributes too.
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "binary only")
+    plain = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (plain["counted_lines"], plain["binary_files"], plain["recommendation"]) == (2001, 1, "within_limits")
+    for attribute in ("diff", "-diff"):
+        (tmp_path / ".git/info/attributes").write_text(f"*.bin {attribute}\n", encoding="utf-8")
+        assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"] == plain
+
+
+def test_check_delivery_state_ignores_local_diff_settings(tmp_path):
+    _init_disposable_repo(tmp_path)
+    for name in "abc":
+        (tmp_path / name).write_text("".join(f"{name}{line}\n" for line in range(50)), encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "before")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    for name in "abc":
+        (tmp_path / f"{name}-moved").write_text((tmp_path / name).read_text() + "new\n", encoding="utf-8")
+        (tmp_path / name).unlink()
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "update-index", "--add", "--cacheinfo", f"160000,{base},module")
+    _git(tmp_path, "commit", "-m", "renames and a submodule")
+    plain = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert plain["counted_lines"] == 4
+    _git(tmp_path, "config", "diff.renameLimit", "1")
+    (tmp_path / ".gitmodules").write_text('[submodule "module"]\n\tpath = module\n\tignore = all\n', encoding="utf-8")
+    assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"] == plain
+
+
+def test_check_delivery_state_ignores_grafts(tmp_path):
+    _init_disposable_repo(tmp_path)
+    first = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "large.txt").write_bytes(b"line\n" * 5000)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "already delivered")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "-b", "topic")
+    _git(tmp_path, "commit", "--allow-empty", "-m", "topic")
+    head = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / ".git/info/grafts").write_text(f"{head} {first}\n", encoding="utf-8")
+    assert _git(tmp_path, "merge-base", "main", "topic").stdout.strip() == first
+    state = _delivery_cli(tmp_path, "--base-ref", "main", expected=2)
+    assert "grafts is deprecated" in state["errors"][0] and "split_advisory" not in state
+    _git(tmp_path, "config", "advice.graftFileDeprecated", "false")  # Older Git never warns.
+    size = _delivery_cli(tmp_path, "--base-ref", "main")["split_advisory"]
+    assert (size["merge_base"], size["counted_lines"]) == (base, 0)
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_check_delivery_state_never_fetches_for_a_partial_clone(tmp_path, monkeypatch, capsys, old_git):
+    source, clone = tmp_path / "source", tmp_path / "clone"
+    _init_disposable_repo(source)
+    _git(source, "config", "uploadpack.allowFilter", "true")
+    _git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+    base = _git(source, "rev-parse", "HEAD").stdout.strip()
+    (source / "both.txt").write_text("changed\n", encoding="utf-8")
+    _git(source, "commit", "-am", "second")
+    _git(tmp_path, "clone", "--filter=blob:none", source.as_uri(), "clone")
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    if old_git:  # Git before 2.45 does not know this switch.
+        real = subprocess.run
+        monkeypatch.setattr(subprocess, "run", lambda *args, env=None, **options: real(
+            *args, env=env and {key: value for key, value in env.items() if key != "GIT_NO_LAZY_FETCH"}, **options))
+    stored = lambda: sorted(path for path in (clone / ".git").rglob("*") if path.is_file())
+    before = stored()
+    assert check_delivery_state.main([str(clone), "--base-ref", base]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert "git diff-tree exited" in state["errors"][0] and "split_advisory" not in state
+    assert stored() == before
+
+
 def test_check_delivery_state_refuses_shallow_history(tmp_path):
     source = tmp_path / "source"
     _init_disposable_repo(source)

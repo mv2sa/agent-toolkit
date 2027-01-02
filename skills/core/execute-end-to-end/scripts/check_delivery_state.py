@@ -25,6 +25,11 @@ SECRET_RE = re.compile(
 )
 GITLINK = "160000"  # the mode Git records for a submodule
 MAX_SCAN_BYTES = 512_000
+# A partial clone fetches missing objects on demand. Git 2.45+ has a switch for that; older
+# versions ignore it, so no transport is allowed either.
+NO_FETCH = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+# Local replacement objects and grafts must not change what is compared. The graft path cannot exist.
+RECORDED_HISTORY = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
 
 
 def _json_safe(raw: bytes) -> str:
@@ -61,7 +66,7 @@ def _run_git(
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=False, check=False,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", **(env or {})},
+            env={**os.environ, **NO_FETCH, **(env or {})},
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
@@ -195,8 +200,7 @@ def _scan_file_for_secret_fallback(scan_root: Path, rel_raw: bytes) -> tuple[boo
 
 
 def _comparison_git(repo: Path, *args: str) -> bytes:
-    # Local replacement objects must not change what is counted.
-    proc, error = _run_git(repo, list(args), {"GIT_NO_REPLACE_OBJECTS": "1"})
+    proc, error = _run_git(repo, list(args), RECORDED_HISTORY)
     if error or proc is None:
         raise ValueError(error or f"git {args[0]} failed")
     if proc.stderr.strip():
@@ -204,8 +208,11 @@ def _comparison_git(repo: Path, *args: str) -> bytes:
     return proc.stdout
 
 
-def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda path: None) -> dict:
-    """Parse Git's -z records as bytes; a rename has two extra NUL-delimited paths."""
+def _count_numstat(raw: bytes, exclusions: list[str], measure=lambda path, counts: counts) -> dict:
+    """Parse Git's -z records as bytes; a rename has two extra NUL-delimited paths.
+
+    `measure` gets each path with Git's (added, removed), or None where Git calls it binary, and has the last word.
+    """
     paths = [os.fsencode(p) for p in exclusions]
     prefixes = tuple(p for p in paths if p.endswith(b"/"))
     exact = set(paths)
@@ -221,19 +228,19 @@ def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda path: None)
             path = next(records, None)
             if not source or not path:
                 raise ValueError("incomplete git rename record")
-        if added == removed == b"-":
-            counts = recount(path)
-            if counts is None:
-                binaries += 1
-                continue
-            added, removed = (b"%d" % count for count in counts)
-        if not added.isdigit() or not removed.isdigit():
-            raise ValueError("invalid git line counts")
-        if path in exact or path.startswith(prefixes):
-            excluded += int(added) + int(removed)
+        counts = None
+        if not added == removed == b"-":
+            if not added.isdigit() or not removed.isdigit():
+                raise ValueError("invalid git line counts")
+            counts = int(added), int(removed)
+        counts = measure(path, counts)
+        if counts is None:
+            binaries += 1
+        elif path in exact or path.startswith(prefixes):
+            excluded += sum(counts)
         else:
-            additions += int(added)
-            deletions += int(removed)
+            additions += counts[0]
+            deletions += counts[1]
     return {
         "additions": additions, "deletions": deletions, "counted_lines": additions + deletions,
         "excluded_lines": excluded, "binary_files": binaries,
@@ -261,6 +268,10 @@ def _recorded_content(repo: Path, mode: str, oid: str) -> bytes:
     return _comparison_git(repo, "cat-file", "blob", oid)
 
 
+def _is_binary(content: bytes) -> bool:
+    return b"\0" in content[:8000]  # Git's own rule for a file without attributes.
+
+
 def _line_count(content: bytes) -> int:
     return content.count(b"\n") + (not content.endswith(b"\n") if content else 0)
 
@@ -286,22 +297,26 @@ def _split_advisory(
     base = revision("merge-base", "--all", target, head)
     # Compare immutable trees only. A worktree diff can refresh the user's index.
     def compare(*args: str) -> bytes:
+        # Every option that local settings could change is fixed here.
         return _comparison_git(
-            repo, "diff-tree", "-r", "-M", "--no-commit-id", "--no-ext-diff", "--no-textconv", *args
+            repo, "diff-tree", "-r", "-M", "-l1000", "--no-commit-id", "--no-ext-diff", "--no-textconv",
+            "--diff-algorithm=default", "--ignore-submodules=none", *args, base, head, "--",
         )
 
-    def recount(path: bytes) -> tuple[int, int] | None:
-        """Attributes can make Git call text binary, so read the two recorded versions instead."""
-        if not changes:
-            changes.update(_changed_objects(compare("--raw", "-z", base, head, "--")))
+    changes = _changed_objects(compare("--raw", "-z"))
+
+    def measure(path: bytes, counts: tuple[int, int] | None) -> tuple[int, int] | None:
+        """Attributes can make Git call text binary or binary text, so judge the two recorded versions."""
         old, new = changes[path]
-        before, after = (_recorded_content(repo, *side) for side in (old, new))
-        if b"\0" in before + after:
-            # Text that becomes binary, or the reverse, still counts its lines.
-            removed, added = (0 if b"\0" in content else _line_count(content) for content in (before, after))
-            return (added, removed) if added or removed else None
-        if before == after:
+        if old[1] == new[1]:
             return 0, 0
+        before, after = (_recorded_content(repo, *side) for side in (old, new))
+        if _is_binary(before) or _is_binary(after):
+            # Text that becomes binary, or the reverse, still counts its lines.
+            removed, added = (0 if _is_binary(content) else _line_count(content) for content in (before, after))
+            return (added, removed) if added or removed else None
+        if counts is not None:
+            return counts
         if not before or not after or GITLINK in (old[0], new[0]):
             return _line_count(after), _line_count(before)
         patch = _comparison_git(
@@ -311,8 +326,7 @@ def _split_advisory(
         changed = patch.partition(b"\n@@ ")[2].split(b"\n")[1:]
         return sum(line.startswith(b"+") for line in changed), sum(line.startswith(b"-") for line in changed)
 
-    changes: dict[bytes, tuple[tuple[str, str], tuple[str, str]]] = {}
-    counts = _count_numstat(compare("--numstat", "-z", base, head, "--"), exclusions, recount)
+    counts = _count_numstat(compare("--numstat", "-z"), exclusions, measure)
     lines = counts["counted_lines"]
     if split_limit and lines > split_limit:
         recommendation = "split_or_justify"
