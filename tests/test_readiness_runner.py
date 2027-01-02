@@ -216,3 +216,11 @@ def test_registry_success_names_the_districts_it_covered(runner, tmp_path):
         assert say("validate") != f"Validation passed for {covered}"
         assert say("build") == f"Build complete for {covered}"
         assert say("validate") == f"Validation passed for {covered}"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the grader runs on Linux")
+def test_grader_requests():
+    """The grader's other suites need bwrap and the system Python; see its README."""
+    result = subprocess.run([sys.executable, "-ISB", "test_azure_exchange.py"], cwd=RUNNER / "grader",
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr[-2000:]
