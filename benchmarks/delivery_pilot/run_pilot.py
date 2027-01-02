@@ -274,6 +274,7 @@ def audit(root, frozen):
 def execute(action, root, record, frozen, credentials):
     try:
         if (f"azure/{MODEL}#{EFFORT}" != ROUTE or MAX_OUTPUT_TOKENS != 16_384 or TEMPLATE_TOKENS != 4_096
+                or quote(1_000_000, 0) != Decimal("0.84") or quote(0, 1_000_000) != Decimal("0.90")
                 or reservation(MAX_BODY) * 12 != Decimal("0.54853632") or reservation(MAX_BODY) * 12 > CAP):
             raise suite.Invalid("route_or_cap_changed")
         if action == "freeze":

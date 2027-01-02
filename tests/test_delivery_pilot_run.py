@@ -251,6 +251,18 @@ def test_frozen_root_without_a_claim_was_not_interrupted(pilot, tmp_path):
     assert report["requests_claimed"] == 0 and all(row["status"] == "unstarted" for row in report["slots"])
 
 
+def test_price_drift_refuses_freeze_even_when_reservation_is_unchanged(pilot, tmp_path, monkeypatch, capsys):
+    def changed_quote(input_tokens, output_tokens):
+        return (Decimal("0.94") * input_tokens + Decimal("0.675") * output_tokens) / 1_000_000
+
+    input_limit = pilot.MAX_BODY + pilot.TEMPLATE_TOKENS
+    assert changed_quote(input_limit, pilot.MAX_OUTPUT_TOKENS) == pilot.reservation(pilot.MAX_BODY)
+    monkeypatch.setattr(pilot, "quote", changed_quote)
+    assert pilot.execute("freeze", tmp_path, b"{}", "unused-pin", (None, None)) == 2
+    assert capsys.readouterr().err.strip() == "route_or_cap_changed"
+    assert not (tmp_path / "freeze.json").exists()
+
+
 def test_offline_audit_rejects_modified_reply(pilot, rehearsal, tmp_path):
     root = tmp_path / "private"
     rehearsal(root)

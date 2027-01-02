@@ -42,3 +42,7 @@ and reviewed source pin; remove owned raw scratch after evidence verification.
 Upkeep: rerun the model-free tests for protocol, validator or route changes. Reverify
 deployment identity, pricing and the current transport on any expressly approved rerun.
 New or materially changed scored cases need an independent freeze and fresh canary.
+
+The pilot shares the readiness settings and budget ledger. A change to the expected
+route, framing, output limit or either token rate stops a new freeze until the pilot
+is reviewed and updated. Audit an earlier run using its archived source revision.
