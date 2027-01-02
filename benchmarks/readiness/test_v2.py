@@ -1024,17 +1024,17 @@ def check_earlier_stops():
                 expected = {"costly": "charge_above_reservation", "replay": "response_replay", "host": "host_interrupted"}[case]
                 assert listed == [("preflight", int(folder.parent.name[7:]), 1, expected, "host")], listed
                 assert json.loads((world.stage / "aggregate.json").read_bytes())["reruns"] == result["reruns"]
-        # A provider that charges more than the price list ends the release, whatever the diagnosis.
+        # A provider that charges more than the price list ends the release, whatever the diagnosis or the next mode.
         with runs() as scratch:
             os.chmod(scratch, 0o700)
             world = World(Path(scratch))
             world.preflight = response("Three lanterns.", [], cost=float(gate.quote(9000, 200)) + 0.001)
-            assert world.launch("qualification")[1]["reason"] == "capacity_preflight"
-            folder, world.preflight, before = world.stage / "launch-1" / "capacity", None, requests(world)
+            assert world.launch("practice")[1]["reason"] == "capacity_preflight"
+            folder, world.preflight = world.stage / "launch-1" / "capacity", None
             assert json.loads((folder / "aggregate.json").read_bytes())["reason"] == "price_above_list"
-            for cause in ("provider", "host"):
+            for cause, mode, sent in (("provider", "practice", 1), ("host", "practice", 1), ("host", "qualification", 0)):
                 diagnose(folder, cause)
-                assert world.launch("qualification")[1]["reason"] == "price_above_list" and requests(world) == before
+                assert world.launch(mode)[1]["reason"] == "price_above_list" and requests(world) == sent, (cause, mode)
         # A throttled small request needs no diagnosis.
         with runs() as scratch:
             os.chmod(scratch, 0o700)

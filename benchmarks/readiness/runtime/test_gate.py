@@ -566,6 +566,19 @@ class RequestBroker(unittest.TestCase):
                     call()
                 self.assertEqual((ledger.stop_reason, ledger.cost), (stop, counted))
                 self.assertEqual("above_list" in json.loads((ledger.claims / "1.1.status").read_bytes()), stop is not None)
+        for ending, reason in (({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, "response_incomplete_output_limit"),
+                               ({"status": "failed", "error": {"code": "server_error"}}, "response_failed_server"), ({"model": "another-model"}, "response_identity")):
+            for cost, tokens, counted, stop in ((None, 25, None, reason), (0.011, 25, None, "price_above_list"), (9, 25, 9, "charge_above_reservation"),
+                                                (9, 0, 9, "charge_above_reservation"), ("9", 25, None, reason)):
+                with self.subTest(refused=reason, cost=cost, tokens=tokens), tempfile.TemporaryDirectory() as scratch:
+                    ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
+                    ledger.start_slot()
+                    usage = {"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15, "cost": cost}
+                    with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
+                        gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion(usage=usage, **ending))
+                    self.assertEqual((ledger.stop_reason, ledger.cost), (stop, counted or ledger.reserved))
+                    status = json.loads((ledger.claims / "1.1.status").read_bytes())
+                    self.assertEqual("above_list" in status, type(cost) in (int, float) and tokens > 0)
         for cost in ("0.1", -1, True, [1]):
             with self.subTest(cost=cost), self.assertRaises(wire.ResponseStop):
                 responses_format.attest_stream(completion(usage={"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": cost}))
@@ -604,8 +617,8 @@ class RequestBroker(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observe)
                     status = json.loads((ledger.claims / "1.1.status").read_bytes())
-                    # Only a complete, validated reply proves its charge. A failed one keeps the reservation.
-                    proven = tokens == 900_000 and stream != failed
+                    # A failed reply is paid for as well.
+                    proven = tokens == 900_000
                     expected = "charge_above_reservation" if proven else reason
                     charge = gate.quote(900_000, 15) if proven else ledger.reserved
                     self.assertEqual((ledger.stopped, ledger.stop_reason, status["reason"]), (True, expected, expected))

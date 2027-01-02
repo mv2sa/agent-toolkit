@@ -30,7 +30,8 @@ def slot_config(task):
     config = json.loads((ROOT / "opencode.json").read_bytes())
     model, effort = AGENT["model"], AGENT["effort"]
     provider = config["providers"][CLIENT_ID] = config["providers"].pop("PROVIDER")
-    provider.update(package=FORMAT.CLIENT["package"], settings=FORMAT.CLIENT["settings"])
+    provider["package"] = FORMAT.CLIENT["package"]
+    provider["settings"].update(FORMAT.CLIENT["settings"])
     entry = provider["models"][model] = provider["models"].pop("MODEL")
     entry["capabilities"]["reasoning"]["effort"] = [effort]
     entry["variants"][0].update(id=effort, body=FORMAT.CLIENT["body"])

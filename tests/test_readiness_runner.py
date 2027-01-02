@@ -95,8 +95,8 @@ def test_nothing_is_sent_while_an_earlier_stop_is_unexplained(runner, tmp_path, 
     assert [(slot["status"], slot["reason"], slot["public"]) for slot in sealed] == ([("invalid", reason, [])] if outcome == "sealed" else [])
 
 
-@pytest.mark.parametrize("folder", ["launch-1/capacity", "slot-01-try-1"])
-def test_no_diagnosis_reopens_a_release_whose_prices_are_too_low(runner, tmp_path, folder):
+@pytest.mark.parametrize("folder", ["release-qualification/launch-1/capacity", "release-qualification/slot-01-try-1", "release-practice/slot-08-try-1"])
+def test_no_diagnosis_or_mode_reopens_a_release_whose_prices_are_too_low(runner, tmp_path, folder):
     study, path = runner["study"], tmp_path / folder
     path.mkdir(parents=True)
     study.write_new(path / "1.1.claim", {"maximum_usd": "0.02"})
@@ -105,7 +105,8 @@ def test_no_diagnosis_reopens_a_release_whose_prices_are_too_low(runner, tmp_pat
         study.write_new(path / name, {"reason": "price_above_list"})
     study.write_new(path / "diagnosis.json", {"cause": "provider"})
     with pytest.raises(study.StudyStop, match="^price_above_list$"):
-        study.settle_earlier(tmp_path, "qualification")
+        study.settle_earlier(tmp_path / "release-qualification", "qualification")
+    study.settle_earlier(tmp_path / "other-qualification", "qualification")
 
 
 @pytest.mark.parametrize("cause, reason, transient", [
@@ -378,7 +379,11 @@ def test_a_launch_without_its_key_stops_before_it_leaves_a_trace(runner, tmp_pat
 
 @pytest.mark.parametrize("provider, limits, outcome", [
     ("azure", {}, "rate_headers_unavailable"),
+    ("azure", {"limit_tokens": 9, "remaining_tokens": 0}, "rate_headers_unavailable"),
     ("google", {}, "rate_headroom_unreported"),
+    ("google", {"limit_tokens": 9, "remaining_tokens": 0}, "rate_headroom_insufficient"),
+    ("google", {"remaining_requests": 1}, "rate_headroom_insufficient"),
+    ("google", {"limit_requests": 60, "remaining_requests": 50}, "rate_headroom_unreported"),
     ("google", {"limit_tokens": 9, "remaining_tokens": 9, "limit_requests": 9, "remaining_requests": 9}, "rate_headroom_insufficient"),
     ("openai", {"limit_tokens": 10**6, "remaining_tokens": 10**6, "limit_requests": 9, "remaining_requests": 9}, "rate_headroom_attested"),
 ])
@@ -461,7 +466,7 @@ def test_the_agent_model_comes_only_from_settings(runner, tmp_path):
             assert (name, model, entry["capabilities"]["reasoning"]["effort"]) == (client, agent["model"], [agent["effort"]])
             assert entry["variants"][0]["id"] == agent["effort"] and json.dumps(entry["variants"][0]["body"]).count(f'"{agent["effort"]}"') == 1
             assert [rule["effect"] for rule in config["policies"] if rule["resource"] == client] == ["allow"]
-            assert not any(word in json.dumps(config) for word in ("PROVIDER", "MODEL", "EFFORT", "PACKAGE"))
+            assert not any(word in json.dumps(config) for word in ("PROVIDER", "MODEL", "EFFORT", "PACKAGE", "ADDRESS"))
     named = [path.name for path in RUNNER.rglob("*.py") if "grader" not in path.parts and "gpt-6-luna" in path.read_text()]
     assert named == ["providers.py"]  # Only the price list names a model.
     grader = (RUNNER / "grader/azure_preflight.py").read_text()

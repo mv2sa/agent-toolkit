@@ -169,6 +169,25 @@ class GeminiFormat(unittest.TestCase):
         self.assertEqual(gemini_format.attest_stream(raw)[1], {"input_tokens": 25, "output_tokens": 15})
         self.assertEqual(list(gemini_format.announced(raw)), [("public", "Hi.")])
 
+    def test_a_reported_cost_counts_wherever_it_appears_and_even_when_the_reply_is_refused(self):
+        usage = chunk()["usageMetadata"]
+        paid = lambda cost, finish: chunk({"text": "Hi."}, finish=finish, usageMetadata={**usage, "cost": cost})
+        closing = {"usageMetadata": usage, "modelVersion": wire.SERVED_MODEL, "responseId": "fixture"}
+        small = gate.quote(25, 15) + Decimal("0.001")
+        for raw, counted, stop in (
+            (stream(paid(float(small), "STOP"), closing), small, "price_above_list"),
+            (stream(paid(9, "STOP"), closing), Decimal(9), "charge_above_reservation"),
+            (stream(paid(float(small), "MAX_TOKENS")), None, "price_above_list"), (stream(paid(9, "SAFETY")), Decimal(9), "charge_above_reservation"),
+            (stream(paid(9, None)), Decimal(9), "charge_above_reservation"), (stream(paid(9, "STOP"))[:-2], Decimal(9), "charge_above_reservation"),
+        ):
+            with self.subTest(stop=stop, raw=raw[:200]), tempfile.TemporaryDirectory() as scratch:
+                ledger = gate.Ledger(Path(scratch) / "ledger", gate.MOST_APPROVABLE)
+                ledger.start_slot()
+                with self.assertRaises(ValueError):
+                    gate.guarded_call(request(), wire.MODEL, ledger, lambda _body: raw, allowed=wire.STRUCTURED_TOOLS)
+                self.assertEqual((ledger.stop_reason, ledger.cost), (stop, counted or ledger.reserved))
+                self.assertTrue(json.loads((ledger.claims / "1.1.status").read_bytes())["above_list"])
+
     def test_the_broker_accepts_only_the_address_of_the_configured_model(self):
         other = gemini_format.PATH.replace(wire.MODEL, "another-model")
         for path, status, stop in ((gemini_format.PATH, b" 200 ", None), (other, b" 400 ", "broker_request_shape"),

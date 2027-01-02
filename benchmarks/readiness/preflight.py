@@ -77,14 +77,14 @@ class RateObserver:
 
 
 def assess(limits):
-    for unit in ("tokens", "requests"):
-        limit, remaining = limits.get("limit_" + unit), limits.get("remaining_" + unit)
-        if limit is None or remaining is None or remaining > limit:
-            return "rate_headers_unavailable" if AGENT["provider"] == "azure" else "rate_headroom_unreported"
-    if (limits["remaining_tokens"] < MIN_REMAINING_TOKENS
-            or limits["remaining_requests"] < MIN_REMAINING_REQUESTS):
+    complete = all(limits.get("limit_" + unit, -1) >= limits.get("remaining_" + unit, float("inf")) for unit in ("tokens", "requests"))
+    if not complete and AGENT["provider"] == "azure":
+        return "rate_headers_unavailable"
+    # A provider that reports only one of them can still say that it is used up.
+    if (limits.get("remaining_tokens", MIN_REMAINING_TOKENS) < MIN_REMAINING_TOKENS
+            or limits.get("remaining_requests", MIN_REMAINING_REQUESTS) < MIN_REMAINING_REQUESTS):
         return "rate_headroom_insufficient"
-    return "rate_headroom_attested"
+    return "rate_headroom_attested" if complete else "rate_headroom_unreported"
 
 
 def check_capacity(stage, pin, qualified, choose_deployment, credentials, cap, seen):

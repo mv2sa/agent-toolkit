@@ -11,7 +11,7 @@
   "providers": {
     "PROVIDER": {
       "package": "PACKAGE",
-      "settings": {},
+      "settings": { "baseURL": "ADDRESS", "apiKey": "local-bridge-no-credential" },
       "models": {
         "MODEL": {
           "capabilities": { "tools": true, "reasoning": { "supported": true, "effort": ["EFFORT"] } },

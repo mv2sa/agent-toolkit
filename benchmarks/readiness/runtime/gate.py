@@ -125,7 +125,7 @@ class Ledger:
             raise RequestStop(RequestReason.CLAIM_WRITE) from None
 
     def finish(self, usage, *, reason=None, response_id=None, checked=None):
-        """A refused response keeps its full reservation, or its `checked` usage if that cost more. An accepted one counts at its cost."""
+        """A refused response keeps its full reservation, or what it reports (`checked`) if that cost more. An accepted one counts at its cost."""
         if not self.pending:
             raise ValueError("no reserved request")
         if usage is None:
@@ -135,7 +135,8 @@ class Ledger:
         else:
             charge = used(usage)
         known = usage or checked
-        above_list = known is not None and used(known) > quote(known["input_tokens"], known["output_tokens"]) + ROUNDING
+        # Without token counts, a refused response says nothing about the price of a token.
+        above_list = bool(known and known["input_tokens"]) and used(known) > quote(known["input_tokens"], known["output_tokens"]) + ROUNDING
         if above_list:
             self.stopped = True
             self.stop_reason = "price_above_list"
@@ -177,10 +178,11 @@ def exchange(body, url, key, opener):
 def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
     body = FORMAT.prepare_request(raw, alias, allowed=allowed)
     ledger.reserve(body)
-    phase, response_id, usage = "transport", None, None
+    phase, response_id, usage, paid = "transport", None, None, None
     try:
         response = send(body)
         phase = "response"
+        paid = FORMAT.paid(response)
         response_id, usage = FORMAT.attest_stream(response)
         if response_id in ledger.responses:
             raise ResponseStop(ResponseReason.REPLAY)
@@ -203,7 +205,7 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
             reason = "tool_or_public_announcement_validation"
         if response_id is not None:
             ledger.responses.add(response_id)
-        ledger.finish(None, reason=reason, response_id=response_id, checked=usage)
+        ledger.finish(None, reason=reason, response_id=response_id, checked=usage or paid)
         raise ValueError("response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)

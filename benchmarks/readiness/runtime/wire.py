@@ -162,6 +162,25 @@ def reported_cost(usage):
     return {"reported_usd": str(cost)}
 
 
+def token_count(usage, name):
+    value = usage.get(name, 0)
+    if type(value) is not int or value < 0:
+        raise ResponseStop(ResponseReason.USAGE)
+    return value
+
+
+def billed(raw, read):
+    """The highest counts and cost anywhere in a reply. A refused or broken one is paid for too."""
+    most = {}
+    for line in raw.splitlines():
+        try:
+            found = read(unpack(line.removeprefix(b"data:"))) if line.startswith(b"data:") else {}
+        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
+            continue
+        most.update({name: max(most.get(name, value), value, key=Decimal) for name, value in found.items()})
+    return most
+
+
 def unique_keys(items):
     result = dict(items)
     if len(result) != len(items):

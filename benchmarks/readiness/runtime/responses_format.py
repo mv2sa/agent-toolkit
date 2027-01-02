@@ -6,8 +6,8 @@ import re
 from providers import request_additions
 from settings import AGENT
 from wire import (EFFORT, MAX_INPUT_TOKENS, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES, MODEL, OUTPUT_INSTRUCTION, SERVED_MODEL,
-                  RequestReason, RequestStop, ResponseReason, ResponseStop, check_tool_names, exact_json, offered_tools,
-                  reject_constant, reported_cost, sse_frames, unique_keys, unpack)
+                  RequestReason, RequestStop, ResponseReason, ResponseStop, billed, check_tool_names, exact_json, offered_tools,
+                  reject_constant, reported_cost, sse_frames, token_count, unique_keys, unpack)
 
 
 ENDPOINT = "/responses"
@@ -18,8 +18,7 @@ FIELDS = {"model", "input", "tools", "tool_choice", "reasoning", "include", "max
 ADDITIONS = request_additions(AGENT)
 CLIENT = {
     "package": "@opencode/ai/providers/openai-compatible/responses",
-    "settings": {"baseURL": "http://127.0.0.1:18080/openai/v1", "apiKey": "local-bridge-no-credential",
-                 "transport": "http", "encoding": "none"},
+    "settings": {"baseURL": "http://127.0.0.1:18080/openai/v1", "transport": "http", "encoding": "none"},
     "body": {"reasoning": {"effort": EFFORT}, "max_output_tokens": MAX_OUTPUT_TOKENS, "store": False},
 }
 
@@ -529,6 +528,15 @@ def attest_stream(raw, *, require_exact_terminal=False):
             or not 0 < b <= MAX_OUTPUT_TOKENS or total != a + b):
         raise ResponseStop(ResponseReason.USAGE)
     return response_id, {"input_tokens": a, "output_tokens": b, **reported_cost(usage)}
+
+
+def paid(raw):
+    """What a reply cost, whether or not it is accepted."""
+    def read(event):
+        usage = event["response"]["usage"]
+        return {"input_tokens": token_count(usage, "input_tokens"), "output_tokens": token_count(usage, "output_tokens"), **reported_cost(usage)}
+
+    return billed(raw, read)
 
 
 def announced(raw):

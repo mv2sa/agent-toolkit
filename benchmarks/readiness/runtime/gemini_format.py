@@ -3,8 +3,8 @@
 import json
 
 from wire import (EFFORT, MAX_INPUT_TOKENS, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES, MODEL, OUTPUT_INSTRUCTION, SERVED_MODEL,
-                  RequestReason, RequestStop, ResponseReason, ResponseStop, check_tool_names, exact_json, offered_tools,
-                  reject_constant, reported_cost, sse_frames, unique_keys, unpack)
+                  RequestReason, RequestStop, ResponseReason, ResponseStop, billed, check_tool_names, exact_json, offered_tools,
+                  reject_constant, reported_cost, sse_frames, token_count, unique_keys, unpack)
 
 
 ENDPOINT = f"/models/{MODEL}:streamGenerateContent?alt=sse"
@@ -12,7 +12,7 @@ PATH = "/v1beta" + ENDPOINT
 GENERATION = {"maxOutputTokens": MAX_OUTPUT_TOKENS, "thinkingConfig": {"includeThoughts": True, "thinkingLevel": EFFORT}}
 CLIENT = {
     "package": "@opencode/ai/providers/google",
-    "settings": {"baseURL": "http://127.0.0.1:18080/v1beta", "apiKey": "local-bridge-no-credential"},
+    "settings": {"baseURL": "http://127.0.0.1:18080/v1beta"},
     "body": {"generationConfig": GENERATION},
 }
 ERRORS = {
@@ -171,11 +171,15 @@ def reply_parts(candidate):
             raise ResponseStop(ResponseReason.ITEM_PARTS)
 
 
-def count(usage, name):
-    value = usage.get(name, 0)
-    if type(value) is not int or value < 0:
-        raise ResponseStop(ResponseReason.USAGE)
-    return value
+def counts(usage):
+    """Tokens received and written, and the cost if the provider reports one. Thoughts are billed as output."""
+    return {"input_tokens": token_count(usage, "promptTokenCount") + token_count(usage, "toolUsePromptTokenCount"),
+            "output_tokens": token_count(usage, "candidatesTokenCount") + token_count(usage, "thoughtsTokenCount"), **reported_cost(usage)}
+
+
+def paid(raw):
+    """What a reply cost, whether or not it is accepted."""
+    return billed(raw, lambda chunk: counts(present(chunk["usageMetadata"])))
 
 
 def attest_stream(raw):
@@ -216,12 +220,14 @@ def attest_stream(raw):
         raise ResponseStop(ResponseReason.EFFORT_OR_USAGE)
     if usage.get("serviceTier", "standard") != "standard":
         raise ResponseStop(ResponseReason.ENVELOPE)
-    received = count(usage, "promptTokenCount") + count(usage, "toolUsePromptTokenCount")
-    written = count(usage, "candidatesTokenCount") + count(usage, "thoughtsTokenCount")
+    checked = counts(usage)
+    received, written = checked["input_tokens"], checked["output_tokens"]
     if (not 0 < received <= MAX_INPUT_TOKENS or not 0 < written <= MAX_OUTPUT_TOKENS
-            or count(usage, "totalTokenCount") != received + written):
+            or token_count(usage, "totalTokenCount") != received + written):
         raise ResponseStop(ResponseReason.USAGE)
-    return response_id, {"input_tokens": received, "output_tokens": written, **reported_cost(usage)}
+    # The last chunk may leave out a cost that an earlier one reported.
+    cost = paid(raw).get("reported_usd")
+    return response_id, {**checked, **({"reported_usd": cost} if cost else {})}
 
 
 def announced(raw):
