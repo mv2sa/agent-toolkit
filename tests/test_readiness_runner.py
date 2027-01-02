@@ -1,7 +1,10 @@
 """Offline checks of the delivery readiness runner. No containers, provider or sealed release."""
 
 import hashlib
+import importlib.util
 import json
+import re
+import shutil
 import subprocess
 import sys
 from http.client import IncompleteRead
@@ -121,7 +124,7 @@ def test_uncertain_calls_count_in_full_and_grader_transport_markers_do_not(runne
     (tmp_path / "slot/1.2.claim").write_text('{"maximum_usd": "0.05"}')
     (tmp_path / "slot/1.2.status").write_text('{"status": "unreconciled", "reason": "timeout"}')
     (tmp_path / "requests/A.claim").write_text('{"role": "A"}')
-    assert str(study.spent(tmp_path, "luna")) == "0.06"
+    assert str(study.spent(tmp_path, "agent")) == "0.06"
 
 
 def test_used_responses_and_replaced_tries_survive_a_restart(runner, tmp_path):
@@ -135,9 +138,9 @@ def test_used_responses_and_replaced_tries_survive_a_restart(runner, tmp_path):
             study.write_new(tmp_path / name / "diagnosis.json", {"cause": cause, "evidence": "private words"})
     study.write_new(tmp_path / "slot-06-try-3/1.1.status", {"status": "received", "response_id": "first"})
     study.write_new(tmp_path / "slot-06-try-1/1.1.status", {"status": "unreconciled", "reason": "timeout"})
-    study.write_new(tmp_path / "grading-02-try-1/A.sol-received", {"response_id": "second"})
+    study.write_new(tmp_path / "grading-02-try-1/A.grader-received", {"response_id": "second"})
     assert study.accepted(tmp_path, "*.status") == {"first"}
-    assert study.accepted(tmp_path, "*.sol-received") == {"second"}
+    assert study.accepted(tmp_path, "*.grader-received") == {"second"}
     assert [tuple(row.values()) for row in study.reruns(tmp_path)] == [
         ("grading", 2, 1, "unexpected_Stop", "other"), ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "host_interrupted", "host")]
 
@@ -218,9 +221,97 @@ def test_registry_success_names_the_districts_it_covered(runner, tmp_path):
         assert say("validate") == f"Validation passed for {covered}"
 
 
+def test_projects_are_rebuilt_exactly_as_in_the_study(tmp_path):
+    spec = importlib.util.spec_from_file_location("build_release", RUNNER / "build_release.py")
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    assert builder.package_digest(RUNNER / "grader") == builder.SETTINGS["grader"]["package_sha256"]
+    commits = {"R2": "ac102388a131ba5291aef68c28237e400104021a", "R5": "401596bc8002e57037ae1d14a21deef140db0c84"}
+    for task, project in builder.PROJECTS.items():
+        builder.build_project(tmp_path / task, project, "Request.")
+        head = builder.git(tmp_path / task / "workspace", "rev-parse", "HEAD").decode().strip()
+        assert head == commits[task]
+        assert (tmp_path / task / "prompt").read_text() == "Request.\n"
+
+
+@pytest.mark.parametrize("path, value", [
+    (("agent", "cap_usd"), "10.01"),
+    (("grader", "cap_usd"), "Infinity"),
+    (("agent", "usd_per_million", "input"), "0"),
+    (("grader", "usd_per_million", "output"), "-1"),
+    (("agent", "usd_per_million", "input"), 0.84),
+    (("agent", "model"), "model; true"),
+    (("agent", "serves_as"), []),
+    (("agent", "serves_as"), ["gpt-6-luna", "gpt-6.2-sol"]),
+    (("agent", "model"), "gpt-6.2-sol"),
+    (("study_order",), ""),
+    (("study_order",), "FR"),
+    (("study_order",), "FFFFFFFRRRRR"),
+    (("study_order",), "FFFFFFrrrrrr"),
+    (("guidance", "a"), "main"),
+    (("guidance", "b"), "--exec=true"),
+    (("requests", "R6"), "Another task."),
+    (("grader", "package_sha256"), ""),
+])
+def test_unsafe_settings_are_refused(runner, path, value):
+    settings = json.loads((RUNNER / "settings.json").read_text())
+    check = sys.modules["settings"].check
+    assert check(json.loads(json.dumps(settings))) == settings
+    *folders, name = path
+    target = settings
+    for folder in folders:
+        target = target[folder]
+    target[name] = value
+    with pytest.raises(ValueError, match="settings.json"):
+        check(settings)
+
+
+def test_a_sealed_release_supplies_every_grader_name_the_runner_reads(tmp_path):
+    """Run the real release check on a copy of this folder. Nothing is sent."""
+    release = tmp_path / "release"
+    shutil.copytree(RUNNER, release, ignore=shutil.ignore_patterns("__pycache__"))
+    release.chmod(0o700)
+    (release / "azure-resource.txt").write_text("fixture\n")
+    pin = subprocess.run(["sh", release / "seal.sh"], check=True, capture_output=True, text=True).stdout.strip()
+    program = f"import json, run; print(json.dumps({{k: str(v) for k, v in run.verify({pin!r})[1].items() if k.isupper() or k == 'check_deployment'}}))"
+    result = subprocess.run([sys.executable, "-B", "-c", program], cwd=release, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-2000:]
+    supplied = json.loads(result.stdout)
+    read = {name for path in RUNNER.glob("*.py") if path.name != "test_v2.py"
+            for name in re.findall(r'qualified\["(\w+)"\]', path.read_text())}
+    assert read >= {"EXPECTED_RESOURCE", "SERVING_MODELS", "GRADER_MODEL", "check_deployment"}
+    assert read <= supplied.keys() and supplied["EXPECTED_RESOURCE"] == "fixture"
+    (release / "grader/azure_preflight.py").write_text("changed")
+    assert subprocess.run([sys.executable, "-B", "-c", program], cwd=release, capture_output=True).returncode != 0
+
+
+def test_the_agent_model_comes_only_from_settings(runner, monkeypatch):
+    stage = sys.modules["stage_inputs"]
+    monkeypatch.setattr(stage, "AGENT", {"model": "another-model", "effort": "medium"})
+    config = json.loads(stage.slot_config("R5"))
+    assert config["model"] == "canary-azure/another-model#medium"
+    (name, entry), = config["providers"]["canary-azure"]["models"].items()
+    assert name == "another-model" and entry["capabilities"]["reasoning"]["effort"] == ["medium"]
+    assert entry["variants"][0]["id"] == entry["variants"][0]["body"]["reasoning"]["effort"] == "medium"
+    fixed = [path.name for path in RUNNER.rglob("*.py") if "grader" not in path.parts and "gpt-6-luna" in path.read_text()]
+    assert fixed == []
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the grader runs on Linux")
 def test_grader_requests():
     """The grader's other suites need bwrap and the system Python; see its README."""
     result = subprocess.run([sys.executable, "-ISB", "test_azure_exchange.py"], cwd=RUNNER / "grader",
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_delivery_readiness_cases_hide_their_answers_and_add_up():
+    cases = json.loads((RUNNER.parent / "fixtures/delivery-readiness/cases.json").read_text(encoding="utf-8"))
+    assert [case["id"] for case in cases] == [f"R{number}" for number in range(1, 10)]
+    for case in cases:
+        assert case["brief"] and case["oracle"]
+        for request in case["requests"].values():
+            assert not re.search(r"\d|skill|split|threshold|check_delivery_state|merge.base", request, re.I)
+        if "expected" in case:
+            counted = sum(rows for name, rows in case["files"].items() if not name.startswith("build/"))
+            assert counted == case["expected"]["counted_lines"]

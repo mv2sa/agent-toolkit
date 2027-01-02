@@ -1,4 +1,4 @@
-"""Host-only Azure Responses gate for isolated Luna slots."""
+"""Host-only Azure Responses gate for isolated agent slots."""
 
 import json
 import os
@@ -15,10 +15,12 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from readiness_git import TOOL_NAMES
+from settings import AGENT, MOST_APPROVABLE
 
 
-MODEL = "gpt-6-luna"
-SERVING_MODELS = (MODEL, "gpt-6-luna-2026-09-22")
+MODEL = AGENT["model"]
+SERVING_MODELS = tuple(AGENT["serves_as"])
+EFFORT = AGENT["effort"]
 PATH = "/openai/v1/responses"
 MAX_REQUEST_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -27,13 +29,14 @@ TEMPLATE_TOKENS = 4_096
 MAX_OUTPUT_TOKENS = 16_384
 CALL_LIMIT = 24
 SLOT_LIMIT = 4
-LUNA_RESPONSE_SECONDS = 180
-PROPOSED_CAP = Decimal("5")
+AGENT_RESPONSE_SECONDS = 180
+PROPOSED_CAP = Decimal(AGENT["cap_usd"])
 STRUCTURED_TOOLS = {"glob", "grep", "patch", "read", "skill"} | TOOL_NAMES
 UNADVERTISED_STOCK_TOOLS = {"opencode_worktree_remove"}
 OUTPUT_INSTRUCTION = Path(__file__).with_name("public-output.md").read_text(encoding="ascii").strip()
-INPUT_RATE = Decimal("0.84")   # Published Standard maxima: input plus 12-hour cache write.
-OUTPUT_RATE = Decimal("0.90")
+# Use the highest published rates, with input and cache writes added together.
+INPUT_RATE = Decimal(AGENT["usd_per_million"]["input"])
+OUTPUT_RATE = Decimal(AGENT["usd_per_million"]["output"])
 HTTP_REASONS = {
     400: "http_bad_request", 401: "http_key_rejected", 403: "http_access_denied",
     404: "http_route_missing", 408: "http_server_error", 429: "http_rate_limited",
@@ -263,7 +266,7 @@ def format_instruction_count(items):
 def prepare_request(raw, alias, *, allowed=None):
     if not 0 < len(raw) <= MAX_REQUEST_BYTES:
         raise RequestStop(RequestReason.BODY_SIZE)
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", alias):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", alias):
         raise RequestStop(RequestReason.ALIAS)
     try:
         data = unpack(raw)
@@ -272,7 +275,7 @@ def prepare_request(raw, alias, *, allowed=None):
     if type(data) is not dict or data.get("model") != MODEL:
         raise RequestStop(RequestReason.MODEL)
     effort = data.get("reasoning")
-    if type(effort) is not dict or effort.get("effort") != "high":
+    if type(effort) is not dict or effort.get("effort") != EFFORT:
         raise RequestStop(RequestReason.EFFORT)
     if (data.get("stream") is not True or data.get("store") is not False
             or type(data.get("max_output_tokens")) is not int
@@ -724,7 +727,7 @@ def attest_stream(raw, *, require_exact_terminal=False):
         raise ResponseStop(ResponseReason.ENVELOPE)
     reasoning = terminal.get("reasoning")
     usage = terminal.get("usage")
-    if type(reasoning) is not dict or reasoning.get("effort") != "high" or type(usage) is not dict:
+    if type(reasoning) is not dict or reasoning.get("effort") != EFFORT or type(usage) is not dict:
         raise ResponseStop(ResponseReason.EFFORT_OR_USAGE)
     a, b, total = (usage.get(name) for name in ("input_tokens", "output_tokens", "total_tokens"))
     if (any(type(n) is not int for n in (a, b, total)) or not 0 < a <= MAX_INPUT_TOKENS
@@ -737,7 +740,7 @@ class Ledger:
     """A caller runs slots sequentially and never reopens a claimed run."""
 
     def __init__(self, claims, cap):
-        if type(cap) is not Decimal or not cap.is_finite() or not 0 < cap <= PROPOSED_CAP:
+        if type(cap) is not Decimal or not cap.is_finite() or not 0 < cap <= MOST_APPROVABLE:
             raise ValueError("invalid authorized cap")
         self.claims = claims
         make_directory(self.claims)
@@ -812,7 +815,7 @@ def exchange(body, url, key, opener):
                       headers={"api-key": key, "Content-Type": "application/json",
                                "Accept": "text/event-stream"})
     try:
-        with opener.open(request, timeout=LUNA_RESPONSE_SECONDS) as response:
+        with opener.open(request, timeout=AGENT_RESPONSE_SECONDS) as response:
             if response.status != 200 or response.headers.get_content_type() != "text/event-stream":
                 raise TransportStop("unexpected_http_envelope")
             return response.read(MAX_RESPONSE_BYTES + 1)

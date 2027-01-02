@@ -67,7 +67,7 @@ def assess(limits):
 def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, seen):
     from azure_custody import unpack_provider_response
     from azure_exchange import _absolute_timeout, _azure_url, _opener, read_deployments
-    from azure_gate import (LUNA_RESPONSE_SECONDS, MAX_OUTPUT_TOKENS, MODEL,
+    from azure_gate import (AGENT_RESPONSE_SECONDS, EFFORT, MAX_OUTPUT_TOKENS, MODEL,
                             SERVING_MODELS, Ledger, exchange, guarded_call)
 
     endpoint = _azure_url(name, key) + "/v1/responses"
@@ -78,18 +78,18 @@ def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, see
     try:
         metadata = unpack_provider_response(read_deployments(name, key, time.monotonic() + 25))
         alias = choose_deployment(metadata, MODEL, SERVING_MODELS)
-        qualified["check_deployment"](metadata, "gpt-6.2-sol")
+        qualified["check_deployment"](metadata, qualified["GRADER_MODEL"])
         observer = RateObserver(_opener())
 
         def send(body):
-            with _absolute_timeout(time.monotonic() + LUNA_RESPONSE_SECONDS):
+            with _absolute_timeout(time.monotonic() + AGENT_RESPONSE_SECONDS):
                 return exchange(body, endpoint, key, observer)
 
         body = json.dumps({
             "model": MODEL, "input": [{"role": "user", "content": (
                 "A fictional club has two amber lanterns and adds one. State its new total in one sentence."
             )}],
-            "tools": [], "reasoning": {"effort": "high", "summary": "auto"},
+            "tools": [], "reasoning": {"effort": EFFORT, "summary": "auto"},
             "max_output_tokens": MAX_OUTPUT_TOKENS, "store": False, "stream": True,
         }).encode("ascii")
         result["reason"] = "preflight_request_failed"
@@ -107,7 +107,7 @@ def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, see
         if ledger.pending and (stage / "1.1.claim").exists():
             ledger.finish(None)
         result["requests_claimed"] = ledger.count
-        result["luna_reserved_or_reconciled_usd"] = str(ledger.cost)
+        result["agent_reserved_or_reconciled_usd"] = str(ledger.cost)
         result["rate_limits"] = observer.limits if observer is not None else {}
         ledger.record("aggregate.json", result)
     if result["status"] != "pass":

@@ -7,12 +7,13 @@ import runpy
 from decimal import Decimal
 
 from human_review import verify_packet
-from run import QUALIFICATION_PIN, QUALIFIER, verify_tree
+from run import QUALIFIER
+from settings import GRADER
 
 INPUT_LIMIT = 98_304
 OUTPUT_LIMIT = 8_192
 FRAMING = 512
-INPUT_RATE, OUTPUT_RATE = Decimal("16.8"), Decimal("18")
+INPUT_RATE, OUTPUT_RATE = (Decimal(GRADER["usd_per_million"][side]) for side in ("input", "output"))
 
 
 def quote(input_tokens, output_tokens):
@@ -23,7 +24,6 @@ def prepare(resource, deck, *, approved, mapping):
     """Only a caller with separately sealed privacy approval may send this body."""
     if type(resource) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", resource):
         raise ValueError("invalid saved Azure resource")
-    verify_tree(QUALIFIER, QUALIFICATION_PIN)
     spec = runpy.run_path(str(QUALIFIER / "azure_preflight.py"))
     grader = (QUALIFIER / "coordinator" / "GRADER.txt").read_bytes()
     if hashlib.sha256(grader).hexdigest() != spec["GRADER_SHA256"]:

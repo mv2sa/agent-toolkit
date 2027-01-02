@@ -16,11 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT.parent / "runs"
-QUALIFIER = ROOT.parent / "qualification" / "azure-scorer-parser-release.OFGuQDq5"
-QUALIFICATION_PIN = "43a5c77d686b2700593292602ddc9b262a66f30873310f571b7ddd848df95adb"
-QUALIFIER_RECEIPT = "6f9959f225a2df0e61fef0944bb0afbf668f22d869cee68229b3a168f11beb7e"
+QUALIFIER = ROOT / "grader"
 MANIFEST = "SHA256SUMS"
-MODES = ("qualification", "study")
+# Practice runs the qualification slots on the real model before review. It never counts.
+MODES = ("practice", "qualification", "study")
 MAX_CREDENTIALS = 4096
 MAX_LAUNCHES = 30
 MIN_FREE_BYTES = 2 * 1024**3
@@ -60,15 +59,10 @@ def verify_tree(root, pin):
 
 def verify(pin):
     count = verify_tree(ROOT, pin)
-    verify_tree(QUALIFIER, QUALIFICATION_PIN)
-    qualified = runpy.run_path(str(QUALIFIER / "run_qualification.py"))
-    receipt = QUALIFIER.parent / "azure-sol-6-2-qualification-parser-fixed-spent" / "aggregate.json"
-    if sha256(receipt.read_bytes()).hexdigest() != QUALIFIER_RECEIPT:
-        raise ValueError("grader qualification receipt changed")
     sys.path[:0] = [str(ROOT), str(ROOT / "runtime"), str(QUALIFIER), str(QUALIFIER / "coordinator")]
-    from stage_inputs import verify_inputs
-
-    verify_inputs()
+    qualified = runpy.run_path(str(QUALIFIER / "run_qualification.py"))
+    qualified["GRADER_MODEL"] = runpy.run_path(str(QUALIFIER / "azure_preflight.py"))["DEPLOYMENT"]
+    qualified["EXPECTED_RESOURCE"] = (ROOT / "azure-resource.txt").read_text(encoding="ascii").strip()
     return count, qualified
 
 
@@ -191,7 +185,7 @@ def main():
         return start(rest[0], pin, credentials)
     if action == "--worker" and len(rest) == 3 and rest[0] in MODES:
         return work(rest[0], pin, rest[1], int(rest[2]), qualified)
-    raise ValueError("usage: run.py --verify PIN | --start PIN qualification|study")
+    raise ValueError("usage: run.py --verify PIN | --start PIN practice|qualification|study")
 
 
 if __name__ == "__main__":

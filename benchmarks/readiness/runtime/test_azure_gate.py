@@ -607,7 +607,7 @@ class AzureGate(unittest.TestCase):
                 self.assertNotIn("fixture-key", receipt)
                 self.assertTrue(ledger.stopped)
         opener.open.assert_called_once()
-        self.assertEqual(opener.open.call_args.kwargs["timeout"], gate.LUNA_RESPONSE_SECONDS)
+        self.assertEqual(opener.open.call_args.kwargs["timeout"], gate.AGENT_RESPONSE_SECONDS)
 
     def test_specific_response_stops_seal_only_fixed_reasons(self):
         private = "fictional private marker"

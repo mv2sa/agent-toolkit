@@ -15,7 +15,7 @@ def choose_deployment(metadata, model, supported):
         alias = ready[0]
     else:
         raise ValueError("Azure deployment identity is ambiguous")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", alias):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", alias):
         raise ValueError("unexpected Azure alias")
     if sum(type(row) is dict and row.get("id") == alias for row in metadata["data"]) != 1:
         raise ValueError("deployment alias is not unique")
