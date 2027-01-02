@@ -356,6 +356,13 @@ def test_price_drift_refuses_freeze_even_when_reservation_is_unchanged(pilot, tm
     assert not (tmp_path / "freeze.json").exists()
 
 
+def test_readiness_provider_change_does_not_open_an_alternate_route(pilot, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pilot, "AGENT", {**pilot.AGENT, "provider": "openai"})
+    assert pilot.execute("freeze", tmp_path, b"{}", "unused-pin", (None, None)) == 2
+    assert capsys.readouterr().err.strip() == "route_or_cap_changed"
+    assert not (tmp_path / "freeze.json").exists()
+
+
 def test_offline_audit_rejects_modified_reply(pilot, rehearsal, tmp_path):
     root = tmp_path / "private"
     rehearsal(root)

@@ -20,14 +20,14 @@ sys.path[:0] = [str(path) for path in (HERE, READINESS, READINESS / "runtime", G
                                       GRADER / "coordinator", BENCH / "scripts")]
 
 import suite
-from azure_capacity import RateObserver, assess
 from azure_custody import decode_response, unpack_provider_response
 from azure_exchange import _azure_url, _json_body, _opener
 from azure_preflight import INPUT_BOUND, OUTPUT_LIMIT
 from benchmark_preflight import check_scratch
 from deployment import choose_deployment
 from gate import TEMPLATE_TOKENS, Ledger, publish, quote, reservation
-from settings import same_model
+from preflight import RateObserver, assess
+from settings import AGENT, AGENT_MODEL, same_model
 from wire import EFFORT, FAILURE_REASONS, MAX_OUTPUT_TOKENS, MODEL, RequestReason, RequestStop
 
 
@@ -359,7 +359,8 @@ def audit(root, frozen):
 
 def execute(action, root, record, frozen, credentials):
     try:
-        if (f"azure/{MODEL}#{EFFORT}" != ROUTE or MAX_OUTPUT_TOKENS != 16_384 or TEMPLATE_TOKENS != 4_096
+        if (f"{AGENT['provider']}/{MODEL}#{EFFORT}" != ROUTE or AGENT_MODEL.format != "responses"
+                or MAX_OUTPUT_TOKENS != 16_384 or TEMPLATE_TOKENS != 4_096
                 or quote(1_000_000, 0) != Decimal("0.84") or quote(0, 1_000_000) != Decimal("0.90")
                 or reservation(MAX_BODY) * 12 != Decimal("0.54853632") or reservation(MAX_BODY) * 12 > CAP):
             raise suite.Invalid("route_or_cap_changed")
