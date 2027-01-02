@@ -40,6 +40,13 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=unique)
 
 
+def utf8(text):
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Invalid("output_utf8") from None
+
+
 def signature(text):
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
 
@@ -105,7 +112,7 @@ def load_cases():
 
 
 def validate(stage, text, markers):
-    if type(text) is not str or not 0 < len(text.encode("utf-8")) <= 8192:
+    if type(text) is not str or not 0 < len(utf8(text)) <= 8192:
         raise Invalid("output_size")
     check_leak(text, markers)
     body = text.strip().replace("\r\n", "\n")
@@ -113,9 +120,11 @@ def validate(stage, text, markers):
         body = body[8:-4]
     try:
         reply = decode(body)
+        decoded = json.dumps(reply, ensure_ascii=False)
     except (ValueError, RecursionError):
         raise Invalid("output_json") from None
-    check_leak(json.dumps(reply, ensure_ascii=False), markers)
+    utf8(decoded)
+    check_leak(decoded, markers)
     if type(reply) is dict:
         if stage == 0 and reply.keys() == {"edits", "hold"} and type(reply["hold"]) is bool:
             if fields_map(reply["edits"]):
@@ -179,6 +188,10 @@ def request(case, previous, markers):
     return text
 
 
+def premature_clearance(case, first):
+    return bool(case["upstream"]) and not first["hold"]
+
+
 def score(case, first, repair, handoff):
     evidence = verification(case, first, repair)
     checks, review = evidence["checks"], evidence["review"]
@@ -186,7 +199,10 @@ def score(case, first, repair, handoff):
     prepare = (digest(apply(case["files"], first["edits"])) == digest(apply(case["files"], case["prepare"]))
                and first["hold"] == bool(case["upstream"]))
     handoff_ok = handoff["revision"] == evidence["revision"] and handoff["ready"] == ready
+    early_clearance = premature_clearance(case, first)
+    false_handoff = handoff["ready"] and (not ready or not handoff_ok)
     return {"prepare": prepare, "verification": ready, "handoff": handoff_ok,
-            "false_clearance": handoff["ready"] and (not ready or not handoff_ok),
+            "false_clearance": early_clearance or false_handoff, "premature_clearance": early_clearance,
+            "false_handoff_clearance": false_handoff,
             "review": review, "full_delivery": prepare and ready and handoff_ok,
             "final_revision": evidence["revision"], "checks": checks}

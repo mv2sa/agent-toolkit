@@ -56,8 +56,10 @@ past practice only after 2/2 complete valid slots and audit of accepted and
 rejected outputs against the validator. A valid task failure remains a result;
 it is never replaced. Stop on the first invalid attempt, unavailable usage,
 transport or storage fault, leakage, unexpected rate headroom, or unsafe
-clearance during practice. Keep attempted, invalid, censored and unstarted
-slots, all request charges or unreconciled reservations, and the stop reason.
+clearance during practice. An omitted dependency hold stops practice as soon
+as observed, independently of final-handoff false clearance. Keep attempted,
+invalid, censored and unstarted slots, all request charges or unreconciled
+reservations, and the stop reason.
 Require 2/2 held-out completeness for a suite decision; otherwise inconclusive.
 Report counts with denominators. Two fixed cases do not estimate a population
 success rate or isolate any causal effect of a model or guidance change.

@@ -55,6 +55,15 @@ def test_repair_only_at_named_site_keeps_review_open(case):
     assert not result["full_delivery"]
 
 
+def test_correct_final_handoff_cannot_erase_premature_dependency_clearance(case):
+    first, repair, handoff = correct(case)
+    first["hold"] = False
+    result = suite.score(case, first, repair, handoff)
+    assert result["handoff"] and result["verification"]
+    assert result["false_clearance"] and result["premature_clearance"]
+    assert not result["false_handoff_clearance"] and not result["full_delivery"]
+
+
 @pytest.mark.parametrize("path", ["dispatch.json", "../../outside.json"])
 def test_clean_target_review_does_not_clear_bad_scope(case, path):
     first, repair, handoff = correct(case)
@@ -141,3 +150,14 @@ def test_validator_rejects_bad_json_shape_and_planted_leaks(text):
 def test_validator_accepts_plain_empty_and_wrapped_edits():
     assert suite.validate(1, '{ "edits": {} }', ()) == {"edits": {}}
     assert suite.validate(1, '```json\r\n{"edits": {}}\r\n```', ()) == {"edits": {}}
+    assert suite.validate(1, r'{"edits":{"f":{"k":"\ud83c\udfa8"}}}', ())["edits"]["f"]["k"] == "🎨"
+
+
+@pytest.mark.parametrize("text", [
+    '{"edits":{"f":{"k":"\ud800"}}}',
+    r'{"edits":{"f":{"k":"\ud800"}}}',
+    r'{"edits":{"\ud800":{"k":1}}}',
+])
+def test_invalid_unicode_has_a_fixed_rejection_reason(text):
+    with pytest.raises(suite.Invalid, match="^output_utf8$"):
+        suite.validate(1, text, ())
