@@ -1970,6 +1970,37 @@ def _infer_review_mode_and_strategy(
     return final_mode, final_strategy, passes
 
 
+def _render_core_json(payload: dict[str, Any]) -> str:
+    pretty = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+    if len(pretty.encode("utf-8")) + 1 <= PROV_MAX_BYTES:
+        return pretty
+    return canonical_json(payload).replace("-->", "--\\u003e")
+
+
+def _fit_receipt_core(payload: dict[str, Any]) -> None:
+    """Keep whole attempt groups and their references when an exact receipt expands past v1's wire cap."""
+    current = payload["current"]
+    review = current["internal_review"]
+    while len(_render_core_json(payload).encode("utf-8")) + 1 > PROV_MAX_BYTES:
+        payload["telemetry_status"] = "partial"
+        payload["missing_reason"] = "telemetry_unavailable"
+        if len(review["passes"]) <= 1:
+            if len(current["development"]) > 1:
+                current["development"].pop(0)
+                continue
+            if payload["revisions"]:
+                payload["revisions"].pop(0)
+                continue
+        if not review["passes"]:
+            raise ValueError("Provenance core does not fit the v1 byte budget")
+        review["passes"].pop(0)
+        for number, review_pass in enumerate(review["passes"], 1):
+            review_pass["pass"] = number
+        review["mode"], review["strategy"], _ = _infer_review_mode_and_strategy(
+            review["passes"], override_mode=None, override_strategy=None, default_when_empty=("unknown", "unknown")
+        )
+
+
 def collect_pr_provenance(
     *,
     repo: Path = Path("."),
@@ -2446,19 +2477,20 @@ def collect_pr_provenance(
         msg_time_ms = int(row["time_created"] or 0)
 
         if agent in _REVIEW_AGENT_TO_ROLE:
-            # Classify strictly from structural session lineage (independent of which sessions were passed):
-            # dev-history session => self_same_session; any child session (parent_id set) => independent_subagent;
-            # standalone top-level reviewer session (parent_id is None) => independent_fresh_session.
+            # A revision receipt omits older activity, so neither a root nor a child
+            # with reviewer-only rows proves they did not also develop the change.
             parent_sid = sess.get("parent_id")
             if sid in dev_sessions:
                 independence = "self_same_session"
                 rev_role = "self_review"
+            elif revision_bound:
+                independence = "unknown"
+                rev_role = _REVIEW_AGENT_TO_ROLE[agent]
             elif parent_sid:
                 independence = "independent_subagent"
                 rev_role = _REVIEW_AGENT_TO_ROLE[agent]
             else:
-                # A revision receipt does not establish the history of a resumed root.
-                independence = "unknown" if revision_bound else "independent_fresh_session"
+                independence = "independent_fresh_session"
                 rev_role = _REVIEW_AGENT_TO_ROLE[agent]
 
             turns = user_turns_by_session.get(sid) or []
@@ -2678,6 +2710,8 @@ def collect_pr_provenance(
         },
         "revisions": revisions,
     }
+    if revision_bound:
+        _fit_receipt_core(payload)
 
     recorded_msg_hashes = (
         list(dict.fromkeys([*included_msg_hashes, *sorted(excluded_msg_hashes)]))
@@ -2830,7 +2864,7 @@ def render_pr_provenance_markdown(
                 prior_suffix = f"; latest independent review @`{indep_sha[:7]}`: " + "; ".join(indep_parts)
         lines.append(f"- **Prior revisions:** {len(revs)} ({rev_heads}{prior_suffix})")
 
-    json_text = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+    json_text = _render_core_json(payload)
     lines.extend(["", "<!-- pr-provenance:v1", json_text, "-->"])
     if context_payload is not None:
         context_text = json.dumps(context_payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")

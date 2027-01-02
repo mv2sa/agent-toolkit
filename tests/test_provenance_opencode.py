@@ -56,12 +56,11 @@ def checkout(tmp_path, monkeypatch):
 def test_automatic_opencode_cli_uses_bound_metadata_once(checkout, monkeypatch):
     repo, base, head, receipt = checkout
     failed = step(1, finish="error")
-    failed["message"]["error"] = {"type": "provider.rate-limit", "message": "PRIVATE_ERROR_CONTENT"}
+    failed["message"]["error"] = {"type": "provider.rate-limit"}
     success = step(2)
     reviewer = step(3, agent="security-reviewer", session=CHILD, turn=2)
     second_review = step(4, agent="security-reviewer", session=CHILD, turn=3)
     success["message"]["tokens"] = {**ZERO_USAGE, "input": 1100}
-    success["message"]["content"] = [{"text": "PRIVATE_ASSISTANT_CONTENT"}]
     receipt["attempts"] = [failed, success, success, reviewer, second_review]
     monkeypatch.setenv(RECEIPT_ENV, json.dumps(receipt))
     args = [sys.executable, str(REPO_ROOT / "bin/toolkit"), "provenance", "collect", "--base", "main", "--format", "markdown"]
@@ -84,7 +83,7 @@ def test_automatic_opencode_cli_uses_bound_metadata_once(checkout, monkeypatch):
     assert len(reviews) == 2  # Distinct native turns can start at the same millisecond.
     assert all(
         p["role"] == "security_reviewer"
-        and p["independence"] == "independent_subagent"
+        and p["independence"] == "unknown"
         and p["head_sha"] == head
         and p["scope"] == "unknown"
         and p["coverage"] == "unconfirmed"
@@ -102,13 +101,16 @@ def test_opencode_rejects_unbound_stale_ambiguous_and_conflicting_receipts(check
     subprocess.run(["git", "worktree", "add", "--detach", str(other)], cwd=repo, capture_output=True, check=True)
     receipt["attempts"] = [step(1)]
     conflict = copy.deepcopy(receipt["attempts"][0])
-    conflict["message"]["finish"] = "error"
+    conflict["message"]["finish"] = "tool-calls"
+    content = copy.deepcopy(receipt["attempts"][0])
+    content["message"]["content"] = [{"text": "PRIVATE_ASSISTANT_CONTENT"}]
     cases = [
         "",
         json.dumps({**receipt, "head_sha": base}),
         json.dumps({**receipt, "worktree": str(other)}),
         json.dumps({**receipt, "root_session_id": CHILD}),
         json.dumps({**receipt, "attempts": [step(1), conflict]}),
+        json.dumps({**receipt, "attempts": [content]}),
         json.dumps({**receipt, "attempts": [{**step(1, session=CHILD), "parent_id": "ses_UNRELATED01"}]}),
         json.dumps(receipt).replace('"version": 1', '"version": 0, "version": 1'),
         json.dumps({**receipt, "oversized": "x" * 65536}),
@@ -150,11 +152,43 @@ def test_opencode_resume_missing_route_and_usage_stay_distinct(checkout, monkeyp
         assert current["coarse_tokens"] is None
 
 
-def test_opencode_reviewer_only_receipt_cannot_prove_freshness(checkout, monkeypatch):
+@pytest.mark.parametrize("session", [ROOT, CHILD])
+def test_opencode_reviewer_only_receipt_cannot_prove_freshness(checkout, monkeypatch, session):
     repo, _, _, receipt = checkout
-    receipt["attempts"] = [step(1, agent="reviewer")]
+    receipt["attempts"] = [step(1, session=session)]
     monkeypatch.setenv(RECEIPT_ENV, json.dumps(receipt))
-    payload = provenance.collect_pr_provenance(repo=repo, base_ref="main")["payload"]
+    before = provenance.collect_pr_provenance(repo=repo, base_ref="main")
+    prior_body = provenance.render_pr_provenance_markdown(before["payload"], context_payload=before["context"])
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "next"],
+        cwd=repo, check=True,
+    )
+    receipt["head_sha"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    receipt["attempts"] = [step(2, agent="reviewer", session=session, turn=2)]
+    monkeypatch.setenv(RECEIPT_ENV, json.dumps(receipt))
+    payload = provenance.collect_pr_provenance(repo=repo, base_ref="main", prior_body=prior_body)["payload"]
     assert payload["telemetry_status"] == "partial"
     review = payload["current"]["internal_review"]
     assert review["mode"] == review["passes"][0]["independence"] == "unknown"
+    assert payload["revisions"][0]["head_sha"] == before["payload"]["current"]["head_sha"]
+
+
+def test_in_bounds_opencode_receipt_fits_v1_after_expansion(checkout, monkeypatch):
+    repo, base, head, receipt = checkout
+    attempts = [step(1)]
+    for i in range(2, 122):
+        item = step(i, agent="reviewer", session=CHILD, turn=(i - 2) // 10 + 2)
+        item["message"]["model"] = {"providerID": "p" * 64, "id": "m" * 122 + str(i), "variant": "v" * 24}
+        del item["message"]["tokens"]
+        del item["requested_model"]
+        attempts.append(item)
+    raw = json.dumps({**receipt, "attempts": attempts}, separators=(",", ":"))
+    assert len(raw.encode()) < 65536
+    monkeypatch.setenv(RECEIPT_ENV, raw)
+    args = [sys.executable, str(REPO_ROOT / "bin/toolkit"), "provenance", "collect", "--base", "main", "--format", "markdown"]
+    body = subprocess.check_output(args, cwd=repo, text=True)
+    checked = provenance.validate_pr_provenance_body(body, expected_head_sha=head, expected_merge_base_sha=base)
+    assert checked["ok"] and checked["payload"]["telemetry_status"] == "partial"
+    passes = checked["payload"]["current"]["internal_review"]["passes"]
+    assert 0 < len(passes) < 12
+    assert passes[-1]["succeeded"]["model"].endswith("121")

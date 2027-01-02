@@ -57,6 +57,11 @@ def _match(value: Any, pattern: re.Pattern[str]) -> bool:
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
+def _metadata_only(value: Any, fields: tuple[str, ...]) -> None:
+    if isinstance(value, dict) and value.keys() - fields:
+        raise ValueError("Unexpected receipt metadata field")
+
+
 def _opencode_attempt(
     attempt: Any, root: str, parse_ref: Callable[[dict[str, Any]], dict[str, str] | None]
 ) -> tuple[dict[str, Any], str | None]:
@@ -101,6 +106,17 @@ def _opencode_attempt(
 
     usage = message.get("tokens")
     cache = usage.get("cache") if isinstance(usage, dict) else None
+    for value, fields in (
+        (attempt, ("session_id", "parent_id", "turn_id", "requested_model", "message")),
+        (message, ("id", "type", "agent", "model", "time", "finish", "error", "tokens")),
+        (timing, ("created", "completed")),
+        (error, ("type",)),
+        (usage, ("input", "output", "reasoning", "cache")),
+        (cache, ("read", "write")),
+        (message.get("model"), ("providerID", "id", "variant")),
+        (attempt.get("requested_model"), ("providerID", "id", "variant")),
+    ):
+        _metadata_only(value, fields)
     tokens = None
     if isinstance(cache, dict):
         values = [usage.get("input"), usage.get("output"), usage.get("reasoning"), cache.get("read"), cache.get("write")]
@@ -144,12 +160,16 @@ def collect_opencode_receipt(
         return {"found": False, "reason": "telemetry_unavailable"}
     sessions: dict[str, dict[str, Any]] = {root: {"parent_id": None}}
     rows: dict[str, dict[str, Any]] = {}
+    claims: dict[str, str] = {}
     try:
         for attempt in _receipt(env, client="opencode", root=root, worktree=worktree, head_sha=head_sha):
             row, parent = _opencode_attempt(attempt, root, parse_ref)
             message_id = attempt["message"]["id"]
-            if message_id in rows and rows[message_id] != row:
+            # A different terminal reason or raw counter can normalize to the same row.
+            claim = json.dumps(attempt, sort_keys=True, separators=(",", ":"))
+            if message_id in claims and claims[message_id] != claim:
                 raise ValueError("Conflicting OpenCode receipt attempts")
+            claims[message_id] = claim
             rows[message_id] = row
             sessions[row["session_id"]] = {"parent_id": parent}
     except (ValueError, RecursionError):

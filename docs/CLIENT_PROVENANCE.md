@@ -13,7 +13,7 @@ version-context formats are unchanged.
 | Identity and lifecycle | `OPENCODE_SESSION_ID`, native session metadata and step events. A resumed session can reuse its ID; attempts keep their own IDs. |
 | Requested vs. observed route | The selected model is a request. The model on the assistant step records the client-side route, including its variant when present. Neither proves provider-side reasoning or backend routing. |
 | Worktree and revision | Session metadata provides the directory. Step snapshots are file trees, not Git commits. Stock OpenCode exposes no per-attempt Git commit in these surfaces. |
-| Reviewer roles | Explicit step agent and parent session; a reviewer in a session with development steps is self-review. A reviewer-only root can be a resumed development session, so its independence stays unknown. Role does not prove review scope or coverage. |
+| Reviewer roles | Explicit step agent and parent session; a reviewer in a session with development steps is self-review. A reviewer-only root or child can be a resumed development session, so its independence stays unknown. Role does not prove review scope or coverage. |
 | Usage | Per-step counters only. Missing or invalid counters produce unknown totals; reported zeros stay zero. Session-wide usage and cost are not revision totals. |
 
 ### Metadata handoff
@@ -35,7 +35,9 @@ only), `turn_id` and `message`. Pass only the assistant message's `id`, `type`,
 by their matching assistant message ID. Pass `requested_model` only if observed
 at that attempt. The input is limited to 64 KiB and 128 attempts. Repeated steps
 are counted once; conflicting records and mismatched checkout, head or client
-context are rejected. Never pass prompts, text, tool inputs or results, native
+context are rejected. If the rendered record exceeds the v1 budget even with
+compact JSON, older whole evidence groups are omitted and telemetry is marked
+partial. Never pass prompts, text, tool inputs or results, native
 provider payloads, credentials, or billing details in the receipt.
 
 `--session` still selects the legacy OpenCode reader explicitly. Its caller is
