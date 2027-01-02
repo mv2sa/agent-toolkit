@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/execute-end-to-end/scripts"))
@@ -1750,6 +1752,126 @@ def _init_disposable_repo(repo: Path) -> None:
     (repo / "rename_src.txt").write_text("base rename\n", encoding="utf-8")
     _git(repo, "add", "unstaged.txt", "both.txt", "rename_src.txt")
     _git(repo, "commit", "-m", "initial commit")
+
+
+def _delivery_cli(repo: Path, *args: str, expected=0) -> dict:
+    proc = subprocess.run(
+        [sys.executable, check_delivery_state.__file__, str(repo), *args],
+        capture_output=True, text=True, env=_clean_git_env(),
+    )
+    assert proc.returncode == expected, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.parametrize(("lines", "advice"), [
+    (2999, "within_limits"), (3000, "consider_split"),
+    (4000, "consider_split"), (4001, "split_or_justify"),
+])
+def test_check_delivery_state_counts_committed_tests_and_deletions(tmp_path, lines, advice):
+    _init_disposable_repo(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "-b", "topic")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/example.py").write_bytes(b"pass\n" * (lines - 1))
+    (tmp_path / "both.txt").unlink()
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "topic")
+    head = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "main")
+    (tmp_path / "upstream.txt").write_bytes(b"unrelated\n" * 6000)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "advance target")
+    target = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "topic")
+
+    staged = tmp_path / "unstaged.txt"
+    staged.write_bytes(b"staged\n" * 100)
+    _git(tmp_path, "add", staged.name)
+    staged.write_bytes(b"unstaged\n" * 200)
+    (tmp_path / "new.txt").write_bytes(b"untracked\n" * 300)
+    index = tmp_path / ".git/index"
+    before = index.read_bytes()
+    state = _delivery_cli(tmp_path / "tests", "--base-ref", "main")
+    assert index.read_bytes() == before
+    assert state["ok"] and state["errors"] == []
+    assert state["changed_files"] == [staged.name]
+    assert state["untracked_files"] == ["new.txt"]
+    assert state["split_advisory"] == {
+        "target": target, "merge_base": base, "head": head,
+        "additions": lines - 1, "deletions": 1, "counted_lines": lines,
+        "binary_files": 0, "excluded_lines": 0, "exclusions": [],
+        "warn_at": 3000, "split_limit": 4000, "recommendation": advice,
+    }
+
+
+def test_check_delivery_state_size_policy_and_rename_destination(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "old").write_bytes(b"same\n" * 30)
+    _git(tmp_path, "add", "old")
+    _git(tmp_path, "commit", "-m", "before rename")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "out").mkdir()
+    name = "out/renamed file" if os.name == "nt" else "out/renamed\tfile\n"
+    (tmp_path / "old").rename(tmp_path / name)
+    (tmp_path / name).write_bytes(b"same\n" * 30 + b"extra\n")
+    (tmp_path / "out/data").write_bytes(b"generated\n" * 100)
+    (tmp_path / "outlier").write_bytes(b"keep\n" * 5)
+    (tmp_path / "deps.lock").write_bytes(b"generated\n" * 50)
+    (tmp_path / "deps.lock.txt").write_bytes(b"keep\n")
+    (tmp_path / "binary").write_bytes(b"\0x\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "mixed changes")
+    args = ("--base-ref", base, "--exclude", "out/", "--exclude", "deps.lock")
+    size = _delivery_cli(tmp_path, *args, "--warn-at", "6", "--split-limit", "6")["split_advisory"]
+    assert size["counted_lines"] == 6 and size["excluded_lines"] == 151
+    assert size["binary_files"] == 1 and size["recommendation"] == "consider_split"
+    assert _delivery_cli(tmp_path, *args, "--split-limit", "5")["split_advisory"]["recommendation"] == "split_or_justify"
+    assert _delivery_cli(tmp_path, *args, "--split-limit", "0")["split_advisory"]["recommendation"] == "within_limits"
+    assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]["counted_lines"] == 157
+
+
+def test_check_delivery_state_base_errors_and_secret_scan(tmp_path):
+    _init_disposable_repo(tmp_path)
+    assert "split_advisory" not in _delivery_cli(tmp_path)
+    for ref in ("missing", "--help", "HEAD:both.txt", "HEAD..main", ""):
+        state = _delivery_cli(tmp_path, f"--base-ref={ref}", expected=2)
+        assert not state["ok"] and "split_advisory" not in state
+        assert "advisory unavailable" in state["errors"][0]
+    _git(tmp_path, "checkout", "--orphan", "unrelated")
+    _git(tmp_path, "commit", "-m", "disjoint history")
+    state = _delivery_cli(tmp_path, "--base-ref", "main", expected=2)
+    assert "merge-base" in state["errors"][0] and "split_advisory" not in state
+    (tmp_path / "new.txt").write_text("sk-" + "X" * 30, encoding="utf-8")
+    state = _delivery_cli(tmp_path, "--base-ref", "HEAD", "--exclude", "new.txt", expected=2)
+    assert not state["ok"] and state["secret_hits"] == ["new.txt"]
+    assert state["split_advisory"]["counted_lines"] == 0
+
+
+def test_check_delivery_state_invalid_policy_and_incomplete_comparison(tmp_path, monkeypatch, capsys):
+    for args in (["--warn-at", "0"], ["--split-limit", "-1"], ["--exclude", "../dir/"]):
+        with pytest.raises(SystemExit, match="2"):
+            check_delivery_state.main(["--base-ref", "main", *args])
+    with pytest.raises(SystemExit, match="2"):
+        check_delivery_state.main(["--exclude", "data/"])
+    for output in (b"1\t2\tlost", b"1\t1\t\0old\0", b"-\t1\tname\0"):
+        with pytest.raises(ValueError):
+            check_delivery_state._count_numstat(output, [])
+
+    _init_disposable_repo(tmp_path)
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    actual = check_delivery_state._run_git
+
+    def incomplete(repo, args):
+        if args[0] == "diff-tree":
+            return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"warning: incomplete"), None
+        return actual(repo, args)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", incomplete)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "main"]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert not state["ok"] and "split_advisory" not in state
+    assert "warning: incomplete" in state["errors"][0]
 
 
 def test_check_delivery_state_fails_closed_on_git_errors_and_non_repo(
