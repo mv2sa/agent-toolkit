@@ -71,6 +71,8 @@ def rehearsal(pilot, monkeypatch):
             if fault == "early" and index == 0:
                 case["files"]["queue.json"] = {"approved": False}
                 case["upstream"] = {"queue.json": {"approved": True}}
+            if fault == "input-oracle" and index == 0:
+                case["request"] = "PLANTEDORACLE"
             cases.append(("practice" if index < 2 else "heldout", case))
         monkeypatch.setattr(pilot, "plan", lambda: (cases, ("PLANTEDORACLE",)))
         queries = []
@@ -86,8 +88,13 @@ def rehearsal(pilot, monkeypatch):
                     if fault == "inventory-duplicates":
                         return Response(b'{"data":[],"data":[]}')
                     response_type = ShortJsonResponse if fault == "inventory-short" else Response
-                    return response_type({"data": [{"id": "fixture-deployment", "model": pilot.MODEL, "status": "succeeded",
-                                                    "scale_settings": {"scale_type": "manual" if fault == "rate" else "standard"}}]})
+                    inventory = {"data": [{"id": "fixture-deployment", "model": pilot.MODEL, "status": "succeeded",
+                                           "scale_settings": {"scale_type": "manual" if fault == "rate" else "standard"}}]}
+                    non_finite = {"inventory-nan": float("nan"), "inventory-inf": float("inf"),
+                                  "inventory-negative-inf": float("-inf")}
+                    if fault in non_finite:
+                        inventory["unused"] = non_finite[fault]
+                    return response_type(inventory)
                 assert request.full_url == "https://example.openai.azure.com/openai/v1/responses"
                 body = json.loads(request.data)
                 queries.append(body)
@@ -144,12 +151,17 @@ def rehearsal(pilot, monkeypatch):
                                      headers=not (fault == "headers" and len(queries) == 2))
 
         monkeypatch.setattr(pilot, "_opener", lambda: FakeAzure())
-        if fault in {"practice-record", "overrun-meter"}:
+        failing_records = {"practice-record": "practice.json", "overrun-meter": "1.2.meter",
+                           "slot-write-before": "2.slot", "slot-write-after": "2.slot",
+                           "claim-write-before": "2.1.claim", "claim-write-after": "2.1.claim",
+                           "reply-write-before": "2.1.reply"}
+        if fault in failing_records:
             record = pilot.Ledger.record
-            blocked_name = "practice.json" if fault == "practice-record" else "1.2.meter"
 
             def refuse_record(ledger, name, fields):
-                if name == blocked_name:
+                if name == failing_records[fault]:
+                    if fault.endswith("-after"):
+                        record(ledger, name, fields)
                     raise OSError("fixture write failed")
                 return record(ledger, name, fields)
 
@@ -221,13 +233,66 @@ def test_unknown_pricing_stops_before_inference(pilot, rehearsal, tmp_path):
     assert report["stop_reason"] == "standard_pricing_unverified"
 
 
-@pytest.mark.parametrize("fault", ["inventory-framing", "inventory-short", "inventory-duplicates"])
+@pytest.mark.parametrize("fault", ["inventory-framing", "inventory-short", "inventory-duplicates",
+                                    "inventory-nan", "inventory-inf", "inventory-negative-inf"])
 def test_invalid_inventory_is_a_terminal_preflight_stop(pilot, rehearsal, tmp_path, fault):
     root = tmp_path / "private"
     queries, _ = rehearsal(root, fault)
     report = pilot.audit(root, "test-pin")
     assert not queries and report["requests_claimed"] == 0
     assert report["stop_reason"] == "route_preflight"
+
+
+@pytest.mark.parametrize("fault,stop,slots,claims", [
+    ("slot-write-before", "execution_or_storage", 1, 3),
+    ("slot-write-after", "execution_or_storage", 2, 3),
+    ("claim-write-before", "request_claim_write", 2, 3),
+    ("claim-write-after", "request_claim_write", 2, 4),
+])
+def test_storage_stop_counts_only_durable_publications(pilot, rehearsal, tmp_path, fault, stop, slots, claims):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, fault)
+    report = pilot.audit(root, "test-pin")
+    assert len(queries) == report["requests_priced"] == 3
+    assert report["stop_reason"] == stop and report["stop_slot"] == slots and report["requests_claimed"] == claims
+    cost = pilot.quote(60, 40) * 3
+    if claims == 4:
+        cost += Decimal(pilot.read(root / "claims" / "2.1.claim")["maximum_usd"])
+    assert Decimal(report["charge_or_reservation_usd"]) == cost
+
+
+@pytest.mark.parametrize("fault,prefix,suffix", [
+    ("format", "1.2", "status"),
+    ("headers", "1.2", "reply"),
+    ("early", "1.1", "reply"),
+    ("practice-record", "2.3", "reply"),
+])
+def test_closed_stop_requires_its_terminal_phase_evidence(pilot, rehearsal, tmp_path, fault, prefix, suffix):
+    root = tmp_path / "private"
+    rehearsal(root, fault)
+    assert not pilot.audit(root, "test-pin")["complete"]
+    (root / "claims" / f"{prefix}.{suffix}").unlink()
+    with pytest.raises(pilot.suite.Invalid, match="^terminal_attempt_mismatch$"):
+        pilot.audit(root, "test-pin")
+
+
+def test_input_leak_stops_before_a_paid_claim(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, "input-oracle")
+    report = pilot.audit(root, "test-pin")
+    assert not queries and report["requests_claimed"] == 0
+    assert report["stop_reason"] == "input_oracle_leak"
+
+
+def test_closed_storage_stop_cannot_lose_a_published_price(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, "reply-write-before")
+    report = pilot.audit(root, "test-pin")
+    assert len(queries) == report["requests_claimed"] == report["requests_priced"] == 4
+    assert report["stop_reason"] == "execution_or_storage"
+    (root / "claims" / "2.1.status").unlink()
+    with pytest.raises(pilot.suite.Invalid, match="^terminal_attempt_mismatch$"):
+        pilot.audit(root, "test-pin")
 
 
 @pytest.mark.parametrize("fault", ["transport", "format"])

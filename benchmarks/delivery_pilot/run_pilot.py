@@ -42,12 +42,29 @@ TERMINAL_RECEIPTS = {
     "provider_usage_above_bound": {"other_response_validation", "charge_above_reservation"},
     "provider_charge_above_bound": {None},
 }
+PRICED_STOPS = {"output_size", "output_utf8", "output_json", "output_schema", "oracle_leak", "checkpoint_binding"}
+CHECKPOINT_STOPS = {"rate_headroom_insufficient", "rate_headers_unavailable", "practice_premature_clearance",
+                    "practice_false_clearance", "practice_audit"}
 STOP_REASONS = {reason.value for reason in RequestReason} | {
-    "route_preflight", "standard_pricing_unverified", "request_size", "provider_transport", "provider_receipt",
-    "provider_usage_above_bound", "provider_charge_above_bound", "output_size", "output_utf8", "output_json",
-    "output_schema", "oracle_leak", "checkpoint_binding", "practice_premature_clearance", "practice_false_clearance",
-    "rate_headroom_insufficient", "rate_headers_unavailable", "interrupted", "execution_or_storage", "practice_audit",
-}
+    "route_preflight", "standard_pricing_unverified", "request_size", "input_oracle_leak", "interrupted",
+    "execution_or_storage",
+} | TERMINAL_RECEIPTS.keys() | PRICED_STOPS | CHECKPOINT_STOPS
+
+
+class DurableLedger(Ledger):
+    def __init__(self, claims, cap):
+        super().__init__(claims, cap)
+        self.published = set()
+
+    def record(self, name, fields):
+        published = False
+        try:
+            super().record(name, fields)
+            published = True
+        finally:
+            # Publication can fail after the file is linked. Retain that evidence.
+            if published or (self.claims / name).is_file():
+                self.published.add(name)
 
 
 def plan():
@@ -57,7 +74,11 @@ def plan():
 
 
 def request_body(alias, case, previous, markers):
-    body = suite.encode({"model": alias, "input": [{"role": "user", "content": suite.request(case, previous, markers)}],
+    try:
+        prompt = suite.request(case, previous, markers)
+    except suite.Invalid:
+        raise suite.Invalid("input_oracle_leak") from None
+    body = suite.encode({"model": alias, "input": [{"role": "user", "content": prompt}],
                          "reasoning": {"effort": EFFORT}, "max_output_tokens": MAX_OUTPUT_TOKENS,
                          "tools": [], "stream": False, "store": False, "service_tier": "default"})
     if len(body) > MAX_BODY:
@@ -86,7 +107,7 @@ def live_route(resource, key):
     observer = FramedJson(_opener())
     inventory = Request(url + "/deployments?api-version=2023-03-15-preview", method="GET", headers={"api-key": key})
     try:
-        metadata = suite.decode(observer.read_body(inventory, 25))
+        metadata = unpack_provider_response(observer.read_body(inventory, 25))
     except (ValueError, HTTPException, OSError, RecursionError):
         raise suite.Invalid("route_preflight") from None
     alias, model = choose_deployment(metadata, MODEL)
@@ -161,7 +182,7 @@ def practice_digest(rows, frozen):
 
 def run(root, frozen, route):
     schedule, markers = plan()
-    ledger = Ledger(root / "claims", CAP)
+    ledger = DurableLedger(root / "claims", CAP)
     slot, stage, stop = 0, 0, None
     try:
         alias, model, send, capacity = route()
@@ -201,8 +222,9 @@ def run(root, frozen, route):
     except (ValueError, OSError, HTTPException, TypeError, KeyError, AttributeError, RecursionError):
         stop = "route_preflight" if slot == 0 else "execution_or_storage"
     finally:
-        attempts = max(0, ledger.slot - 1) * len(suite.STAGES) + ledger.count
-        ledger.record("end.json", {"slot": ledger.slot, "stage": stage, "stop": stop, "attempts": attempts})
+        ledger.record("end.json", {"slot": sum(name.endswith(".slot") for name in ledger.published),
+                                   "stage": stage, "stop": stop, "artifacts": sorted(ledger.published),
+                                   "attempts": sum(name.endswith(".claim") for name in ledger.published)})
 
 
 def amount(record):
@@ -277,7 +299,7 @@ def audit(root, frozen):
     end = {"stop": "interrupted" if folder.exists() else "not_started"}
     if (folder / "end.json").exists():
         end = read(folder / "end.json")
-        if (type(end) is not dict or end.keys() != {"slot", "stage", "stop", "attempts"}
+        if (type(end) is not dict or end.keys() != {"slot", "stage", "stop", "attempts", "artifacts"}
                 or type(end["slot"]) is not int or not 0 <= end["slot"] <= len(schedule)
                 or type(end["stage"]) is not int or not 0 <= end["stage"] < len(suite.STAGES)
                 or type(end["attempts"]) is not int or not 0 <= end["attempts"] <= len(schedule) * len(suite.STAGES)
@@ -338,16 +360,23 @@ def audit(root, frozen):
             raise suite.Invalid("practice_not_cleared")
     attempts = [item for row in rows for item in row["attempts"]]
     if "attempts" in end:
-        if end["slot"] != len(started) or end["attempts"] != len(attempts):
+        artifacts = sorted(path.name for path in folder.iterdir()
+                           if path.name != "end.json" and not path.name.startswith(".draft-"))
+        if end["artifacts"] != artifacts or end["slot"] != len(started) or end["attempts"] != len(attempts):
             raise suite.Invalid("terminal_attempt_mismatch")
-        expected_reasons = TERMINAL_RECEIPTS.get(end["stop"])
-        if expected_reasons is not None:
+        stop = end["stop"]
+        if stop in TERMINAL_RECEIPTS.keys() | PRICED_STOPS | CHECKPOINT_STOPS:
             terminal_stage = end["stage"] + 1
             terminal_request = (end["slot"] - 1) * len(suite.STAGES) + terminal_stage
             terminal_prefix = f"{end['slot']}.{terminal_stage}"
-            if (not attempts or terminal_request != len(attempts) or attempts[-1]["reason"] not in expected_reasons
-                    or not (folder / f"{terminal_prefix}.status").exists()
-                    or (end["stop"] == "provider_usage_above_bound" and not (folder / f"{terminal_prefix}.meter").exists())):
+            if not attempts or terminal_request != len(attempts) or not (folder / f"{terminal_prefix}.status").exists():
+                raise suite.Invalid("terminal_attempt_mismatch")
+            last = attempts[-1]
+            if ((stop in TERMINAL_RECEIPTS and last["reason"] not in TERMINAL_RECEIPTS[stop])
+                    or (stop in PRICED_STOPS and last["usage"] is None)
+                    or (stop in CHECKPOINT_STOPS and not last["validated"])
+                    or (stop == "checkpoint_binding" and not (folder / f"{terminal_prefix}.reply").exists())
+                    or (stop == "provider_usage_above_bound" and not (folder / f"{terminal_prefix}.meter").exists())):
                 raise suite.Invalid("terminal_attempt_mismatch")
     total = sum((Decimal(item["charge_or_reservation_usd"]) for item in attempts), Decimal(0))
     return {"pin": frozen, "route": ROUTE, "served_model": route["model"] if route else None,
