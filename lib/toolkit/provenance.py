@@ -1977,27 +1977,43 @@ def _render_core_json(payload: dict[str, Any]) -> str:
     return canonical_json(payload).replace("-->", "--\\u003e")
 
 
-def _fit_receipt_core(payload: dict[str, Any]) -> None:
-    """Keep whole attempt groups and their references when an exact receipt expands past v1's wire cap."""
+def _fit_collected_core(
+    payload: dict[str, Any],
+    *,
+    auto_development: int,
+    auto_reviews: int,
+    review_mode: str | None,
+    review_strategy: str | None,
+    self_reviewed: bool,
+) -> None:
+    """Fit the v1 wire cap while keeping explicitly declared current evidence."""
     current = payload["current"]
     review = current["internal_review"]
+    passes = review["passes"]
+    # Automatic passes precede explicit entries. Keep a pass that witnesses an
+    # explicit mode or --self-reviewed even when the pass was collected.
+    keep_mode = passes[-1] if passes and review_mode not in (None, "unknown") else None
+    keep_self = next((p for p in reversed(passes) if p["independence"] == "self_same_session"), None) if self_reviewed else None
+    removable_reviews = [p for p in passes[:auto_reviews] if p is not keep_mode and p is not keep_self]
+
     while len(_render_core_json(payload).encode("utf-8")) + 1 > PROV_MAX_BYTES:
-        payload["telemetry_status"] = "partial"
-        payload["missing_reason"] = "telemetry_unavailable"
-        if len(review["passes"]) <= 1:
-            if len(current["development"]) > 1:
-                current["development"].pop(0)
-                continue
-            if payload["revisions"]:
-                payload["revisions"].pop(0)
-                continue
-        if not review["passes"]:
-            raise ValueError("Provenance core does not fit the v1 byte budget")
-        review["passes"].pop(0)
-        for number, review_pass in enumerate(review["passes"], 1):
+        if payload["telemetry_status"] == "auto_collected":
+            payload["telemetry_status"] = "partial"
+            payload["missing_reason"] = "telemetry_unavailable"
+        if payload["revisions"]:
+            payload["revisions"].pop(0)
+            continue
+        if auto_development and len(current["development"]) > 1:
+            current["development"].pop(0)
+            auto_development -= 1
+            continue
+        if not removable_reviews:
+            raise ValueError("Current provenance exceeds the v1 byte budget with declarations preserved")
+        passes.remove(removable_reviews.pop(0))
+        for number, review_pass in enumerate(passes, 1):
             review_pass["pass"] = number
         review["mode"], review["strategy"], _ = _infer_review_mode_and_strategy(
-            review["passes"], override_mode=None, override_strategy=None, default_when_empty=("unknown", "unknown")
+            passes, override_mode=review_mode, override_strategy=review_strategy, default_when_empty=("unknown", "unknown")
         )
 
 
@@ -2034,10 +2050,17 @@ def collect_pr_provenance(
     now_ms = int(now_dt.timestamp() * 1000)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _finish(result: dict[str, Any]) -> dict[str, Any]:
+    def _finish(result: dict[str, Any], *, auto_development: int = 0, auto_reviews: int = 0) -> dict[str, Any]:
+        payload = result["payload"]
+        if payload["authorship_mode"] == "ai_assisted":
+            _fit_collected_core(
+                payload, auto_development=auto_development, auto_reviews=auto_reviews,
+                review_mode=review_mode, review_strategy=review_strategy, self_reviewed=self_reviewed,
+            )
+        result["digest"] = compute_digest12(payload)
         telemetry_sources = result.get("local_metrics", {}).get("telemetry_sources")
         context = _build_provenance_context(
-            result["payload"],
+            payload,
             telemetry_sources=telemetry_sources if isinstance(telemetry_sources, list) else None,
             prior_body=prior_body,
         )
@@ -2236,7 +2259,6 @@ def collect_pr_provenance(
         }
         return _finish({
             "payload": payload,
-            "digest": compute_digest12(payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         })
 
@@ -2321,7 +2343,6 @@ def collect_pr_provenance(
         }
         return _finish({
             "payload": decl_payload,
-            "digest": compute_digest12(decl_payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         })
 
@@ -2651,6 +2672,7 @@ def collect_pr_provenance(
             }
         )
 
+    auto_review_count = len(review_passes)
     for dp in declared_review_passes:
         review_passes.append({**dp, "pass": len(review_passes) + 1})
 
@@ -2710,9 +2732,6 @@ def collect_pr_provenance(
         },
         "revisions": revisions,
     }
-    if revision_bound:
-        _fit_receipt_core(payload)
-
     recorded_msg_hashes = (
         list(dict.fromkeys([*included_msg_hashes, *sorted(excluded_msg_hashes)]))
         if (since_ms is not None and max_included_done_ms == since_ms and excluded_msg_hashes)
@@ -2721,7 +2740,6 @@ def collect_pr_provenance(
 
     return _finish({
         "payload": payload,
-        "digest": compute_digest12(payload),
         "local_metrics": {
             "exact_tokens": exact_tokens if all_rows_have_tokens else None,
             "exact_cost_usd": None if revision_bound or (contributing_sources - {"opencode"}) else round(exact_cost_usd, 6),
@@ -2729,7 +2747,7 @@ def collect_pr_provenance(
             "included_msg_hashes": recorded_msg_hashes,
             "telemetry_sources": sorted(contributing_sources),
         },
-    })
+    }, auto_development=len(development_entries) - len(declared_dev_entries), auto_reviews=auto_review_count)
 
 
 def _latest_prior_independent_review(revisions: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]] | None:

@@ -173,7 +173,8 @@ def test_opencode_reviewer_only_receipt_cannot_prove_freshness(checkout, monkeyp
     assert payload["revisions"][0]["head_sha"] == before["payload"]["current"]["head_sha"]
 
 
-def test_in_bounds_opencode_receipt_fits_v1_after_expansion(checkout, monkeypatch):
+@pytest.mark.parametrize("declare_review", [False, True])
+def test_in_bounds_opencode_receipt_fits_v1_after_expansion(checkout, monkeypatch, declare_review):
     repo, base, head, receipt = checkout
     attempts = [step(1)]
     for i in range(2, 122):
@@ -186,9 +187,74 @@ def test_in_bounds_opencode_receipt_fits_v1_after_expansion(checkout, monkeypatc
     assert len(raw.encode()) < 65536
     monkeypatch.setenv(RECEIPT_ENV, raw)
     args = [sys.executable, str(REPO_ROOT / "bin/toolkit"), "provenance", "collect", "--base", "main", "--format", "markdown"]
+    if declare_review:
+        args.extend(["--review-mode", "unknown", "--review-strategy", "unknown", "--self-reviewed"])
     body = subprocess.check_output(args, cwd=repo, text=True)
     checked = provenance.validate_pr_provenance_body(body, expected_head_sha=head, expected_merge_base_sha=base)
     assert checked["ok"] and checked["payload"]["telemetry_status"] == "partial"
-    passes = checked["payload"]["current"]["internal_review"]["passes"]
+    review = checked["payload"]["current"]["internal_review"]
+    passes = review["passes"]
+    if declare_review:
+        assert review["mode"] == review["strategy"] == "unknown"
+        assert passes[-1]["independence"] == "self_same_session"
+        passes = passes[:-1]
     assert 0 < len(passes) < 12
     assert passes[-1]["succeeded"]["model"].endswith("121")
+
+
+@pytest.mark.parametrize("with_receipt", [False, True])
+def test_opencode_next_head_fits_prior_history_without_losing_declarations(checkout, monkeypatch, tmp_path, with_receipt):
+    repo, base, head, receipt = checkout
+    monkeypatch.setenv(RECEIPT_ENV, json.dumps({**receipt, "attempts": [step(1)]}))
+    previous = provenance.collect_pr_provenance(repo=repo, base_ref="main")
+    payload, context = previous["payload"], previous["context"]
+    archive = provenance._archive_prior_revision(payload, "f" * 40)[0]
+    for i in range(1, 31):
+        payload["revisions"].append({
+            **archive,
+            "head_sha": f"{i:040x}",
+            "dev_succeeded": [{**archive["dev_succeeded"][0]} for _ in range(5)],
+        })
+    refs = [ref for revision in payload["revisions"] for ref in revision["dev_succeeded"]]
+    available = provenance.PROV_MAX_BYTES - 8 - len(provenance.canonical_json(payload).encode("utf-8"))
+    width, remainder = divmod(available, len(refs))
+    assert width > 0
+    for i, ref in enumerate(refs):
+        ref["model"] += "m" * (width + (i < remainder))
+    context["revisions"] = [
+        {**context["current"], "head_sha": revision["head_sha"]} for revision in payload["revisions"]
+    ]
+    prior = tmp_path / "prior.md"
+    prior.write_text(provenance.render_pr_provenance_markdown(payload, context_payload=context), encoding="utf-8")
+    prior_check = provenance.validate_pr_provenance_body(prior.read_text(encoding="utf-8"))
+    assert prior_check["ok"] and prior_check["contextStatus"] == "present"
+
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "next"],
+        cwd=repo, check=True,
+    )
+    next_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    args = [
+        sys.executable, str(REPO_ROOT / "bin/toolkit"), "provenance", "collect",
+        "--base", "main", "--prior-body", str(prior), "--format", "markdown",
+    ]
+    if with_receipt:
+        monkeypatch.setenv(RECEIPT_ENV, json.dumps({**receipt, "head_sha": next_head, "attempts": [step(2)]}))
+        args.extend([
+            "--review-strategy", "unknown",
+            "--review-pass", "code_reviewer=example/declared-code",
+            "--review-pass", "security_reviewer=example/declared-security",
+        ])
+    else:
+        monkeypatch.delenv(RECEIPT_ENV)
+    body = subprocess.check_output(args, cwd=repo, text=True)
+    checked = provenance.validate_pr_provenance_body(body, expected_head_sha=next_head, expected_merge_base_sha=base)
+    assert checked["ok"] and checked["contextStatus"] == "present"
+    kept_heads = [revision["head_sha"] for revision in checked["payload"]["revisions"]]
+    assert len(kept_heads) < 31 and kept_heads[-1] == head
+    assert [revision["head_sha"] for revision in checked["context"]["revisions"]] == kept_heads
+    assert checked["payload"]["telemetry_status"] == ("partial" if with_receipt else "missing")
+    if with_receipt:
+        review = checked["payload"]["current"]["internal_review"]
+        assert review["strategy"] == "unknown"
+        assert [p["succeeded"]["model"] for p in review["passes"]] == ["declared-code", "declared-security"]
