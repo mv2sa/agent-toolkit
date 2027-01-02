@@ -1754,10 +1754,17 @@ def _init_disposable_repo(repo: Path) -> None:
     _git(repo, "commit", "-m", "initial commit")
 
 
-def _delivery_cli(repo: Path, *args: str, expected=0) -> dict:
+def _without_the_lazy_fetch_switch(monkeypatch):
+    """Act like Git before 2.45, which does not know it."""
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *args, env=None, **options: real(
+        *args, env=env and {key: value for key, value in env.items() if key != "GIT_NO_LAZY_FETCH"}, **options))
+
+
+def _delivery_cli(repo: Path, *args: str, expected=0, env=None, cwd=None) -> dict:
     proc = subprocess.run(
         [sys.executable, check_delivery_state.__file__, str(repo), *args],
-        capture_output=True, text=True, env=_clean_git_env(),
+        capture_output=True, text=True, env={**_clean_git_env(), **(env or {})}, cwd=cwd,
     )
     assert proc.returncode == expected, proc.stdout + proc.stderr
     return json.loads(proc.stdout)
@@ -1905,7 +1912,7 @@ def test_check_delivery_state_ignores_attributes_that_call_binary_text(tmp_path)
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-m", "binary only")
     plain = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
-    assert (plain["counted_lines"], plain["binary_files"], plain["recommendation"]) == (2001, 1, "within_limits")
+    assert (plain["counted_lines"], plain["binary_files"], plain["recommendation"]) == (2001, 2, "within_limits")
     for attribute in ("diff", "-diff"):
         (tmp_path / ".git/info/attributes").write_text(f"*.bin {attribute}\n", encoding="utf-8")
         assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"] == plain
@@ -1950,6 +1957,97 @@ def test_check_delivery_state_ignores_grafts(tmp_path):
     assert (size["merge_base"], size["counted_lines"]) == (base, 0)
 
 
+def test_check_delivery_state_pairs_renames_the_same_way_whatever_the_attributes(tmp_path):
+    _init_disposable_repo(tmp_path)
+    for name, lines, ending in (("old.txt", 1500, "\r\n"), ("new.txt", 1500, "\n")):
+        changed = "".join(f"line {line} of the part that changes{ending}" for line in range(lines))
+        kept = "".join(f"kept {line}\n" for line in range(1000))
+        (tmp_path / "old.txt").unlink(missing_ok=True)
+        (tmp_path / name).write_bytes((changed + kept).encode())
+        _git(tmp_path, "-c", "core.autocrlf=false", "add", "-A")
+        _git(tmp_path, "commit", "-m", name)
+    base = _git(tmp_path, "rev-parse", "HEAD~1").stdout.strip()
+    plain = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (plain["counted_lines"], plain["recommendation"]) == (3000, "consider_split")
+    for where in (".git/info/attributes", ".gitattributes", "elsewhere"):
+        (tmp_path / where).write_text("*.txt -diff\n", encoding="utf-8")
+        _git(tmp_path, "config", "core.attributesFile", str(tmp_path / "elsewhere"))
+        assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"] == plain
+        (tmp_path / where).unlink()
+
+
+def test_check_delivery_state_ignores_user_settings_and_git_variables(tmp_path):
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    _init_disposable_repo(repo)
+    (repo / "old.txt").write_bytes(b"line\r\n" * 30 + b"kept\n" * 20)
+    _git(repo, "-c", "core.autocrlf=false", "add", "-A")
+    _git(repo, "commit", "-m", "before")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / "old.txt").unlink()
+    (repo / "new.txt").write_bytes(b"line\n" * 30 + b"kept\n" * 20)
+    _git(repo, "-c", "core.autocrlf=false", "add", "-A")
+    _git(repo, "commit", "-m", "after")
+    plain = _delivery_cli(repo, "--base-ref", base)["split_advisory"]
+    assert plain["counted_lines"] == 60
+    attributes = tmp_path / "attributes"
+    attributes.write_text("*.txt -diff\n", encoding="utf-8")
+    (home / "git").mkdir(parents=True)
+    (home / "git/attributes").write_text("*.txt -diff\n", encoding="utf-8")
+    (home / ".gitconfig").write_text(f'[core]\n\tattributesFile = "{attributes.as_posix()}"\n', encoding="utf-8")
+    for env in (
+        {"HOME": str(home)},
+        {"XDG_CONFIG_HOME": str(home)},
+        {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.attributesFile", "GIT_CONFIG_VALUE_0": str(attributes)},
+        {"GIT_CONFIG_GLOBAL": str(home / ".gitconfig")},
+    ):
+        assert _delivery_cli(repo, "--base-ref", base, env=env)["split_advisory"] == plain, env
+
+
+@pytest.mark.parametrize("hashing", ["sha1", "sha256"])
+def test_check_delivery_state_finds_the_objects_of_any_repository_layout(tmp_path, hashing):
+    source = tmp_path / "source"
+    source.mkdir()
+    made = subprocess.run(["git", "init", "-q", "-b", "main", f"--object-format={hashing}", str(source)], env=_clean_git_env())
+    if made.returncode:
+        pytest.skip("this Git cannot create such a repository")
+    _git(source, "config", "user.name", "Test User")
+    _git(source, "config", "user.email", "test@example.com")
+    (source / "base.txt").write_text("base\n", encoding="utf-8")
+    _git(source, "add", ".")
+    _git(source, "commit", "-m", "base")
+    _git(source, "tag", "-a", "v1", "-m", "v1")
+    (source / "both.txt").write_text("one\ntwo\n", encoding="utf-8")
+    _git(source, "add", ".")
+    _git(source, "commit", "-m", "second")
+    _git(source, "worktree", "add", "-b", "other", "../linked")
+    _git(tmp_path, "clone", "--shared", "source", "shared")
+    plain = _delivery_cli(source, "--base-ref", "v1")["split_advisory"]
+    assert plain["counted_lines"] == 2 and plain["target"] == _git(source, "rev-parse", "v1^{commit}").stdout.strip()
+    for folder in ("linked", "shared"):
+        assert _delivery_cli(tmp_path / folder, "--base-ref", "v1")["split_advisory"] == plain
+        assert _delivery_cli(Path(folder), "--base-ref", "v1", cwd=tmp_path)["split_advisory"] == plain
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in transport is a shell script")
+def test_check_delivery_state_starts_no_transport_on_older_git(tmp_path, monkeypatch):
+    source, clone, started = tmp_path / "source", tmp_path / "clone", tmp_path / "started"
+    _init_disposable_repo(source)
+    _git(source, "config", "uploadpack.allowFilter", "true")
+    _git(tmp_path, "clone", "--no-checkout", "--filter=blob:none", source.as_uri(), "clone")
+    helper = tmp_path / "bin/git-remote-none"
+    helper.parent.mkdir()
+    helper.write_text(f"#!/bin/sh\ntouch '{started}'\n", encoding="utf-8")
+    helper.chmod(0o755)
+    _git(clone, "config", "remote.origin.url", "none::anywhere")
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PATH", f"{helper.parent}{os.pathsep}{os.environ['PATH']}")
+    missing = _git(source, "rev-parse", "HEAD:both.txt").stdout.strip()
+    _without_the_lazy_fetch_switch(monkeypatch)
+    proc, error = check_delivery_state._run_git(clone, ["cat-file", "blob", missing])
+    assert error and proc.returncode and not started.exists()
+
+
 @pytest.mark.parametrize("old_git", [False, True])
 def test_check_delivery_state_never_fetches_for_a_partial_clone(tmp_path, monkeypatch, capsys, old_git):
     source, clone = tmp_path / "source", tmp_path / "clone"
@@ -1962,10 +2060,8 @@ def test_check_delivery_state_never_fetches_for_a_partial_clone(tmp_path, monkey
     _git(tmp_path, "clone", "--filter=blob:none", source.as_uri(), "clone")
     for key in _GIT_ENV_STRIP:
         monkeypatch.delenv(key, raising=False)
-    if old_git:  # Git before 2.45 does not know this switch.
-        real = subprocess.run
-        monkeypatch.setattr(subprocess, "run", lambda *args, env=None, **options: real(
-            *args, env=env and {key: value for key, value in env.items() if key != "GIT_NO_LAZY_FETCH"}, **options))
+    if old_git:
+        _without_the_lazy_fetch_switch(monkeypatch)
     stored = lambda: sorted(path for path in (clone / ".git").rglob("*") if path.is_file())
     before = stored()
     assert check_delivery_state.main([str(clone), "--base-ref", base]) == 2

@@ -6,6 +6,9 @@ and `GIT_*` environment handling to Git itself so behavior stays portable across
 and Windows (Git 2.15+). Secret scanning avoids symlink traversal outside the worktree and
 non-regular file blocking (FIFOs/sockets/devices). Concurrent filesystem swaps by an active local
 attacker during execution are out of scope for this single-user local pre-delivery helper.
+
+The size comparison runs in an empty temporary repository that borrows the recorded objects. Nothing
+is written to the checked repository.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 SECRET_RE = re.compile(
@@ -25,11 +29,9 @@ SECRET_RE = re.compile(
 )
 GITLINK = "160000"  # the mode Git records for a submodule
 MAX_SCAN_BYTES = 512_000
-# A partial clone fetches missing objects on demand. Git 2.45+ has a switch for that; older
-# versions ignore it, so no transport is allowed either.
-NO_FETCH = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
-# Local replacement objects and grafts must not change what is compared. The graft path cannot exist.
-RECORDED_HISTORY = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "grafts")}
+# A partial clone fetches missing objects on demand. Git before 2.45 does not know the first
+# switch, so the second one also leaves no transport allowed.
+NO_FETCH = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def _json_safe(raw: bytes) -> str:
@@ -66,7 +68,7 @@ def _run_git(
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=False, check=False,
-            env={**os.environ, **NO_FETCH, **(env or {})},
+            env={**(os.environ if env is None else env), **NO_FETCH},
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
@@ -199,8 +201,8 @@ def _scan_file_for_secret_fallback(scan_root: Path, rel_raw: bytes) -> tuple[boo
     return bool(SECRET_RE.search(raw.decode("utf-8", errors="ignore"))), None
 
 
-def _comparison_git(repo: Path, *args: str) -> bytes:
-    proc, error = _run_git(repo, list(args), RECORDED_HISTORY)
+def _checked_git(repo: Path, *args: str, env: dict[str, str] | None = None) -> bytes:
+    proc, error = _run_git(repo, list(args), env)
     if error or proc is None:
         raise ValueError(error or f"git {args[0]} failed")
     if proc.stderr.strip():
@@ -208,11 +210,31 @@ def _comparison_git(repo: Path, *args: str) -> bytes:
     return proc.stdout
 
 
-def _count_numstat(raw: bytes, exclusions: list[str], measure=lambda path, counts: counts) -> dict:
-    """Parse Git's -z records as bytes; a rename has two extra NUL-delimited paths.
+def _isolated_env(repo: Path, folder: Path, oid: str) -> dict[str, str]:
+    """Make `folder` an empty repository that only borrows the recorded objects of `repo`.
 
-    `measure` gets each path with Git's (added, removed), or None where Git calls it binary, and has the last word.
+    Attributes, settings, replacement objects, grafts and remotes all stay behind, so the same
+    commits always give the same result.
     """
+    objects = _strip_git_line_ending(_checked_git(repo, "rev-parse", "--git-path", "objects"))
+    (folder / "refs").mkdir()
+    (folder / "HEAD").write_text("ref: refs/heads/none\n", encoding="ascii")
+    hashing = "[extensions]\n\tobjectFormat = sha256\n" if len(oid) == 64 else ""
+    (folder / "config").write_text(
+        f"[core]\n\tbare = true\n\trepositoryFormatVersion = {1 if hashing else 0}\n{hashing}", encoding="ascii"
+    )
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    borrowed = "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+    if borrowed in os.environ:
+        env[borrowed] = os.environ[borrowed]
+    return {
+        **env, "GIT_DIR": str(folder), "GIT_OBJECT_DIRECTORY": os.path.abspath(repo / os.fsdecode(objects)),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
+    }
+
+
+def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda path: None) -> dict:
+    """Parse Git's -z records as bytes; a rename has two extra NUL-delimited paths."""
     paths = [os.fsencode(p) for p in exclusions]
     prefixes = tuple(p for p in paths if p.endswith(b"/"))
     exact = set(paths)
@@ -228,19 +250,19 @@ def _count_numstat(raw: bytes, exclusions: list[str], measure=lambda path, count
             path = next(records, None)
             if not source or not path:
                 raise ValueError("incomplete git rename record")
-        counts = None
-        if not added == removed == b"-":
-            if not added.isdigit() or not removed.isdigit():
-                raise ValueError("invalid git line counts")
-            counts = int(added), int(removed)
-        counts = measure(path, counts)
-        if counts is None:
-            binaries += 1
-        elif path in exact or path.startswith(prefixes):
-            excluded += sum(counts)
+        if added == removed == b"-":
+            counts = recount(path)
+            if counts is None:
+                binaries += 1
+                continue
+            added, removed = (b"%d" % count for count in counts)
+        if not added.isdigit() or not removed.isdigit():
+            raise ValueError("invalid git line counts")
+        if path in exact or path.startswith(prefixes):
+            excluded += int(added) + int(removed)
         else:
-            additions += counts[0]
-            deletions += counts[1]
+            additions += int(added)
+            deletions += int(removed)
     return {
         "additions": additions, "deletions": deletions, "counted_lines": additions + deletions,
         "excluded_lines": excluded, "binary_files": binaries,
@@ -260,19 +282,9 @@ def _changed_objects(raw: bytes) -> dict[bytes, tuple[tuple[str, str], tuple[str
     return found
 
 
-def _recorded_content(repo: Path, mode: str, oid: str) -> bytes:
-    if not oid.strip("0"):
-        return b""
-    if mode == GITLINK:
-        return b"Subproject commit " + oid.encode("ascii") + b"\n"
-    return _comparison_git(repo, "cat-file", "blob", oid)
-
-
-def _is_binary(content: bytes) -> bool:
-    return b"\0" in content[:8000]  # Git's own rule for a file without attributes.
-
-
-def _line_count(content: bytes) -> int:
+def _text_lines(content: bytes) -> int:
+    if b"\0" in content[:8000]:  # Git's own rule for binary content.
+        return 0
     return content.count(b"\n") + (not content.endswith(b"\n") if content else 0)
 
 
@@ -282,51 +294,42 @@ def _split_advisory(
     # Accept a ref name or object ID, never options, revision expressions or pathspecs.
     if not base_ref or base_ref.startswith("-"):
         raise ValueError("expected a target ref or commit ID")
-    _comparison_git(repo, "check-ref-format", "--allow-onelevel", base_ref)
+    _checked_git(repo, "check-ref-format", "--allow-onelevel", base_ref)
 
-    def revision(*args: str) -> str:
-        oid = _comparison_git(repo, *args).strip()
+    def object_id(args: tuple[str, ...], env: dict[str, str] | None = None) -> str:
+        oid = _checked_git(repo if env is None else Path(env["GIT_DIR"]), *args, env=env).strip()
         if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
             raise ValueError(f"git {args[0]} did not return a unique commit")
         return oid.decode("ascii")
 
-    if _comparison_git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
+    if _checked_git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
         raise ValueError("history is shallow, so the merge base may be wrong; fetch the full history")
-    target = revision("rev-parse", "--verify", f"{base_ref}^{{commit}}")
-    head = revision("rev-parse", "--verify", "HEAD^{commit}")
-    base = revision("merge-base", "--all", target, head)
-    # Compare immutable trees only. A worktree diff can refresh the user's index.
-    def compare(*args: str) -> bytes:
-        # Every option that local settings could change is fixed here.
-        return _comparison_git(
-            repo, "diff-tree", "-r", "-M", "-l1000", "--no-commit-id", "--no-ext-diff", "--no-textconv",
-            "--diff-algorithm=default", "--ignore-submodules=none", *args, base, head, "--",
-        )
+    target, head = (object_id(("rev-parse", "--verify", ref)) for ref in (base_ref, "HEAD"))
 
-    changes = _changed_objects(compare("--raw", "-z"))
+    with tempfile.TemporaryDirectory() as folder:
+        env = _isolated_env(repo, Path(folder), head)
 
-    def measure(path: bytes, counts: tuple[int, int] | None) -> tuple[int, int] | None:
-        """Attributes can make Git call text binary or binary text, so judge the two recorded versions."""
-        old, new = changes[path]
-        if old[1] == new[1]:
-            return 0, 0
-        before, after = (_recorded_content(repo, *side) for side in (old, new))
-        if _is_binary(before) or _is_binary(after):
-            # Text that becomes binary, or the reverse, still counts its lines.
-            removed, added = (0 if _is_binary(content) else _line_count(content) for content in (before, after))
+        def git(*args: str) -> bytes:
+            return _checked_git(Path(folder), *args, env=env)
+
+        target, head = (object_id(("rev-parse", "--verify", f"{oid}^{{commit}}"), env) for oid in (target, head))
+        base = object_id(("merge-base", "--all", target, head), env)
+        compare = ("diff-tree", "-r", "-M", "-l1000", "-z")  # The default rename limit differs between Git versions.
+        changes = _changed_objects(git(*compare, "--raw", base, head, "--"))
+
+        def lines_of(mode: str, oid: str) -> int:
+            if mode == GITLINK:
+                return 1
+            return _text_lines(git("cat-file", "blob", oid)) if oid.strip("0") else 0
+
+        def recount(path: bytes) -> tuple[int, int] | None:
+            """Text that becomes binary, or the reverse, still counts its lines."""
+            old, new = changes[path]
+            added, removed = lines_of(*new), lines_of(*old)
             return (added, removed) if added or removed else None
-        if counts is not None:
-            return counts
-        if not before or not after or GITLINK in (old[0], new[0]):
-            return _line_count(after), _line_count(before)
-        patch = _comparison_git(
-            repo, "diff", "--text", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-            "--diff-algorithm=default", old[1], new[1],
-        )
-        changed = patch.partition(b"\n@@ ")[2].split(b"\n")[1:]
-        return sum(line.startswith(b"+") for line in changed), sum(line.startswith(b"-") for line in changed)
 
-    counts = _count_numstat(compare("--numstat", "-z"), exclusions, measure)
+        counts = _count_numstat(git(*compare, "--numstat", base, head, "--"), exclusions, recount)
+
     lines = counts["counted_lines"]
     if split_limit and lines > split_limit:
         recommendation = "split_or_justify"
@@ -469,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.repo, args.base_ref, args.warn_at if args.warn_at is not None else 3000,
                 args.split_limit if args.split_limit is not None else 4000, args.exclude,
             )
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             res["errors"].append(f"split advisory unavailable: {exc}")
             res["ok"] = False
     print(json.dumps(res, indent=2))
