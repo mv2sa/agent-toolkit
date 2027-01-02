@@ -54,6 +54,8 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit provenance validate --body-file /tmp/opencode/pr.md
 #    On fix rounds, --prior-body preserves the newest prior cutoff and earlier AI-use evidence.
 #    Collection can compact older detail and reports an error if required evidence alone exceeds the v1 limit.
+#    Exact replay exclusions come from matching checkpoints in the private PR ledger, even if older
+#    summaries no longer fit in the public history.
 #    The separate pr-provenance-context:v1 block is author-claimed metadata; it does not
 #    alter the v1 core digest. Toolkit commit SHA stays null because collection does not inspect its source checkout;
 #    unknown runtime versions, current specialist versions without load-time hash evidence, and unobserved skills/policies

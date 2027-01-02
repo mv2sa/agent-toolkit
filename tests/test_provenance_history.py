@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from lib.toolkit import provenance as p  # noqa: E402
 from lib.toolkit.installer import ToolkitPaths  # noqa: E402
 from tests.test_provenance import _init_git_repo  # noqa: E402
+from tests.test_provenance_adapters import _turn_events, _write_jsonl  # noqa: E402
 
 CUTOFF_A = "2025-01-01T00:00:00Z"
 CUTOFF_B = "2025-01-01T00:00:02Z"
@@ -228,3 +229,161 @@ def test_collection_fails_when_declarations_and_the_cutoff_alone_exceed_the_limi
     assert p.PROV_MAX_BYTES - 100 < wire_size(current) <= p.PROV_MAX_BYTES
     with pytest.raises(ValueError, match="exceeds the v1 byte budget"):
         p.collect_pr_provenance(**args, dev_declarations=declared, prior_body=body(prior))
+
+
+def test_revision_count_cap_cannot_discard_the_only_fitting_ai_reference(checkout):
+    args, _, head = checkout
+    small = p.collect_pr_provenance(**args, dev_declarations=["other=p/m#e"])
+    large = p.collect_pr_provenance(**args, dev_declarations=[f"primary_author={LONG_REFS[0]}"])
+    prior = p.collect_pr_provenance(**args, manual_only=True)
+    small_summary = p._archive_prior_revision(small["payload"], "f" * 40)[0]
+    large_summary = p._archive_prior_revision(large["payload"], "f" * 40)[0]
+    older_head = "1" * 40
+    history = prior["payload"]["revisions"]
+    history.append({**small_summary, "head_sha": older_head})
+    history.extend({**large_summary, "head_sha": f"{i:040x}"} for i in range(2, 51))
+    prior_text = compact_fixture_body(prior)
+    advance(args["repo"])
+    supplied = [f"{role}={ref}" for role in sorted(p.DEV_ROLES)[:4] for ref in LONG_REFS * 2][:70]
+
+    result = p.collect_pr_provenance(**args, dev_declarations=supplied, prior_body=prior_text)
+    checked = p.validate_pr_provenance_body(body(result))
+    assert checked["ok"] and checked["contextStatus"] == "present"
+    kept = checked["payload"]["revisions"]
+    assert [item["head_sha"] for item in kept] == [older_head, head]
+    assert [item["model"] for item in kept[0]["dev_succeeded"]] == ["m"]
+
+
+def test_reference_cap_preserves_an_affordable_witness_from_the_eleventh_model(checkout):
+    args, _, head = checkout
+    prior = p.collect_pr_provenance(
+        **args, dev_declarations=[*[f"primary_author={ref}" for ref in LONG_REFS], "other=p/m#e"],
+    )
+    advance(args["repo"])
+    supplied = [f"{role}={ref}" for role in sorted(p.DEV_ROLES)[:4] for ref in LONG_REFS * 2][:71]
+    repeated = supplied[-1]
+    supplied = [spec.replace("p" * 64, "p" * 32, 1) if spec == repeated else spec for spec in supplied]
+    result = p.collect_pr_provenance(**args, dev_declarations=supplied, prior_body=body(prior))
+    checked = p.validate_pr_provenance_body(body(result))
+    assert checked["ok"] and checked["contextStatus"] == "present"
+    kept = checked["payload"]["revisions"]
+    assert [item["head_sha"] for item in kept] == [head]
+    assert [item["model"] for item in kept[0]["dev_succeeded"]] == ["m"]
+    prior["payload"]["current"]["development"].pop()
+    with pytest.raises(ValueError, match="exceeds the v1 byte budget"):
+        p.collect_pr_provenance(**args, dev_declarations=supplied, prior_body=body(prior))
+
+
+@pytest.mark.parametrize("successful_group", ["development", "review"])
+def test_oversized_automatic_telemetry_keeps_a_real_success_and_declarations(checkout, tmp_path, successful_group):
+    args, _, head = checkout
+    db = tmp_path / "oversized.db"
+    write_reused_session(db)
+    start_ms = p._parse_iso_utc_ms(CUTOFF_B)
+    with sqlite3.connect(db) as conn:
+        conn.execute("DELETE FROM session_message")  # The entire database is a disposable fixture.
+
+        def attempt(agent, offset, index, *, succeeded):
+            created = start_ms + offset
+            data = {
+                "agent": agent, "time": {"created": created, "completed": created + 1},
+                "model": {"providerID": "p" * 64, "id": "m" * 125 + f"{index:03}", "variant": "v" * 24},
+                "finish": "stop" if succeeded else "error",
+            }
+            conn.execute(
+                "INSERT INTO session_message VALUES (?, ?, 'assistant', ?, ?)",
+                (f"step-{created}", ROOT, json.dumps(data), created),
+            )
+
+        for group, agent in enumerate(("build", "architect", "artist", "explorer")):
+            for index in range(20):
+                attempt(agent, group * 100 + index + 1, index, succeeded=successful_group == "development" and group == index == 0)
+        for turn in range(11):
+            offset = 1_000 + turn * 100
+            conn.execute("INSERT INTO session_message VALUES (?, ?, 'user', '{}', ?)", (f"turn-{turn}", ROOT, start_ms + offset))
+            for index in range(12):
+                attempt("reviewer", offset + index + 1, index, succeeded=successful_group == "review" and turn == index == 0)
+    review_options = (
+        {"review_mode": "self_review", "self_reviewed": True} if successful_group == "review"
+        else {"review_pass_declarations": HUMAN_REVIEWS[:1]}
+    )
+    collected = p.collect_pr_provenance(
+        **args, session_ids=[ROOT], db_path=db, dev_declarations=["human_manual=human"],
+        review_strategy="unknown", **review_options,
+    )
+    checked = p.validate_pr_provenance_body(body(collected), expected_head_sha=head)
+    assert checked["ok"] and checked["digest"] == collected["digest"]
+    assert checked["payload"]["telemetry_status"] == "partial"
+    current = checked["payload"]["current"]
+    assert current["development"][-1]["actor_type"] == "human" and len(current["development"]) < 5
+    review = current["internal_review"]
+    assert review["strategy"] == "unknown" and len(review["passes"]) < 11
+    assert [item["pass"] for item in review["passes"]] == list(range(1, len(review["passes"]) + 1))
+    if successful_group == "review":
+        assert review["mode"] == "self_review"
+        assert any(item["succeeded"] and item["head_sha"] == head for item in review["passes"])
+    else:
+        assert review["passes"][-1]["independence"] == "independent_human"
+        assert any(item["succeeded"] for item in current["development"])
+    advance(args["repo"])
+    manual = p.collect_pr_provenance(**args, manual_only=True, prior_body=body(collected))["payload"]
+    assert "earlier revisions used AI models" in p.render_plain_disclosure(manual)
+
+
+def test_refresh_keeps_same_watermark_hashes_after_pruning_public_history(checkout, tmp_path):
+    args, _, oldest_head = checkout
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    codex_home = tmp_path / "codex"
+    ledger = {"paths": paths, "pr_ref": "example/repo#1"}
+
+    def external(index, tokens, *, delay=False):
+        sid = f"019a0000-0000-7000-8000-{index:012}"
+        records = _turn_events(f"turn-{index}", 0, model=f"engine-{index}", usage={"input_tokens": tokens, "output_tokens": 0})
+        if delay:
+            records[-1]["timestamp"] = "2026-12-28T10:00:04.001Z"
+        _write_jsonl(codex_home / "sessions" / f"rollout-2026-12-28T10-00-00-{sid}.jsonl", [
+            {"timestamp": "2026-12-28T10:00:00Z", "type": "session_meta", "payload": {"id": sid, "source": "cli", "model_provider": "example"}},
+            *records,
+        ])
+        return f"codex:{sid}"
+
+    oldest_session = external(1, 5_100)
+    middle_session = external(2, 2_100)
+    same_ms_session = external(3, 400)
+    later_session = external(4, 500, delay=True)
+    store = {"external_stores": {"codex": codex_home}, "paths": paths}
+    cutoff = {"since_iso": "2026-12-28T10:00:00Z"}
+    oldest = p.collect_pr_provenance(**args, **store, **cutoff, external_sessions=[oldest_session])
+    p.append_local_provenance_ledger(**ledger, payload=oldest["payload"], local_metrics=oldest["local_metrics"])
+    unrelated = p.collect_pr_provenance(**args, **store, **cutoff, external_sessions=[same_ms_session])
+    unrelated["payload"]["current"]["head_sha"] = "d" * 40
+    p.append_local_provenance_ledger(paths, pr_ref="example/other#1", payload=unrelated["payload"], local_metrics=unrelated["local_metrics"])
+    middle_head = advance(args["repo"])
+    middle = p.collect_pr_provenance(**args, **store, **cutoff, external_sessions=[middle_session], dev_declarations=LONG_REFS)
+    p.append_local_provenance_ledger(**ledger, payload=middle["payload"], local_metrics=middle["local_metrics"])
+    assert oldest["local_metrics"]["watermark_done_ms"] == middle["local_metrics"]["watermark_done_ms"]
+    assert not set(oldest["local_metrics"]["included_msg_hashes"]) & set(middle["local_metrics"]["included_msg_hashes"])
+    middle["payload"]["revisions"] = p._archive_prior_revision(oldest["payload"], middle_head)
+
+    advance(args["repo"])
+    supplied = [f"{role}={ref}" for role in sorted(p.DEV_ROLES)[:4] for ref in LONG_REFS * 2][:67]
+    refresh = {
+        "external_sessions": [oldest_session, middle_session, same_ms_session, later_session],
+        "dev_declarations": supplied,
+    }
+    current = p.collect_pr_provenance(**args, **store, **refresh, prior_body=body(middle))
+    assert current["local_metrics"]["exact_tokens"]["input"] == 900
+    kept = [entry["head_sha"] for entry in current["payload"]["revisions"]]
+    assert oldest_head not in kept and kept[-1] == middle_head
+    rendered = body(current)
+    for record_current in (False, True):
+        if record_current:
+            p.append_local_provenance_ledger(**ledger, payload=current["payload"], local_metrics=current["local_metrics"])
+        repeated = p.collect_pr_provenance(**args, **store, **refresh, prior_body=rendered)
+        assert repeated["local_metrics"]["exact_tokens"]["input"] == 900
+        assert p.validate_pr_provenance_body(body(repeated))["ok"]
+    boundary = current["payload"]["revisions"][-1]
+    stale = {**boundary, "recorded_at": CUTOFF_A}
+    assert p._load_local_watermark(paths, stale, current_head=current["payload"]["current"]["head_sha"], chain_head_shas=kept) == (None, set())
+    p.append_local_provenance_ledger(paths, pr_ref="example/other#1", payload=middle["payload"], local_metrics=middle["local_metrics"])
+    assert p._load_local_watermark(paths, boundary, current_head=current["payload"]["current"]["head_sha"], chain_head_shas=kept) == (None, set())
