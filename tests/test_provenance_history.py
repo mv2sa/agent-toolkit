@@ -440,3 +440,82 @@ def test_review_witness_size_includes_inferred_mode_and_strategy(checkout):
     p._fit_collected_core(payload, auto_development=0, auto_reviews=2, review_mode=None, review_strategy=None, self_reviewed=False)
     assert current["internal_review"] == self_review
     assert p.validate_pr_provenance_body(p.render_pr_provenance_markdown(payload))["ok"]
+
+
+@pytest.mark.parametrize("superset_first", [False, True])
+def test_overlapping_replay_links_leave_room_for_current_declarations(checkout, tmp_path, superset_first):
+    args, _, cutoff_head = checkout
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    cutoff = p.collect_pr_provenance(**args, manual_only=True)["payload"]
+    watermark = p._parse_iso_utc_ms(cutoff["current"]["recorded_at"]) - 1
+    earlier = p.collect_pr_provenance(**args, dev_declarations=["other=p/m#e"])["payload"]
+    later = p.collect_pr_provenance(**args, dev_declarations=["other=p/m#e"])["payload"]
+    subset, superset = ["a" * 16], ["a" * 16, "b" * 16]
+    earliest_hashes, latest_hashes = (superset, subset) if superset_first else (subset, superset)
+    for payload, head, hashes in (
+        (earlier, "1" * 40, earliest_hashes),
+        (later, "2" * 40, latest_hashes),
+        (cutoff, cutoff_head, ["c" * 16]),
+    ):
+        payload["current"]["head_sha"] = head
+        p.append_local_provenance_ledger(
+            paths, payload=payload, pr_ref="example/repo#1",
+            local_metrics={"watermark_done_ms": watermark, "included_msg_hashes": hashes},
+        )
+    cutoff["revisions"] = [p._archive_prior_revision(prior, cutoff_head)[0] for prior in (earlier, later)]
+    current_head = advance(args["repo"])
+    declarations = [f"{role}={ref}" for role in sorted(p.DEV_ROLES)[:4] for ref in LONG_REFS * 2][:70]
+    observed = p.collect_pr_provenance(
+        **args, paths=paths, dev_declarations=declarations,
+        prior_body=p.render_pr_provenance_markdown(cutoff),
+    )
+    result = p.validate_pr_provenance_body(body(observed), expected_head_sha=current_head)
+    assert result["ok"]
+    kept = [revision["head_sha"] for revision in result["payload"]["revisions"]]
+    assert kept == [("1" if superset_first else "2") * 40, cutoff_head]
+    detected, excluded, _ = p._load_local_watermark(
+        paths, args["repo"], result["payload"]["revisions"][-1], current_head=current_head, chain_head_shas=kept,
+    )
+    assert detected == watermark and excluded == {letter * 16 for letter in ("a", "b", "c")}
+
+
+@pytest.mark.parametrize("cutoff_has_ai", [True, False])
+def test_compacted_history_candidate_must_fit_both_revision_and_byte_limits(checkout, cutoff_has_ai):
+    args, base, _ = checkout
+    simple = p._archive_prior_revision(p.collect_pr_provenance(**args, manual_only=True)["payload"], "f" * 40)[0]
+    optional = {**simple, "head_sha": "1" * 40, "dev_succeeded": [
+        {"role": "other", "provider": "p", "model": "m", "effort": "e"},
+    ]}
+    human = {
+        "role": "human", "independence": "independent_human",
+        "provider": "unknown", "model": "unknown", "effort": "unknown", "coverage": "LGTM",
+    }
+    links = [
+        {**simple, "head_sha": f"{i:040x}", "internal_review_mode": "independent_human_local", "internal_review_succeeded": [human]}
+        for i in range(2, 51)
+    ]
+    cutoff = {**simple, "head_sha": "e" * 40}
+    if cutoff_has_ai:
+        cutoff.update(internal_review_mode="independent_fresh_session", internal_review_succeeded=[{
+            "role": "security_reviewer", "independence": "independent_fresh_session",
+            "provider": "p" * 64, "model": "m" * 128, "effort": "v" * 24, "coverage": "unconfirmed",
+        }])
+    current_head = advance(args["repo"])
+    refs = [f"{role}={ref}" for role in sorted(p.DEV_ROLES)[:4] for ref in LONG_REFS * 2]
+    payload = p.collect_pr_provenance(**args, dev_declarations=refs[:35])["payload"]
+    payload["revisions"] = [optional, *links, cutoff]
+    protected = {item["head_sha"] for item in links}
+    options = {
+        "auto_development": 0, "auto_reviews": 0,
+        "review_mode": None, "review_strategy": None, "self_reviewed": False, "replay_links": protected,
+    }
+    if not cutoff_has_ai:
+        with pytest.raises(ValueError, match="v1 revision limit"):
+            p._fit_collected_core(payload, **options)
+        return
+
+    p._fit_collected_core(payload, **options)
+    checked = p.validate_pr_provenance_body(p.render_pr_provenance_markdown(payload), expected_head_sha=current_head, expected_merge_base_sha=base)
+    assert checked["ok"]
+    kept = [item["head_sha"] for item in checked["payload"]["revisions"]]
+    assert len(kept) == 50 and kept[-1] == cutoff["head_sha"] and set(kept[:-1]) == protected

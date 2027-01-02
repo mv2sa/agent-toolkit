@@ -15,7 +15,7 @@ import os
 import re
 import sqlite3
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,7 @@ from .telemetry import default_opencode_db
 
 PROVENANCE_SCHEMA_VERSION = 1
 PROV_MAX_BYTES = 32768
+PROV_MAX_REVISIONS = 50
 PROVENANCE_CONTEXT_MARKER = "pr-provenance-context:v1"
 PROVENANCE_CONTEXT_MAX_BYTES = 16384
 
@@ -1126,8 +1127,8 @@ def validate_pr_provenance_body(
         _validate_coarse_tokens(cur["coarse_tokens"], "current.coarse_tokens", errors)
 
     revisions = payload["revisions"]
-    if not isinstance(revisions, list) or len(revisions) > 50:
-        errors.append("revisions must be an array of at most 50 entries")
+    if not isinstance(revisions, list) or len(revisions) > PROV_MAX_REVISIONS:
+        errors.append(f"revisions must be an array of at most {PROV_MAX_REVISIONS} entries")
     else:
         seen_heads: set[str] = set()
         if isinstance(cur, dict) and isinstance(cur.get("head_sha"), str):
@@ -1605,11 +1606,23 @@ def _load_local_watermark(
             seen.update(hashes)
     # A rewritten prior HEAD may not be recoverable from Git or the private
     # boundary row. Retain its link if it contributes distinct exclusions.
+    # Prefer broader coverage so a superset can replace smaller links even
+    # when it precedes them in the public history.
+    candidates = ((head, equal_time_hashes[head] - seen) for head in reversed(chain_head_shas) if head in equal_time_hashes)
+    possible_links: dict[str, set[str]] = {}
+    covered = set()
+    for head, hashes in sorted(candidates, key=lambda pair: len(pair[1]), reverse=True):
+        if hashes - covered:
+            possible_links[head] = hashes
+            covered.update(hashes)
+    coverage = Counter(value for hashes in possible_links.values() for value in hashes)
     replay_links = set()
-    for head in chain_head_shas:
-        if equal_time_hashes.get(head, set()) - seen:
+    for head, hashes in possible_links.items():
+        if all(coverage[value] > 1 for value in hashes):
+            coverage.subtract(hashes)
+        else:
             replay_links.add(head)
-            seen.update(equal_time_hashes[head])
+    seen.update(coverage)
     return watermark, seen, replay_links
 
 
@@ -1854,11 +1867,15 @@ def _compact_protected_history(revisions: list[dict[str, Any]], replay_links: se
             for ref in revision["internal_review_succeeded"]
             if _is_archived_ai_review(ref)
         )
-    return min(
-        candidates,
+    options = candidates or [[item for item in slim if item["head_sha"] in required]]
+    selected = min(
+        (item for item in options if len(item) <= PROV_MAX_REVISIONS),
         key=_compact_size,
-        default=[item for item in slim if item["head_sha"] in required],
+        default=None,
     )
+    if selected is None:
+        raise ValueError("Provenance exceeds the v1 revision limit with required evidence retained")
+    return selected
 
 
 def _bounded_revision_summary(summary: dict[str, Any]) -> dict[str, Any]:
@@ -2064,7 +2081,10 @@ def _render_core_json(payload: dict[str, Any]) -> str:
 
 
 def _core_fits(payload: dict[str, Any]) -> bool:
-    return len(_render_core_json(payload).encode("utf-8")) + 1 <= PROV_MAX_BYTES
+    return (
+        len(payload["revisions"]) <= PROV_MAX_REVISIONS
+        and len(_render_core_json(payload).encode("utf-8")) + 1 <= PROV_MAX_BYTES
+    )
 
 
 def _compact_automatic_group(group: dict[str, Any]) -> dict[str, Any]:
@@ -2125,7 +2145,7 @@ def _fit_collected_core(
     prior_summaries = revisions.copy()
     replay_links = replay_links or set()
     revisions[:] = [_bounded_revision_summary(summary) for summary in revisions]
-    while len(revisions) > 50:
+    while len(revisions) > PROV_MAX_REVISIONS:
         if not _drop_optional_revision(revisions, replay_links):
             raise ValueError("Provenance exceeds the v1 revision limit with required replay checkpoints retained")
     if _core_fits(payload):
