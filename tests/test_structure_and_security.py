@@ -1831,18 +1831,29 @@ def test_check_delivery_state_size_policy_and_rename_destination(tmp_path):
     assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]["counted_lines"] == 157
 
 
-def test_check_delivery_state_ignores_local_replacements_and_attributes(tmp_path):
+@pytest.mark.parametrize("attributes", [".gitattributes", ".git/info/attributes"])
+def test_check_delivery_state_ignores_local_replacements_and_attributes(tmp_path, attributes):
     _init_disposable_repo(tmp_path)
-    _git(tmp_path, "checkout", "-b", "topic")
-    (tmp_path / "big.txt").write_bytes(b"line\n" * 5000)
+    (tmp_path / "before.txt").write_bytes(b"same\n" * 30)
     _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "before rename")
+    _git(tmp_path, "checkout", "-b", "topic")
+    (tmp_path / "before.txt").rename(tmp_path / "after.txt")
+    (tmp_path / "after.txt").write_bytes(b"same\n" * 29 + b"+new\n-new\n")
+    name = "odd *[name].txt"
+    (tmp_path / name).write_bytes(b"line\n" * 5000)
+    (tmp_path / "image.txt").write_bytes(b"\0\n" * 50)
+    _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-m", "large change")
-    (tmp_path / ".gitattributes").write_text("*.txt -diff\n", encoding="utf-8")
+    (tmp_path / attributes).parent.mkdir(exist_ok=True)
+    (tmp_path / attributes).write_text("*.txt -diff\n", encoding="utf-8")
     smaller = _git(tmp_path, "commit-tree", "-p", "main", "-m", "smaller", "main^{tree}").stdout.strip()
     _git(tmp_path, "replace", "HEAD", smaller)
     size = _delivery_cli(tmp_path, "--base-ref", "main")["split_advisory"]
-    assert (size["counted_lines"], size["binary_files"]) == (5000, 0)
+    assert (size["additions"], size["deletions"], size["binary_files"]) == (5002, 1, 1)
     assert size["recommendation"] == "split_or_justify"
+    size = _delivery_cli(tmp_path, "--base-ref", "main", "--exclude", name)["split_advisory"]
+    assert (size["counted_lines"], size["excluded_lines"]) == (3, 5000)
 
 
 def test_check_delivery_state_base_errors_and_secret_scan(tmp_path):

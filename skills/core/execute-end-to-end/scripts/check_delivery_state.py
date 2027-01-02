@@ -193,10 +193,9 @@ def _scan_file_for_secret_fallback(scan_root: Path, rel_raw: bytes) -> tuple[boo
     return bool(SECRET_RE.search(raw.decode("utf-8", errors="ignore"))), None
 
 
-def _comparison_git(repo: Path, *args: str, attributes: str = "") -> bytes:
-    # Local replacement objects and uncommitted attributes must not change what is counted.
-    env = {"GIT_NO_REPLACE_OBJECTS": "1", **({"GIT_ATTR_SOURCE": attributes} if attributes else {})}
-    proc, error = _run_git(repo, list(args), env)
+def _comparison_git(repo: Path, *args: str) -> bytes:
+    # Local replacement objects must not change what is counted.
+    proc, error = _run_git(repo, list(args), {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "0"})
     if error or proc is None:
         raise ValueError(error or f"git {args[0]} failed")
     if proc.stderr.strip():
@@ -204,7 +203,7 @@ def _comparison_git(repo: Path, *args: str, attributes: str = "") -> bytes:
     return proc.stdout
 
 
-def _count_numstat(raw: bytes, exclusions: list[str]) -> dict:
+def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda *paths: None) -> dict:
     """Parse Git's -z records as bytes; a rename has two extra NUL-delimited paths."""
     paths = [os.fsencode(p) for p in exclusions]
     prefixes = tuple(p for p in paths if p.endswith(b"/"))
@@ -216,14 +215,18 @@ def _count_numstat(raw: bytes, exclusions: list[str]) -> dict:
     records = iter(fields)
     for record in records:
         added, removed, path = record.split(b"\t", 2)
+        source = None
         if not path:
             source = next(records, None)
             path = next(records, None)
             if not source or not path:
                 raise ValueError("incomplete git rename record")
         if added == removed == b"-":
-            binaries += 1
-            continue
+            counts = recount(path, *([source] if source else []))
+            if counts is None:
+                binaries += 1
+                continue
+            added, removed = (b"%d" % count for count in counts)
         if not added.isdigit() or not removed.isdigit():
             raise ValueError("invalid git line counts")
         if path in exact or path.startswith(prefixes):
@@ -255,11 +258,21 @@ def _split_advisory(
     head = revision("rev-parse", "--verify", "HEAD^{commit}")
     base = revision("merge-base", "--all", target, head)
     # Compare immutable trees only. A worktree diff can refresh the user's index.
-    raw = _comparison_git(
-        repo, "diff-tree", "-r", "-M", "--no-commit-id", "--numstat", "-z",
-        "--no-ext-diff", "--no-textconv", base, head, "--", attributes=head,
-    )
-    counts = _count_numstat(raw, exclusions)
+    def compare(*args: str) -> bytes:
+        return _comparison_git(
+            repo, "diff-tree", "-r", "-M", "--no-commit-id", "--no-ext-diff", "--no-textconv", *args
+        )
+
+    def recount(*paths: bytes) -> tuple[int, int] | None:
+        """Attributes can make Git call text binary. Only a NUL byte in the change does here."""
+        pathspecs = [":(top,literal)" + os.fsdecode(path) for path in paths]
+        patch = compare("--text", "-p", "-U0", base, head, "--", *pathspecs)
+        if b"\0" in patch:
+            return None
+        changed = patch.partition(b"\n@@ ")[2].split(b"\n")[1:]
+        return sum(line.startswith(b"+") for line in changed), sum(line.startswith(b"-") for line in changed)
+
+    counts = _count_numstat(compare("--numstat", "-z", base, head, "--"), exclusions, recount)
     lines = counts["counted_lines"]
     if split_limit and lines > split_limit:
         recommendation = "split_or_justify"
