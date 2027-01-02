@@ -9,11 +9,12 @@ from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 
-from azure_gate import HTTP_REASONS, PROPOSED_CAP, make_directory, publish
+from gate import PROPOSED_CAP, make_directory, publish
 from human_review import ReviewStop, reviewed_projection
 from outcomes import analyze, qualify
 from settings import GRADER, MOST_APPROVABLE, SETTINGS
 from slots import INVALID_SLOT, SlotStop, run_slot
+from wire import HTTP_REASONS
 
 
 PROTOCOL = SETTINGS["protocol"]
@@ -176,7 +177,7 @@ def schedule(mode):
 
 def capture(stage, mode, resource, key, alias, code, witness):
     from azure_exchange import _absolute_timeout, _azure_url, _opener
-    from azure_gate import AGENT_RESPONSE_SECONDS, Ledger, exchange
+    from gate import AGENT_RESPONSE_SECONDS, Ledger, exchange
     from scoring import scoring_problem
 
     route = _azure_url(resource, key) + "/v1/responses"

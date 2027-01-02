@@ -81,7 +81,7 @@ def verify(pin):
 
 def check_host():
     """Everything a slot needs is proven before the first paid request."""
-    from azure_gate import make_directory, publish
+    from gate import make_directory, publish
     from docker_slot import ENV, IMAGE
     from study import SCRATCH
 
@@ -99,7 +99,7 @@ def check_host():
 
 def open_stage(mode, pin):
     """Claim the next launch. A stage belongs to one manifest for life."""
-    from azure_gate import make_directory
+    from gate import make_directory
     from study import read, write_new
 
     stage = RUNS / f"{ROOT.name}-{mode}"
@@ -124,7 +124,7 @@ def open_stage(mode, pin):
 
 def start(mode, pin, credentials):
     """Hand the key to a detached worker over a pipe; the card command returns at once."""
-    from azure_gate import make_directory
+    from gate import make_directory
 
     make_directory(RUNS, exist_ok=True)
     private(RUNS)
