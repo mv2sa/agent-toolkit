@@ -162,23 +162,27 @@ def reported_cost(usage):
     return {"reported_usd": str(cost)}
 
 
-def token_count(usage, name):
-    value = usage.get(name, 0)
-    if type(value) is not int or value < 0:
-        raise ResponseStop(ResponseReason.USAGE)
-    return value
+def billed(raw, find, received, written):
+    """The highest token counts and cost anywhere in a reply. A refused or broken one is paid for too.
 
-
-def billed(raw, read):
-    """The highest counts and cost anywhere in a reply. A refused or broken one is paid for too."""
+    Nothing is accepted here, so it reads what it can: cut or badly framed events, and each number on its own.
+    """
     most = {}
-    for line in raw.splitlines():
-        try:
-            found = read(unpack(line.removeprefix(b"data:"))) if line.startswith(b"data:") else {}
-        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
-            continue
-        most.update({name: max(most.get(name, value), value, key=Decimal) for name, value in found.items()})
-    return most
+    for frame in raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+        lines = [line.removeprefix("data:") for line in frame.split("\n") if line.startswith("data:")]
+        for data in {"\n".join(lines), *lines}:
+            try:
+                usage = find(json.loads(data, parse_float=Decimal))
+                found = {name: usage.get(name) for name in (*received, *written, "cost")}
+            except (ValueError, ArithmeticError, RecursionError, KeyError, TypeError, AttributeError):
+                continue
+            for name, value in found.items():
+                if (type(value) is int or (name == "cost" and type(value) is Decimal)) and value >= 0:
+                    most[name] = max(most.get(name, 0), value)
+    if not most:
+        return {}
+    return {"input_tokens": sum(most.get(name, 0) for name in received), "output_tokens": sum(most.get(name, 0) for name in written),
+            **reported_cost(most)}
 
 
 def unique_keys(items):

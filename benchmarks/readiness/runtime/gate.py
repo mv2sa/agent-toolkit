@@ -7,7 +7,7 @@ import secrets
 import socketserver
 from decimal import Decimal
 from hashlib import sha256
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -184,6 +184,8 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
         phase = "response"
         paid = FORMAT.paid(response)
         response_id, usage = FORMAT.attest_stream(response)
+        # The last part of a reply may leave out a cost that an earlier one reported.
+        usage.update({name: value for name, value in paid.items() if name == "reported_usd"})
         if response_id in ledger.responses:
             raise ResponseStop(ResponseReason.REPLAY)
         phase = "announcement"
@@ -203,6 +205,8 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
                 reason = ResponseReason.VALIDATOR_ERROR.value
         else:
             reason = "tool_or_public_announcement_validation"
+        if isinstance(error, IncompleteRead):
+            paid = FORMAT.paid(error.partial)
         if response_id is not None:
             ledger.responses.add(response_id)
         ledger.finish(None, reason=reason, response_id=response_id, checked=usage or paid)

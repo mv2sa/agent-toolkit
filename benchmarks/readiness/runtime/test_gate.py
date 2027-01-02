@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from decimal import Decimal
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -582,6 +583,30 @@ class RequestBroker(unittest.TestCase):
         for cost in ("0.1", -1, True, [1]):
             with self.subTest(cost=cost), self.assertRaises(wire.ResponseStop):
                 responses_format.attest_stream(completion(usage={"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": cost}))
+
+    def test_a_reported_cost_is_found_however_the_refused_reply_is_broken(self):
+        usage = {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": 9}
+        refused = lambda **changes: completion(usage={**usage, **changes}, status="failed", error={"code": "server_error"})
+        whole = refused()
+        cut = Mock(side_effect=IncompleteRead(whole))
+        cases = {
+            "several lines": whole.replace(b', "usage"', b',\ndata: "usage"'), "no blank line at the end": whole[:-1],
+            "no blank line between events": whole.replace(b"\n\n", b"\n"), "cut off later": whole + b'event: x\ndata: {"resp',
+            "other line endings": whole.replace(b"\n", b"\r"), "not text": whole + b"data: \xff\n\n",
+            "a bad number beside it": refused(input_tokens=25.5), "only a cost": refused(input_tokens=None, output_tokens=None),
+            "a repeated field": whole.replace(b'"usage"', b'"id": "other", "usage"'), "not JSON": whole.replace(b'"usage"', b'"x": NaN, "usage"'),
+            "lost connection": cut,
+        }
+        for label, reply in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                self.assertNotEqual(reply, whole)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
+                ledger.start_slot()
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
+                    gate.guarded_call(request(), "fixture-luna", ledger, reply if reply is cut else lambda _: reply)
+                self.assertEqual((ledger.stop_reason, ledger.cost), ("charge_above_reservation", Decimal(9)))
+                self.assertEqual("above_list" in json.loads((ledger.claims / "1.1.status").read_bytes()),
+                                 label not in ("a bad number beside it", "only a cost"))
 
     def test_the_key_travels_only_in_the_header_of_its_provider(self):
         opener = Mock()
