@@ -63,15 +63,22 @@ Independent review and existing CI, safety and approval gates apply to all three
 
 ### Choose the evidence tier by exposure
 
-- **Global:** Capability changes to `global/AGENTS.md`, core skills or default agents require matched, no-hint Harbor control and treatment on both `gpt-6-luna#high` and `gpt-6.2-sol#high` (`k>=2`, `--strict`). Require objective lift or lower cost per pass or latency without a pass-rate regression. Check non-nudged activation and false positives for routing changes.
+- **Global:** Capability changes to `global/AGENTS.md`, core skills or default agents require a matched, no-hint control and treatment (`k>=2`), run with Harbor `--strict` or another reviewed runner that fits the task, on [models chosen for the task](#choose-the-models). Require objective lift or lower cost per pass or latency without a pass-rate regression. Check non-nudged activation and false positives for routing changes.
 - **Opt-in profile:** Only `skills/profiles/` attached per repository with **0 global standing tokens** may use the lighter gate. Run deterministic offline lint and fixture tests, evaluate non-nudged activation with hard negatives and **0 routine-edit false positives**, and run a bounded matched smoke test on the cheaper reference model. The four-slot canary below can serve as that smoke test. Declare scope, objective success criteria, safety invariants and slot cap first. Require complete pairs, the intended behavior and no safety regressions. Publish failures, sample size and caveats, including whether selection was a catalog proxy. A smoke test cannot establish general lift or justify global promotion.
 
-Use these tiers for the [sanitized feedback process](docs/CAPABILITY_VS_ORCHESTRATION.md#5-sanitized-feedback-into-the-existing-proposal--benchmark-process). Its two-model lift requirement applies to the global tier. Commit `report.md` and `summary.json` together for either tier. Historical failures and the permanent rejection ledger still stand. For a non-behavioral edit, explain why behavior, trigger precision and standing token overhead are unchanged.
+Use these tiers for the [sanitized feedback process](docs/CAPABILITY_VS_ORCHESTRATION.md#5-sanitized-feedback-into-the-existing-proposal--benchmark-process). Its lift requirement applies to the global tier. Commit `report.md` and `summary.json` together for either tier. Historical failures and the permanent rejection ledger still stand. For a non-behavioral edit, explain why behavior, trigger precision and standing token overhead are unchanged.
+
+### Choose the models
+
+Use the least expensive model that can do the task and answer the question. One model is enough by default. Before running, name the models and why they fit.
+
+- **Add a model only for a named reason:** the change targets that model, earlier results differed between models, or the claim covers more than one.
+- **Claim only what was tested.** Name the models in the report and the decision record. Results can differ: one [correction-round rule](benchmarks/reports/correction-rounds/report.md) helped Luna a lot and Sol not at all.
 
 ### New Skills
 1. **Approved GitHub Issue** using `.github/ISSUE_TEMPLATE/new-skill-proposal.yml` with explicit success criteria and benchmark targets.
 2. **Placement discipline:** Default to per-repo `skills/profiles/<domain>/` (`0` global standing tokens). Global `skills/core/` is capped at `<=5` total and requires clear cross-repo justification.
-3. **Outcome benchmark:** Apply the opt-in gate above for eligible profiles. For core skills use the global no-hint 2×2 benchmark with subagents disabled:
+3. **Outcome benchmark:** Apply the opt-in gate above for eligible profiles. For core skills use the global no-hint comparison with subagents disabled:
    - Must **strictly beat no-skill control** on objective pass rate OR meaningfully lower `all_attempts_cost_per_pass_usd` / latency without pass-rate regression.
    - Generic textbook/methodology skills that tie control at higher cost are rejected.
 4. **Non-nudged activation benchmark (`benchmarks/scripts/run_trigger_eval.py`, verbatim prompts, hard near-miss negatives):**

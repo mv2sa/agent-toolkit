@@ -1,5 +1,5 @@
 name: New Skill Proposal
-description: Propose a new reusable OpenCode V2 skill with clear success criteria and Luna/Sol benchmark targets
+description: Propose a new reusable OpenCode V2 skill with clear success criteria and benchmark targets
 title: "[Skill Proposal]: <skill-id>"
 labels: ["skill-proposal"]
 body:
@@ -67,12 +67,12 @@ body:
   - type: textarea
     id: benchmark_targets
     attributes:
-      label: Concrete Benchmark Targets (Luna & Sol 2x2 + Non-Nudged Activation)
-      description: Specify the exact Harbor task(s), arms (`luna` + `sol` x `control` vs `skill`), and quantitative ship gates.
+      label: Concrete Benchmark Targets (Matched Comparison + Non-Nudged Activation)
+      description: Specify the exact task(s), the model(s) and why they fit the task and budget, arms (`control` vs `skill`), and quantitative ship gates.
       placeholder: |
         - **No-hint outcome task(s):** `<task-id>` (describe objective verifier)
-        - **Outcome target (`gpt-6-luna#high` & `gpt-6.2-sol#high`, k>=2):** Must strictly beat control on pass rate OR cut `all_attempts_cost_per_pass` without pass-rate regression (ideally enabling Luna+skill arbitrage vs Sol control)
+        - **Outcome target (`<model(s)>`, k>=2):** Must strictly beat control on pass rate OR cut `all_attempts_cost_per_pass` without pass-rate regression
         - **Non-nudged activation target (`N>=20` natural pos / `N>=20` hard near-miss neg):** Recall >=90%, exact single-skill >=95%, hard-neg FPR <=10%
-        - **Rejection rule:** If skill fails to beat control on both Luna and Sol after at most 1 polish round, reject and record permanently in `manifests/skill-decisions.json`.
+        - **Rejection rule:** If skill fails to beat control on the chosen model(s) after at most 1 polish round, reject and record permanently in `manifests/skill-decisions.json`.
     validations:
       required: true
