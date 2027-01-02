@@ -369,14 +369,18 @@ def audit(root, frozen):
             terminal_stage = end["stage"] + 1
             terminal_request = (end["slot"] - 1) * len(suite.STAGES) + terminal_stage
             terminal_prefix = f"{end['slot']}.{terminal_stage}"
-            if not attempts or terminal_request != len(attempts) or not (folder / f"{terminal_prefix}.status").exists():
+            has_status = (folder / f"{terminal_prefix}.status").exists()
+            has_meter = (folder / f"{terminal_prefix}.meter").exists()
+            # The checked closed inventory now proves no status was published.
+            meter_only = stop == "provider_usage_above_bound" and has_meter and not has_status
+            if not attempts or terminal_request != len(attempts) or not (has_status or meter_only):
                 raise suite.Invalid("terminal_attempt_mismatch")
             last = attempts[-1]
-            if ((stop in TERMINAL_RECEIPTS and last["reason"] not in TERMINAL_RECEIPTS[stop])
+            if ((stop in TERMINAL_RECEIPTS and not meter_only and last["reason"] not in TERMINAL_RECEIPTS[stop])
                     or (stop in PRICED_STOPS and last["usage"] is None)
                     or (stop in CHECKPOINT_STOPS and not last["validated"])
                     or (stop == "checkpoint_binding" and not (folder / f"{terminal_prefix}.reply").exists())
-                    or (stop == "provider_usage_above_bound" and not (folder / f"{terminal_prefix}.meter").exists())):
+                    or (stop == "provider_usage_above_bound" and not has_meter)):
                 raise suite.Invalid("terminal_attempt_mismatch")
     total = sum((Decimal(item["charge_or_reservation_usd"]) for item in attempts), Decimal(0))
     return {"pin": frozen, "route": ROUTE, "served_model": route["model"] if route else None,

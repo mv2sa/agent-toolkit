@@ -141,7 +141,7 @@ def rehearsal(pilot, monkeypatch):
                         raw = '{"edits":{"demo.json":{"on":"PLANTEDORACLE"}}}'
                     if fault == "unicode":
                         raw = r'{"edits":{"demo.json":{"on":"\ud800"}}}'
-                    if fault in {"overrun", "overrun-meter"}:
+                    if fault in {"overrun", "overrun-meter", "overrun-status"}:
                         usage.update(input_tokens=80_000, total_tokens=80_040)
                 response_type = ShortJsonResponse if fault == "short" and len(queries) == 2 else Response
                 return response_type({"id": identifier, "model": pilot.MODEL, "status": "completed",
@@ -152,6 +152,7 @@ def rehearsal(pilot, monkeypatch):
 
         monkeypatch.setattr(pilot, "_opener", lambda: FakeAzure())
         failing_records = {"practice-record": "practice.json", "overrun-meter": "1.2.meter",
+                           "overrun-status": "1.2.status",
                            "slot-write-before": "2.slot", "slot-write-after": "2.slot",
                            "claim-write-before": "2.1.claim", "claim-write-after": "2.1.claim",
                            "reply-write-before": "2.1.reply"}
@@ -357,17 +358,27 @@ def test_failed_practice_audit_blocks_heldout_egress(pilot, rehearsal, tmp_path,
     assert not list((root / "claims").glob("3.*"))
 
 
-@pytest.mark.parametrize("meter_write_failed", [False, True])
-def test_closed_overrun_requires_its_terminal_meter_and_receipt(pilot, rehearsal, tmp_path, meter_write_failed):
+@pytest.mark.parametrize("removed", [("meter", "status"), ("status",), ()])
+def test_closed_overrun_requires_the_artifacts_that_were_published(pilot, rehearsal, tmp_path, removed):
     root = tmp_path / "private"
-    rehearsal(root, "overrun-meter" if meter_write_failed else "overrun")
+    rehearsal(root, "overrun" if removed else "overrun-meter")
     folder = root / "claims"
-    if not meter_write_failed:
-        for suffix in ("meter", "status"):
-            (folder / f"1.2.{suffix}").unlink()
+    for suffix in removed:
+        (folder / f"1.2.{suffix}").unlink()
     assert pilot.read(folder / "end.json")["stop"] == "provider_usage_above_bound"
     with pytest.raises(pilot.suite.Invalid, match="^terminal_attempt_mismatch$"):
         pilot.audit(root, "test-pin")
+
+
+def test_overrun_status_write_failure_recovers_durable_meter(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, "overrun-status")
+    folder = root / "claims"
+    assert (folder / "1.2.meter").is_file() and not (folder / "1.2.status").exists()
+    report = pilot.audit(root, "test-pin")
+    assert len(queries) == report["requests_claimed"] == 2 and report["requests_priced"] == 1
+    assert not report["complete"] and report["stop_reason"] == "provider_usage_above_bound"
+    assert Decimal(report["charge_or_reservation_usd"]) == pilot.quote(60, 40) + pilot.quote(80_000, 40)
 
 
 def test_invalid_usage_without_a_reply(pilot, rehearsal, tmp_path):
