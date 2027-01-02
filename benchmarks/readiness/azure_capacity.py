@@ -67,8 +67,8 @@ def assess(limits):
 def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, seen):
     from azure_custody import unpack_provider_response
     from azure_exchange import _absolute_timeout, _azure_url, _opener, read_deployments
-    from azure_gate import (AGENT_RESPONSE_SECONDS, EFFORT, MAX_OUTPUT_TOKENS, MODEL,
-                            Ledger, exchange, guarded_call)
+    from gate import AGENT_RESPONSE_SECONDS, Ledger, exchange, guarded_call
+    from wire import EFFORT, MAX_OUTPUT_TOKENS, MODEL
 
     endpoint = _azure_url(name, key) + "/v1/responses"
     ledger = Ledger(stage, cap)

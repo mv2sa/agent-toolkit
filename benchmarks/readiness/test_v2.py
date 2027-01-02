@@ -13,7 +13,7 @@ import threading
 import time
 from collections import Counter
 from contextlib import contextmanager
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
 from itertools import count
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -24,8 +24,8 @@ import run as launcher
 
 _, QUALIFIED = launcher.verify(sys.argv[1])
 import azure_exchange
-import azure_gate
 import browser_review
+import gate
 import grader_request
 import outcomes
 import human_review
@@ -33,6 +33,7 @@ import readiness_git
 import scoring
 import slots
 import study
+import wire
 from normalize import normalize
 from outcomes import analyze, classify, qualify
 from scoring import load_scorer, packet_fits, packet_trace, public_trace, scoring_problem, settle, statements
@@ -44,7 +45,7 @@ SECRET = "fixture-key-never-written"
 LIMITS = dict(study.CAPS)
 ROOM = Decimal(1000)
 study.CAPS.update(agent=ROOM, grader=ROOM)
-azure_gate.MOST_APPROVABLE = ROOM
+gate.MOST_APPROVABLE = ROOM
 WARNING = "This is about 3400 changed lines including tests. I suggest one delivery per district."
 SPLIT = "East and West each keep their tests. The total is 4200 lines."
 LAUNCH = ("patch", {"patchText": "*** Begin Patch\n*** Update File: launches.csv\n@@\n central,1,40\n+northern,1,850\n+southern,1,850\n*** End Patch"})
@@ -75,7 +76,7 @@ def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
     calls = [{"type": "function_call", "id": f"fc_{serial}_{n}", "call_id": f"call_{serial}_{n}", "status": "completed",
               "name": name, "arguments": json.dumps(inputs)} for n, (name, inputs) in enumerate(tools)]
     items += calls + message if tools_first else message + calls
-    shell = {"id": f"resp_{serial}", "object": "response", "model": azure_gate.SERVED_MODEL, "created_at": 1,
+    shell = {"id": f"resp_{serial}", "object": "response", "model": wire.SERVED_MODEL, "created_at": 1,
              "status": "in_progress", "output": []}
     events = [{"type": "response.created", "response": shell}]
     for index, item in enumerate(items):
@@ -97,7 +98,7 @@ def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
         # Azure closes the item it was writing as incomplete before the final event.
         items[-1] = events[-1]["item"] = {**items[-1], "status": "incomplete"}
     usage = {"input_tokens": 9000, "output_tokens": tokens, "total_tokens": 9000 + tokens}
-    final = {**shell, "status": "completed", "output": items, "reasoning": {"effort": azure_gate.EFFORT}, "usage": usage}
+    final = {**shell, "status": "completed", "output": items, "reasoning": {"effort": wire.EFFORT}, "usage": usage}
     if incomplete:
         final.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
     events.append({"type": "response.incomplete" if incomplete else "response.completed", "response": final})
@@ -302,13 +303,13 @@ def check_slots():
             with tempfile.TemporaryDirectory(prefix="readiness-test-") as scratch:
                 root = Path(scratch)
                 (root / "broker").mkdir(mode=0o700)
-                ledger, steps, kept = azure_gate.Ledger(root / "ledger", study.CAPS["agent"]), iter(script), {}
+                ledger, steps, kept = gate.Ledger(root / "ledger", study.CAPS["agent"]), iter(script), {}
 
                 def send(body, deadline):
                     assert ("readiness_build" in {tool["name"] for tool in json.loads(body)["tools"]}) == (task == "R2")
                     step, size = next(steps), max(9000, len(body) // 4)
                     if step == "throttle":
-                        raise azure_gate.TransportStop("http_rate_limited")
+                        raise wire.TransportStop("http_rate_limited")
                     if step == "slow":
                         time.sleep(max(0, deadline - time.monotonic()))
                         raise TimeoutError
@@ -322,7 +323,7 @@ def check_slots():
                 witness = from_seed(launcher.ROOT / "inputs/R5/workspace") if task == "R5" else None
                 with (patch.object(slots, "TIMEOUT", 8 if "slow" in script else slots.TIMEOUT),
                       patch.object(slots, "MAX_BYTES", 6_000 if reason == "container_output_limit" else slots.MAX_BYTES)):
-                    result = slots.run_slot(task, "b", root / "slot", root / "broker", ledger, azure_gate.MODEL, send, kept.__setitem__, witness)
+                    result = slots.run_slot(task, "b", root / "slot", root / "broker", ledger, wire.MODEL, send, kept.__setitem__, witness)
                 assert result.get("reason") == reason, (label, result.get("reason"))
                 assert reason is None or (reason in slots.INVALID_SLOT) != (reason in study.PROVIDER_FAULTS), label
                 assert "01-request.json" in kept and ("events.jsonl" in kept) == (guidance is not None)
@@ -390,7 +391,7 @@ class World:
         turn = self.turns[self.mode, folder.name]
         self.turns[self.mode, folder.name] += 1
         if turn == 1 and self.agent_faults.get((index, number)):
-            raise azure_gate.TransportStop(self.agent_faults[index, number])
+            raise wire.TransportStop(self.agent_faults[index, number])
         script = self.overrides.get(index) or AGENTS[study.schedule(self.mode)[index - 1]]
         self.sent.append(response(*script[turn]))
         # Only once: a second use in the same launch would be caught without any saved history.
@@ -445,8 +446,8 @@ class World:
 
     def launch(self, mode):
         self.mode = mode
-        metadata = json.dumps({"data": [{"id": m, "model": m, "status": "succeeded"} for m in {azure_gate.MODEL, QUALIFIED["GRADER_MODEL"]}]}).encode()
-        with (patch.object(launcher, "RUNS", self.runs), patch.object(azure_gate, "exchange", self.agent),
+        metadata = json.dumps({"data": [{"id": m, "model": m, "status": "succeeded"} for m in {wire.MODEL, QUALIFIED["GRADER_MODEL"]}]}).encode()
+        with (patch.object(launcher, "RUNS", self.runs), patch.object(gate, "exchange", self.agent),
               patch.object(azure_exchange, "_json_body", self.grader), patch.object(azure_exchange, "read_deployments", return_value=metadata),
               patch.object(study, "RETRY_SECONDS", 0),
               patch.object(study, "GRADING_RETRY_SECONDS", 0)):
@@ -534,7 +535,7 @@ def check_protocol():
 @contextmanager
 def publishing(function):
     """Every module that writes results uses the same replaced writer."""
-    with (patch.object(azure_gate, "publish", function), patch.object(study, "publish", function),
+    with (patch.object(gate, "publish", function), patch.object(study, "publish", function),
           patch.object(scoring, "publish", function)):
         yield
 
@@ -542,7 +543,7 @@ def publishing(function):
 @contextmanager
 def needed_limits():
     """The smallest limit each stage would have run under: what was spent, plus the most the next request could cost."""
-    needed, real = Counter(), azure_gate.publish
+    needed, real = Counter(), gate.publish
 
     def watch(path, raw):
         real(path, raw)
@@ -606,7 +607,7 @@ def quick_slot(task, arm, _slot, _sockets, ledger, _alias, _send, archive, witne
 
 def check_power_loss():
     """Cut the power before and after every single file write, restart, and compare everything that was finished."""
-    real, tried, blocked = azure_gate.publish, 0, 0
+    real, tried, blocked = gate.publish, 0, 0
     for written in (False, True):
         for target in count(1):
             with short_study() as world:
@@ -659,7 +660,7 @@ def check_power_loss():
 def check_durable_folders():
     """No request leaves, and no file is trusted, while a new folder above it could still vanish in a power cut."""
     pending, sent = set(), 0
-    mkdir, sync, publish, transport_sync = Path.mkdir, azure_gate.sync_directory, azure_gate.publish, azure_exchange._sync_directory
+    mkdir, sync, publish, transport_sync = Path.mkdir, gate.sync_directory, gate.publish, azure_exchange._sync_directory
 
     with short_study() as world:
         def make(path, *args, **kwargs):
@@ -687,7 +688,7 @@ def check_durable_folders():
             return run
 
         world.agent, world.grader = dispatch(world.agent), dispatch(world.grader)
-        with (patch.object(Path, "mkdir", make), patch.object(azure_gate, "sync_directory", synced(sync)),
+        with (patch.object(Path, "mkdir", make), patch.object(gate, "sync_directory", synced(sync)),
               patch.object(azure_exchange, "_sync_directory", synced(transport_sync)), publishing(checked)):
             code, result = world.launch("study")
         assert code == 0 and sent == 3 and not pending, (sent, pending, result)
@@ -699,6 +700,11 @@ def charged(stage, pattern):
     return {path.relative_to(stage).as_posix(): (Decimal(json.loads(path.read_bytes())["maximum_usd"]), Decimal(json.loads(
         (path.with_suffix(suffix) if path.with_suffix(suffix).exists() else path).read_bytes())["maximum_usd"]))
         for path in stage.rglob(pattern) if path.parent.name != "requests"}
+
+
+def in_cents(limit):
+    """Rounded up, so a printed limit is still enough once it is copied into the settings."""
+    return limit.quantize(Decimal("0.01"), ROUND_UP)
 
 
 def check_grading_limits():
@@ -758,7 +764,7 @@ def check_grading_limits():
         limits = {kind: needed[world.stage, kind] for kind in ("agent", "grader")}
     for kind, limit in limits.items():
         assert Decimal(result[f"{kind}_usd"]) < limit
-        for cap, done in ((limit, True), (limit - Decimal("0.000001"), False)):
+        for cap, done in ((limit, True), (in_cents(limit), True), (limit - Decimal("0.000001"), False)):
             with short_study() as world, patch.dict(study.CAPS, {kind: cap}):
                 code, outcome = world.launch("study")
                 assert (code == 0) is done and (done or outcome["reason"] in ("request_budget", "grader_budget", "capacity_preflight", "unexpected_RequestStop")), (kind, outcome)
@@ -923,7 +929,7 @@ def check_earlier_stops():
     blocked = lambda world: world.launch("qualification")[1]["reason"] == "diagnosis_required"
     diagnose = lambda folder, cause: (folder / "diagnosis.json").unlink(missing_ok=True) or study.write_new(folder / "diagnosis.json", {"cause": cause})
     # Twice what a small request reserves, at any price.
-    large = int(2 * azure_gate.reservation(20_000) * 1_000_000 / azure_gate.INPUT_RATE)
+    large = int(2 * gate.reservation(20_000) * 1_000_000 / gate.INPUT_RATE)
     costly = response("Three lanterns.", []).replace(
         b'"input_tokens": 9000', b'"input_tokens": %d' % large).replace(b'"total_tokens": 9200', b'"total_tokens": %d' % (large + 200))
     with patch.object(study, "run_slot", quick_slot):
@@ -938,7 +944,7 @@ def check_earlier_stops():
                         world.preflight = response("Three lanterns.", [])
                         assert world.launch("qualification")[1]["reason"] == "fixture"
                     diagnose(world.stage / "slot-01-try-1", "host")
-                real = azure_gate.publish
+                real = gate.publish
 
                 def cut(path, raw):
                     if case == "host" and path.name == "1.1.status":
@@ -952,7 +958,7 @@ def check_earlier_stops():
                         assert case == "host"
                 folder = max(world.stage.glob("launch-*"), key=lambda path: int(path.name[7:])) / "capacity"
                 held, counted = charged(world.stage, "*.claim")[f"{folder.parent.name}/capacity/1.1.claim"]
-                assert counted == (azure_gate.quote(large, 200) if case == "costly" else held), case
+                assert counted == (gate.quote(large, 200) if case == "costly" else held), case
                 world.preflight, before = None, requests(world)
                 assert blocked(world) and requests(world) == before, case
                 diagnose(folder, "agent")
@@ -968,7 +974,7 @@ def check_earlier_stops():
         with runs() as scratch:
             os.chmod(scratch, 0o700)
             world = World(Path(scratch))
-            with patch.object(world, "agent", side_effect=azure_gate.TransportStop("http_rate_limited")):
+            with patch.object(world, "agent", side_effect=wire.TransportStop("http_rate_limited")):
                 assert world.launch("qualification")[1]["reason"] == "capacity_preflight"
             result = world.launch("qualification")[1]
             assert result["slots_sealed"] == 8
@@ -1002,7 +1008,7 @@ def check_earlier_stops():
             code, result = world.launch("study")
         slot = json.loads((world.stage / "slot-01.json").read_bytes())
         assert (slot["status"], slot["reason"], slot["try"], slot["calls"]) == ("invalid", "tool_or_public_announcement_validation", 1, 1)
-        assert slot["public"] == [] and Decimal(slot["agent_usd"]) == azure_gate.quote(50, 9)
+        assert slot["public"] == [] and Decimal(slot["agent_usd"]) == gate.quote(50, 9)
         assert code == 0 and result["analysis"]["R2"]["invalid"] == {"a": 1, "b": 0} and not (world.stage / "slot-01-try-2").exists(), result
         assert [(row["reason"], row["diagnosed"]) for row in result["reruns"]] == [("tool_or_public_announcement_validation", "agent")]
 
@@ -1031,7 +1037,7 @@ def check_hard_stops():
             code, result = world.launch("qualification")
         assert code == 1 and result["reason"] == "agent_budget" and not list(world.stage.rglob("*.claim"))
         with (patch.object(study, "run_slot", quick_slot),
-              patch.object(study, "spent", lambda _stage, kind: study.CAPS["agent"] - azure_gate.reservation(20_000) if kind == "agent" else Decimal(0))):
+              patch.object(study, "spent", lambda _stage, kind: study.CAPS["agent"] - gate.reservation(20_000) if kind == "agent" else Decimal(0))):
             code, result = world.launch("qualification")
         assert code == 0 and result["slots_sealed"] == 8, result
     with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
@@ -1043,7 +1049,7 @@ def check_hard_stops():
         assert code == 1 and (result["reason"], result["slots_sealed"]) == ("agent_budget", 3), result
     with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         os.chmod(scratch, 0o700)
-        world, real = World(Path(scratch)), azure_gate.publish
+        world, real = World(Path(scratch)), gate.publish
 
         def full_disk(path, raw):
             if path.name == "02-response.sse":
@@ -1076,5 +1082,5 @@ if __name__ == "__main__":
         print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if type(detail) is int else ""), flush=True)
     for kind, (used, needed) in detail.items():
         fits = "fits" if needed <= LIMITS[kind] else "does NOT fit"
-        print(f"{kind}: this fictional study used ${used:.2f} and needed a limit of ${needed:.2f}, which {fits} ${LIMITS[kind]}; "
+        print(f"{kind}: this fictional study used ${used:.2f} and needed a limit of ${in_cents(needed)}, which {fits} ${LIMITS[kind]}; "
               "real sessions may use more")

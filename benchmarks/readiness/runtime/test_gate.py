@@ -1,4 +1,4 @@
-"""Offline tests for the proposed Azure canary gate."""
+"""Offline tests of the request broker."""
 
 import copy
 import io
@@ -14,10 +14,12 @@ from urllib.error import HTTPError
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import azure_gate as gate
+import gate
+import responses_format
+import wire
 
 BUDGET = gate.MOST_APPROVABLE  # Enough for these requests at any price, whatever limit the study has.
-OTHER_EFFORT = "low" if gate.EFFORT != "low" else "medium"
+OTHER_EFFORT = "low" if wire.EFFORT != "low" else "medium"
 
 
 def encode(value):
@@ -26,8 +28,8 @@ def encode(value):
 
 def request(text="fixture", **overrides):
     return encode({
-        "model": gate.MODEL, "stream": True, "store": False, "max_output_tokens": gate.MAX_OUTPUT_TOKENS,
-        "reasoning": {"effort": gate.EFFORT}, "input": [{"role": "user", "content": text}],
+        "model": wire.MODEL, "stream": True, "store": False, "max_output_tokens": wire.MAX_OUTPUT_TOKENS,
+        "reasoning": {"effort": wire.EFFORT}, "input": [{"role": "user", "content": text}],
         "tools": [], **overrides,
     })
 
@@ -38,9 +40,9 @@ def frame(kind, sequence, **fields):
 
 
 def completion(response_id="resp_fixture", *, detail=(), output=(), **overrides):
-    session = {"id": response_id, "model": gate.SERVED_MODEL, "output": []}
+    session = {"id": response_id, "model": wire.SERVED_MODEL, "output": []}
     response = {
-        **session, "status": "completed", "reasoning": {"effort": gate.EFFORT}, "output": list(output),
+        **session, "status": "completed", "reasoning": {"effort": wire.EFFORT}, "output": list(output),
         "usage": {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40}, **overrides,
     }
     return (frame("response.created", 0, response=session) + b"".join(detail)
@@ -83,33 +85,33 @@ def omit_empty_metadata(items):
     return items
 
 
-class AzureGate(unittest.TestCase):
+class RequestBroker(unittest.TestCase):
     def test_structured_catalog_allowlist_before_reservation(self):
-        tools = [{"type": "function", "name": name} for name in sorted(gate.STRUCTURED_TOOLS)]
+        tools = [{"type": "function", "name": name} for name in sorted(wire.STRUCTURED_TOOLS)]
         omitted = {"type": "function", "name": "opencode_worktree_remove"}
-        instruction = {"role": "developer", "content": gate.OUTPUT_INSTRUCTION}
+        instruction = {"role": "developer", "content": wire.OUTPUT_INSTRUCTION}
         payload = request(tools=[*tools, omitted], input=[instruction])
-        forwarded = json.loads(gate.prepare_request(payload, "fixture-luna", allowed=gate.STRUCTURED_TOOLS))
+        forwarded = json.loads(responses_format.prepare_request(payload, "fixture-luna", allowed=wire.STRUCTURED_TOOLS))
         self.assertEqual(forwarded["tools"], tools)
         for payload, reason in (
-            (request(tools=tools[:-1]), gate.RequestReason.TOOLS),
-            (request(tools=[*tools, tools[0]]), gate.RequestReason.TOOLS),
-            (request(tools=[*tools, {"type": "function", "name": "shell"}]), gate.RequestReason.TOOLS),
-            (request(tools=[*tools, omitted], tool_choice=omitted), gate.RequestReason.TOOL_CHOICE),
+            (request(tools=tools[:-1]), wire.RequestReason.TOOLS),
+            (request(tools=[*tools, tools[0]]), wire.RequestReason.TOOLS),
+            (request(tools=[*tools, {"type": "function", "name": "shell"}]), wire.RequestReason.TOOLS),
+            (request(tools=[*tools, omitted], tool_choice=omitted), wire.RequestReason.TOOL_CHOICE),
             (request(tools=tools, input=[{"type": "function_call", "call_id": "fixture",
-                                        "name": omitted["name"], "arguments": "{}"}]), gate.RequestReason.TOOL_CALL),
+                                        "name": omitted["name"], "arguments": "{}"}]), wire.RequestReason.TOOL_CALL),
         ):
             with self.subTest(reason=reason):
                 ledger, send = Mock(), Mock()
-                with self.assertRaises(gate.RequestStop) as raised:
-                    gate.guarded_call(payload, "fixture-luna", ledger, send, allowed=gate.STRUCTURED_TOOLS)
+                with self.assertRaises(wire.RequestStop) as raised:
+                    gate.guarded_call(payload, "fixture-luna", ledger, send, allowed=wire.STRUCTURED_TOOLS)
                 self.assertEqual(raised.exception.reason, reason)
                 ledger.reserve.assert_not_called()
                 send.assert_not_called()
 
     def test_shared_output_format_must_be_in_one_privileged_message_before_reservation(self):
-        tools = [{"type": "function", "name": name} for name in sorted(gate.STRUCTURED_TOOLS)]
-        instruction = {"role": "developer", "content": gate.OUTPUT_INSTRUCTION}
+        tools = [{"type": "function", "name": name} for name in sorted(wire.STRUCTURED_TOOLS)]
+        instruction = {"role": "developer", "content": wire.OUTPUT_INSTRUCTION}
         for messages in (
             [],
             [{**instruction, "role": "user"}],
@@ -119,14 +121,14 @@ class AzureGate(unittest.TestCase):
         ):
             with self.subTest(messages=len(messages)):
                 ledger, send = Mock(), Mock()
-                with self.assertRaises(gate.RequestStop) as raised:
-                    gate.guarded_call(request(tools=tools, input=messages), "fixture-luna", ledger, send, allowed=gate.STRUCTURED_TOOLS)
-                self.assertEqual(raised.exception.reason, gate.RequestReason.OUTPUT_FORMAT)
+                with self.assertRaises(wire.RequestStop) as raised:
+                    gate.guarded_call(request(tools=tools, input=messages), "fixture-luna", ledger, send, allowed=wire.STRUCTURED_TOOLS)
+                self.assertEqual(raised.exception.reason, wire.RequestReason.OUTPUT_FORMAT)
                 ledger.reserve.assert_not_called()
                 send.assert_not_called()
         for content in (instruction["content"], [{"type": "input_text", "text": instruction["content"]}]):
             inputs = [{**instruction, "content": content}]
-            forwarded = json.loads(gate.prepare_request(request(tools=tools, input=inputs), "fixture-luna", allowed=gate.STRUCTURED_TOOLS))
+            forwarded = json.loads(responses_format.prepare_request(request(tools=tools, input=inputs), "fixture-luna", allowed=wire.STRUCTURED_TOOLS))
             self.assertEqual(forwarded["input"], inputs)
 
     def test_reconciled_first_turn_and_locally_rejected_continuations(self):
@@ -153,7 +155,7 @@ class AzureGate(unittest.TestCase):
                 address = scratch / "broker"
                 with gate.UnixBroker(address, "fixture-luna", ledger, sender, observer) as broker:
                     def post(data, extra_bytes=0):
-                        header = (f"POST {gate.PATH} HTTP/1.1\r\nHost: fixture\r\n"
+                        header = (f"POST {responses_format.PATH} HTTP/1.1\r\nHost: fixture\r\n"
                                   f"Content-Length: {len(data) + extra_bytes}\r\nConnection: close\r\n\r\n")
                         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                             client.settimeout(2)
@@ -189,14 +191,14 @@ class AzureGate(unittest.TestCase):
             {"tool_choice": {"type": "web_search"}},
         ):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                gate.prepare_request(request(**change), "fixture-luna")
-        self.assertEqual(json.loads(gate.prepare_request(request(), "fixture-luna"))["model"], "fixture-luna")
+                responses_format.prepare_request(request(**change), "fixture-luna")
+        self.assertEqual(json.loads(responses_format.prepare_request(request(), "fixture-luna"))["model"], "fixture-luna")
 
     def test_function_results_allow_text_and_reject_media_or_extra_fields(self):
         result = {"type": "function_call_output", "call_id": "call_fixture"}
         for output in ("fixture", [{"type": "input_text", "text": "fixture"}]):
             payload = request(input=[{**result, "output": output}])
-            self.assertEqual(json.loads(gate.prepare_request(payload, "fixture-luna"))["input"][0]["output"], output)
+            self.assertEqual(json.loads(responses_format.prepare_request(payload, "fixture-luna"))["input"][0]["output"], output)
         for output in (
             [{"type": "input_image", "image_url": "fixture"}],
             [{"type": "input_file", "file_id": "fixture"}],
@@ -204,23 +206,23 @@ class AzureGate(unittest.TestCase):
             {"type": "input_text", "text": "fixture"},
         ):
             with self.subTest(output=output), self.assertRaises(ValueError):
-                gate.prepare_request(request(input=[{**result, "output": output}]), "fixture-luna")
+                responses_format.prepare_request(request(input=[{**result, "output": output}]), "fixture-luna")
 
     def test_only_documented_assistant_phase_is_allowed_and_preserved(self):
         item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "fixture"}]}
         for phase in (None, "commentary", "final_answer"):
             with self.subTest(phase=phase):
                 tagged = {**item, "phase": phase}
-                body = gate.prepare_request(request(input=[tagged]), "fixture-luna")
+                body = responses_format.prepare_request(request(input=[tagged]), "fixture-luna")
                 self.assertEqual(json.loads(body)["input"], [tagged])
         for mutation in (
             {"phase": "in_progress"}, {"phase": True}, {"phase": ["commentary"]},
             {"role": "user", "phase": "commentary"}, {"role": "system", "phase": None},
             {"phase": "final_answer", "url": "fixture"}, {"phase": "final_answer", "content": [{"type": "input_image"}]},
         ):
-            with self.subTest(mutation=mutation), self.assertRaises(gate.RequestStop) as error:
-                gate.prepare_request(request(input=[{**item, **mutation}]), "fixture-luna")
-            self.assertEqual(error.exception.reason, gate.RequestReason.MESSAGE)
+            with self.subTest(mutation=mutation), self.assertRaises(wire.RequestStop) as error:
+                responses_format.prepare_request(request(input=[{**item, **mutation}]), "fixture-luna")
+            self.assertEqual(error.exception.reason, wire.RequestReason.MESSAGE)
 
     def test_standard_empty_logprobs_are_allowed_only_on_output_text(self):
         part = {"type": "output_text", "text": "fixture", "annotations": [], "logprobs": []}
@@ -235,12 +237,12 @@ class AzureGate(unittest.TestCase):
             frame("response.content_part.done", 5, **ids, part=part),
             frame("response.output_item.done", 6, output_index=0, item=item),
         ]
-        gate.attest_stream(completion(detail=frames, output=[item]))
+        responses_format.attest_stream(completion(detail=frames, output=[item]))
         message = {"role": "assistant", "content": [part]}
-        gate.prepare_request(request(input=[message]), "fixture-luna")
+        responses_format.prepare_request(request(input=[message]), "fixture-luna")
         for invalid in ({**part, "logprobs": [{"token": "fixture"}]}, {**part, "type": "input_text"}):
             with self.assertRaises(ValueError):
-                gate.prepare_request(request(input=[{**message, "content": [invalid]}]), "fixture-luna")
+                responses_format.prepare_request(request(input=[{**message, "content": [invalid]}]), "fixture-luna")
 
     def test_only_one_completed_terminal_with_exact_attestation_counts(self):
         for reply in (
@@ -253,9 +255,9 @@ class AzureGate(unittest.TestCase):
             completion() + b"data: [DONE]\n\ndata: [DONE]\n\n",
         ):
             with self.assertRaises(ValueError):
-                gate.attest_stream(reply)
+                responses_format.attest_stream(reply)
         expected = ("resp_fixture", {"input_tokens": 25, "output_tokens": 15})
-        self.assertEqual(gate.attest_stream(completion() + b"data: [DONE]\n\n"), expected)
+        self.assertEqual(responses_format.attest_stream(completion() + b"data: [DONE]\n\n"), expected)
 
     def test_output_item_identity_and_streamed_arguments_match_final_receipt(self):
         opened = {"id": "fc_fixture", "type": "function_call", "name": "shell",
@@ -270,10 +272,10 @@ class AzureGate(unittest.TestCase):
             ]
             return completion(detail=detail, output=[final_item])
 
-        gate.attest_stream(trace())
+        responses_format.attest_stream(trace())
         for invalid in (trace(item_id="fc_other"), trace(delta="different"), trace(final_item=opened)):
             with self.assertRaises(ValueError):
-                gate.attest_stream(invalid)
+                responses_format.attest_stream(invalid)
 
     def test_delta_mismatch_isolates_output_field_without_retaining_values(self):
         message = {"id": "msg_fixture", "type": "message", "role": "assistant", "content": []}
@@ -315,7 +317,7 @@ class AzureGate(unittest.TestCase):
         )
         for detail, streamed, closed_text, expected in cases:
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
-                self.assertEqual(gate.attest_stream(response(detail, (closed_text[:1], closed_text[1:]), closed_text)),
+                self.assertEqual(responses_format.attest_stream(response(detail, (closed_text[:1], closed_text[1:]), closed_text)),
                                  ("resp_fixture", {"input_tokens": 25, "output_tokens": 15}))
                 ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
@@ -332,12 +334,12 @@ class AzureGate(unittest.TestCase):
                 self.assertFalse(ledger.responses)
                 observer.assert_not_called()
                 sender.assert_called_once()
-        with self.assertRaises(gate.ResponseStop) as raised:
-            gate.attest_stream(response("output_text", (marker,), "completed fictional text", detail_done="wrong"))
-        self.assertEqual(raised.exception.reason, gate.ResponseReason.DETAIL_MISMATCH)
+        with self.assertRaises(wire.ResponseStop) as raised:
+            responses_format.attest_stream(response("output_text", (marker,), "completed fictional text", detail_done="wrong"))
+        self.assertEqual(raised.exception.reason, wire.ResponseReason.DETAIL_MISMATCH)
 
     def test_binding_classifier_keeps_formatting_and_integrity_failures_distinct(self):
-        gate.attest_stream(multi_item_stream())
+        responses_format.attest_stream(multi_item_stream())
 
         def change_argument(items):
             omit_empty_metadata(items)
@@ -411,12 +413,12 @@ class AzureGate(unittest.TestCase):
             (multi_item_stream(multiple),
              ("other_output_structure", "public_output", "reasoning_summary", "tool_argument_format")),
         ):
-            with self.subTest(fields=fields), self.assertRaises(gate.PayloadMismatch) as raised:
-                gate.attest_stream(stream)
+            with self.subTest(fields=fields), self.assertRaises(responses_format.PayloadMismatch) as raised:
+                responses_format.attest_stream(stream)
             self.assertEqual(raised.exception.fields, fields)
-            self.assertEqual(raised.exception.reason, gate.ResponseReason.PAYLOAD)
-        self.assertFalse(gate.argument_format_only('{"n":1}', '{"n":true}'))
-        self.assertFalse(gate.argument_format_only('{"n":1,"n":2}', '{"n":2}'))
+            self.assertEqual(raised.exception.reason, wire.ResponseReason.PAYLOAD)
+        self.assertFalse(responses_format.argument_format_only('{"n":1}', '{"n":true}'))
+        self.assertFalse(responses_format.argument_format_only('{"n":1,"n":2}', '{"n":2}'))
 
     def test_terminal_reasoning_variant_preserves_the_wire_and_other_bindings(self):
         def change_opaque(items):
@@ -512,9 +514,9 @@ class AzureGate(unittest.TestCase):
             ledger.start_slot()
             gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
             held = json.loads((ledger.claims / "1.1.claim").read_bytes())["maximum_usd"]
-            size = len(gate.prepare_request(request(), "fixture-luna", allowed=None))
-            self.assertEqual(Decimal(held), gate.quote(size + gate.TEMPLATE_TOKENS, gate.MAX_OUTPUT_TOKENS))
-            ledger.cap = ledger.cost + gate.quote(size + gate.TEMPLATE_TOKENS, gate.MAX_OUTPUT_TOKENS)
+            size = len(responses_format.prepare_request(request(), "fixture-luna", allowed=None))
+            self.assertEqual(Decimal(held), gate.quote(size + gate.TEMPLATE_TOKENS, wire.MAX_OUTPUT_TOKENS))
+            ledger.cap = ledger.cost + gate.quote(size + gate.TEMPLATE_TOKENS, wire.MAX_OUTPUT_TOKENS)
             with self.assertRaises(ValueError):
                 gate.guarded_call(request("over budget by more than the first request"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
 
@@ -535,11 +537,11 @@ class AzureGate(unittest.TestCase):
         def reject(_):
             raise ValueError("fixture announcement")
 
-        start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []})
+        start = frame("response.created", 0, response={"id": "resp_fixture", "model": wire.SERVED_MODEL, "output": []})
         for tokens in (25, 90_000):
             usage = {"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15}
             failed = start + frame("response.failed", 1, response={
-                "id": "resp_fixture", "model": gate.SERVED_MODEL, "error": {"code": "server_error"}, "usage": usage})
+                "id": "resp_fixture", "model": wire.SERVED_MODEL, "error": {"code": "server_error"}, "usage": usage})
             for stream, observe, replayed, reason in (
                 (completion(usage=usage), reject, False, "tool_or_public_announcement_validation"),
                 (completion(usage=usage), None, True, "response_replay"),
@@ -614,7 +616,7 @@ class AzureGate(unittest.TestCase):
 
     def test_specific_response_stops_seal_only_fixed_reasons(self):
         private = "fictional private marker"
-        response = {"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []}
+        response = {"id": "resp_fixture", "model": wire.SERVED_MODEL, "output": []}
         start = frame("response.created", 0, response=response)
         item = {"id": "msg_fixture", "type": "message", "role": "assistant", "content": []}
         add = frame("response.output_item.added", 1, output_index=0, item=item)
@@ -708,7 +710,7 @@ class AzureGate(unittest.TestCase):
 
     def test_provider_failures_report_only_known_categories(self):
         marker = "fictional private provider detail"
-        response = {"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []}
+        response = {"id": "resp_fixture", "model": wire.SERVED_MODEL, "output": []}
         start = frame("response.created", 0, response=response)
         cases = (
             (start + frame("response.failed", 1, response={

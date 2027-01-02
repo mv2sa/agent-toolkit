@@ -5,13 +5,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from subprocess import TimeoutExpired
 
-from azure_gate import STRUCTURED_TOOLS, UnixBroker, exact_json, reject_constant, stream_events, unique_keys
 from capture_stock_events import BindingReason, CaptureError, MAX_BYTES, binding_failure, capture
 from docker_slot import IMAGE, OutputLimit, base, bounded_run, container_name, remove
+from gate import UnixBroker
 from normalize import EDIT_TOOLS, TooLong, normalize
 from readiness_git import MEASURE_TOOL, REGISTRY_TOOL_NAMES, VALIDATE_TOOL
+from responses_format import stream_events
 from settings import AGENT
 from stage_inputs import ROOT, inventory, stage
+from wire import STRUCTURED_TOOLS, exact_json, reject_constant, unique_keys
 
 
 TIMEOUT = 480
