@@ -4,16 +4,16 @@ import hashlib
 import json
 import re
 import runpy
-from decimal import Decimal
 
 from human_review import verify_packet
 from run import QUALIFIER, require_qualified_grader
-from settings import GRADER_MODEL, PRICES
+from providers import PROVIDERS
+from settings import GRADER_MODEL
 
 INPUT_LIMIT = 98_304
 OUTPUT_LIMIT = 8_192
 FRAMING = 512
-INPUT_RATE, OUTPUT_RATE = PRICES[GRADER_MODEL]
+_, INPUT_RATE, OUTPUT_RATE = PROVIDERS["azure"].models[GRADER_MODEL]
 
 
 def quote(input_tokens, output_tokens):

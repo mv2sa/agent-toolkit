@@ -23,6 +23,8 @@ QUALIFIED_GRADER = "d96af246ce8a1f0915b42071d6b42252d985edf65abc15ba708a80171994
 MANIFEST = "SHA256SUMS"
 # Practice runs the qualification slots on the real model before review. It never counts.
 MODES = ("practice", "qualification", "study")
+# Every secret a launch may need, taken out of the environment before any code of the release runs.
+SECRETS = ("AZURE_RESOURCE_NAME", "AZURE_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY")
 MAX_CREDENTIALS = 4096
 MAX_LAUNCHES = 30
 MIN_FREE_BYTES = 2 * 1024**3
@@ -123,9 +125,14 @@ def open_stage(mode, pin):
 
 
 def start(mode, pin, credentials):
-    """Hand the key to a detached worker over a pipe; the card command returns at once."""
+    """Hand the keys to a detached worker over a pipe; the card command returns at once."""
     from gate import make_directory
+    from preflight import needed_secrets
 
+    missing = needed_secrets(mode) - credentials.keys()
+    if missing:
+        raise ValueError(f"missing {', '.join(sorted(missing))}")
+    credentials = {name: credentials[name] for name in needed_secrets(mode)}
     make_directory(RUNS, exist_ok=True)
     private(RUNS)
     check_host()
@@ -164,13 +171,15 @@ def start(mode, pin, credentials):
 
 def work(mode, pin, name, lock, qualified):
     from browser_review import waiting_reviewer
+    from preflight import needed_secrets
     from study import run
 
     held, expected = os.fstat(lock), (RUNS / "active.lock").stat(follow_symlinks=False)
     if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino) or not re.fullmatch("launch-[1-9][0-9]?", name):
         raise ValueError("worker is not bound to its launch")
     credentials = json.loads(sys.stdin.buffer.read(MAX_CREDENTIALS + 1))
-    if type(credentials) is not list or len(credentials) != 2 or any(type(value) is not str for value in credentials):
+    if (type(credentials) is not dict or credentials.keys() != needed_secrets(mode)
+            or any(type(value) is not str for value in credentials.values())):
         raise ValueError("credential input shape")
     stage = RUNS / f"{ROOT.name}-{mode}"
     return run(stage, mode, stage / name, pin, qualified, credentials, waiting_reviewer)
@@ -189,7 +198,7 @@ def main():
     action, pin, *rest = sys.argv[1:]
     credentials = None
     if action == "--start":
-        credentials = (os.environ.pop("AZURE_RESOURCE_NAME"), os.environ.pop("AZURE_API_KEY"))
+        credentials = {name: os.environ.pop(name) for name in SECRETS if name in os.environ}
     count, qualified = verify(pin)
     if action == "--verify" and not rest:
         print(json.dumps({"verified": count, "manifest": pin}))

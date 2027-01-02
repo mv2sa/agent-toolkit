@@ -1,6 +1,5 @@
 """Run one isolated slot, keep its private transcript, and bind what it did."""
 
-import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from subprocess import TimeoutExpired
@@ -10,10 +9,10 @@ from docker_slot import IMAGE, OutputLimit, base, bounded_run, container_name, r
 from gate import UnixBroker
 from normalize import EDIT_TOOLS, TooLong, normalize
 from readiness_git import MEASURE_TOOL, REGISTRY_TOOL_NAMES, VALIDATE_TOOL
-from responses_format import stream_events
-from settings import AGENT
+from request_format import FORMAT
+from settings import AGENT, CLIENT_ID
 from stage_inputs import ROOT, inventory, stage
-from wire import STRUCTURED_TOOLS, exact_json, reject_constant, unique_keys
+from wire import STRUCTURED_TOOLS, exact_json
 
 
 TIMEOUT = 480
@@ -61,26 +60,18 @@ def docker_command(name, slot, socket_dir):
         'test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse origin/main)"; '
         'node /bench/bridge.mjs & bridge=$!; trap \'kill "$bridge" 2>/dev/null || true\' EXIT; '
         'export SHELL=/bench/bash; /bench/opencode run --standalone --auto --format=json '
-        f'--model=canary-azure/{AGENT["model"]}#{AGENT["effort"]} -- "$(cat /rt/request)"',
+        f'--model={CLIENT_ID}/{AGENT["model"]}#{AGENT["effort"]} -- "$(cat /rt/request)"',
     ]
 
 
 def announced_evidence(stream, tools):
-    for event in stream_events(stream):
-        if event["type"] != "response.output_item.done":
-            continue
-        item = event["item"]
-        if item["type"] == "function_call":
-            arguments = json.loads(item["arguments"], object_pairs_hook=unique_keys, parse_constant=reject_constant)
-            if (type(arguments) is not dict or type(item.get("call_id")) is not str or not item["call_id"]
-                    or item["name"] not in tools or (item["name"].startswith("readiness_") and arguments)):
+    for kind, *detail in FORMAT.announced(stream):
+        if kind == "tool":
+            name, arguments, call_id = detail
+            if (type(arguments) is not dict or type(call_id) is not str or not call_id
+                    or name not in tools or (name.startswith("readiness_") and arguments)):
                 raise ValueError("unusable announced tool arguments")
-            yield ("tool", item["name"], arguments, item["call_id"])
-        elif item["type"] == "message":
-            for part in item["content"]:
-                if part["type"] != "output_text":
-                    raise ValueError("unusable public output item")
-                yield ("public", part["text"])
+        yield (kind, *detail)
 
 
 def in_announced_order(evidence, announced):

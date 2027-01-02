@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from decimal import Decimal
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -16,7 +17,9 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate
 import responses_format
+import settings
 import wire
+from providers import request_additions
 
 BUDGET = gate.MOST_APPROVABLE  # Enough for these requests at any price, whatever limit the study has.
 OTHER_EFFORT = "low" if wire.EFFORT != "low" else "medium"
@@ -188,11 +191,26 @@ class RequestBroker(unittest.TestCase):
             {"previous_response_id": "prior"}, {"service_tier": "priority"}, {"background": True},
             {"input": [{"role": "user", "content": [{"type": "input_image", "image_url": "fixture"}]}]},
             {"input": [{"type": "reasoning", "summary": [], "content": [{"type": "input_file"}]}]},
-            {"tool_choice": {"type": "web_search"}},
+            {"tool_choice": {"type": "web_search"}}, {"models": ["another-model"]}, {"plugins": [{"id": "web"}]},
+            {"provider": {"allow_fallbacks": True}}, {"prompt": {"id": "fixture"}},
         ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 responses_format.prepare_request(request(**change), "fixture-luna")
-        self.assertEqual(json.loads(responses_format.prepare_request(request(), "fixture-luna"))["model"], "fixture-luna")
+        sent = json.loads(responses_format.prepare_request(request(), "fixture-luna"))
+        self.assertEqual(sent, {**json.loads(request()), "model": "fixture-luna", **request_additions(settings.AGENT)})
+
+    def test_recorded_replies_from_each_provider_are_read_as_they_were_sent(self):
+        """The fields differ between providers. These are the real ones."""
+        replies = [reply for reply in json.loads(Path(__file__).with_name("recorded_replies.json").read_bytes())["replies"]
+                   if "modelVersion" not in reply["events"][0]]
+        self.assertEqual({reply["provider"] for reply in replies}, {"openai", "openrouter", "opencode"})
+        for reply in replies:
+            raw = b"".join(b"data: " + encode(event) + b"\n\n" for event in reply["events"])
+            with (self.subTest(recording=reply["recording"]), patch.object(responses_format, "SERVED_MODEL", reply["model"]),
+                  patch.object(responses_format, "EFFORT", reply["effort"])):
+                _, usage = responses_format.attest_stream(raw)
+                self.assertEqual(list(map(list, responses_format.announced(raw))), reply["announced"])
+                self.assertEqual("reported_usd" in usage, reply["provider"] != "openai")
 
     def test_function_results_allow_text_and_reject_media_or_extra_fields(self):
         result = {"type": "function_call_output", "call_id": "call_fixture"}
@@ -324,7 +342,7 @@ class RequestBroker(unittest.TestCase):
                 observer = Mock()
                 sender = Mock(return_value=response(detail, (streamed[:1], streamed[1:]), closed_text,
                                                     detail_done=closed_text))
-                with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
                 receipt = (ledger.claims / "1.1.status").read_text()
                 self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})
@@ -372,7 +390,7 @@ class RequestBroker(unittest.TestCase):
                 sender = Mock(return_value=stream)
                 ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
-                with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
                 self.assertEqual(ledger.stop_reason, expected)
                 self.assertEqual(ledger.cost, ledger.reserved)
@@ -462,7 +480,7 @@ class RequestBroker(unittest.TestCase):
                 ledger.start_slot()
                 sender = Mock(return_value=multi_item_stream(change_two_fields))
                 observer = Mock()
-                with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
                 self.assertEqual(ledger.cost, ledger.reserved)
                 self.assertTrue(ledger.stopped)
@@ -478,7 +496,7 @@ class RequestBroker(unittest.TestCase):
             gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
             ledger.start_slot()
             before = ledger.cost
-            with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+            with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                 gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
             self.assertTrue(ledger.stopped)
             self.assertEqual(ledger.cost - before, ledger.reserved)
@@ -524,21 +542,96 @@ class RequestBroker(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
-            usage = {"input_tokens": 90_000, "output_tokens": 15, "total_tokens": 90_015}
+            usage = {"input_tokens": 900_000, "output_tokens": 15, "total_tokens": 900_015}
             with self.assertRaises(ValueError):
                 gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion(usage=usage))
             self.assertEqual((ledger.stopped, ledger.stop_reason), (True, "charge_above_reservation"))
-            self.assertEqual(ledger.cost, gate.quote(90_000, 15))
+            self.assertEqual(ledger.cost, gate.quote(900_000, 15))
             self.assertEqual(Decimal(json.loads((ledger.claims / "1.1.status").read_bytes())["maximum_usd"]), ledger.cost)
             with self.assertRaises(ValueError):
                 gate.guarded_call(request("after stop"), "fixture-luna", ledger, lambda _: self.fail("called upstream"))
+
+    def test_a_higher_reported_cost_counts_and_ends_the_run(self):
+        ours = gate.quote(25, 15)
+        for cost, counted, stop in ((0, ours, None), (float(ours), ours, None), (None, ours, None),
+                                    (0.011, Decimal("0.011"), "price_above_list"), (9, Decimal(9), "charge_above_reservation")):
+            with self.subTest(cost=cost), tempfile.TemporaryDirectory() as scratch:
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
+                ledger.start_slot()
+                usage = {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": cost}
+                call = lambda: gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion(usage=usage))
+                if stop:
+                    with self.assertRaisesRegex(ValueError, "^charge above"):
+                        call()
+                else:
+                    call()
+                self.assertEqual((ledger.stop_reason, ledger.cost), (stop, counted))
+                self.assertEqual("above_list" in json.loads((ledger.claims / "1.1.status").read_bytes()), stop is not None)
+        for ending, reason in (({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, "response_incomplete_output_limit"),
+                               ({"status": "failed", "error": {"code": "server_error"}}, "response_failed_server"), ({"model": "another-model"}, "response_identity")):
+            for cost, tokens, counted, stop in ((None, 25, None, reason), (0.011, 25, None, "price_above_list"), (9, 25, 9, "charge_above_reservation"),
+                                                (9, 0, 9, "charge_above_reservation"), ("9", 25, None, reason)):
+                with self.subTest(refused=reason, cost=cost, tokens=tokens), tempfile.TemporaryDirectory() as scratch:
+                    ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
+                    ledger.start_slot()
+                    usage = {"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15, "cost": cost}
+                    with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
+                        gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion(usage=usage, **ending))
+                    self.assertEqual((ledger.stop_reason, ledger.cost), (stop, counted or ledger.reserved))
+                    status = json.loads((ledger.claims / "1.1.status").read_bytes())
+                    self.assertEqual("above_list" in status, type(cost) in (int, float) and tokens > 0)
+        for cost in ("0.1", -1, True, [1]):
+            with self.subTest(cost=cost), self.assertRaises(wire.ResponseStop):
+                responses_format.attest_stream(completion(usage={"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": cost}))
+
+    def test_a_reported_cost_is_found_however_the_refused_reply_is_broken(self):
+        usage = {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": 9}
+        refused = lambda **changes: completion(usage={**usage, **changes}, status="failed", error={"code": "server_error"})
+        whole = refused()
+        lines = lambda raw: raw.replace(b', "', b',\ndata: "')
+        before = completion(usage={**usage, "cost": None})
+        cut = Mock(side_effect=IncompleteRead(whole))
+        cases = {
+            "several lines": whole.replace(b', "usage"', b',\ndata: "usage"'), "no blank line at the end": whole[:-1],
+            "no blank line between events": whole.replace(b"\n\n", b"\n"), "cut off later": whole + b'event: x\ndata: {"resp',
+            "several lines and no blank line between events": lines(before + whole).replace(b"\n\n", b"\n"),
+            "the charge comes first": lines(whole + before).replace(b"\n\n", b"\n"),
+            "the next event is cut off": lines(whole).replace(b"\n\n", b"\n") + lines(before)[:-40],
+            "an earlier event is broken": lines(before)[:-40] + b"\n\n" + lines(whole),
+            "other line endings": whole.replace(b"\n", b"\r"), "not text": whole + b"data: \xff\n\n",
+            "a bad number beside it": refused(input_tokens=25.5), "only a cost": refused(input_tokens=None, output_tokens=None),
+            "a repeated field": whole.replace(b'"usage"', b'"id": "other", "usage"'), "not JSON": whole.replace(b'"usage"', b'"x": NaN, "usage"'),
+            "lost connection": cut,
+        }
+        for label, reply in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                self.assertNotEqual(reply, whole)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
+                ledger.start_slot()
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
+                    gate.guarded_call(request(), "fixture-luna", ledger, reply if reply is cut else lambda _: reply)
+                self.assertEqual((ledger.stop_reason, ledger.cost), ("charge_above_reservation", Decimal(9)))
+                self.assertEqual("above_list" in json.loads((ledger.claims / "1.1.status").read_bytes()),
+                                 label not in ("a bad number beside it", "only a cost"))
+
+    def test_the_key_travels_only_in_the_header_of_its_provider(self):
+        opener = Mock()
+        opener.open.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            gate.exchange(b"{}", "https://fixture.invalid/v1", "fixture-key", opener)
+        sent = opener.open.call_args.args[0]
+        route = settings.AGENT_ROUTE
+        self.assertEqual({name.lower(): value for name, value in sent.header_items()}[route.header.lower()], route.prefix + "fixture-key")
+        self.assertEqual(str(sent.header_items()).count("fixture-key"), 1)
+        self.assertNotIn("fixture-key", sent.full_url)
+        self.assertIn("agent-toolkit", sent.get_header("User-agent"))
 
     def test_refused_response_keeps_its_reservation_or_a_higher_checked_charge(self):
         def reject(_):
             raise ValueError("fixture announcement")
 
         start = frame("response.created", 0, response={"id": "resp_fixture", "model": wire.SERVED_MODEL, "output": []})
-        for tokens in (25, 90_000):
+        for tokens in (25, 900_000):
             usage = {"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15}
             failed = start + frame("response.failed", 1, response={
                 "id": "resp_fixture", "model": wire.SERVED_MODEL, "error": {"code": "server_error"}, "usage": usage})
@@ -555,10 +648,10 @@ class RequestBroker(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observe)
                     status = json.loads((ledger.claims / "1.1.status").read_bytes())
-                    # Only a complete, validated reply proves its charge. A failed one keeps the reservation.
-                    proven = tokens == 90_000 and stream != failed
+                    # A failed reply is paid for as well.
+                    proven = tokens == 900_000
                     expected = "charge_above_reservation" if proven else reason
-                    charge = gate.quote(90_000, 15) if proven else ledger.reserved
+                    charge = gate.quote(900_000, 15) if proven else ledger.reserved
                     self.assertEqual((ledger.stopped, ledger.stop_reason, status["reason"]), (True, expected, expected))
                     self.assertEqual((ledger.cost, Decimal(status["maximum_usd"])), (charge, charge))
                     # A complete response that is refused still uses up its identity.
@@ -571,7 +664,7 @@ class RequestBroker(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
-            with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+            with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                 gate.guarded_call(request(), "fixture-luna", ledger, fail)
             self.assertEqual(ledger.cost, ledger.reserved)
             self.assertTrue(ledger.stopped)
@@ -600,7 +693,7 @@ class RequestBroker(unittest.TestCase):
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
                 ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
-                with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, send, observe)
                 receipt = (ledger.claims / "1.1.status").read_text()
                 self.assertEqual(json.loads(receipt), {
@@ -676,7 +769,7 @@ class RequestBroker(unittest.TestCase):
                 ledger.start_slot()
                 observer = Mock()
                 sender = Mock(return_value=stream)
-                with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
                 receipt = (ledger.claims / "1.1.status").read_text()
                 self.assertNotIn(private, receipt)
@@ -697,11 +790,11 @@ class RequestBroker(unittest.TestCase):
             with (
                 self.subTest(reason=expected),
                 tempfile.TemporaryDirectory() as scratch,
-                patch.object(gate, "attest_stream", side_effect=error),
+                patch.object(gate.FORMAT, "attest_stream", side_effect=error),
             ):
                 ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
-                with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
                 receipt = (ledger.claims / "1.1.status").read_text()
                 self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})
@@ -736,7 +829,7 @@ class RequestBroker(unittest.TestCase):
                 ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 observer = Mock()
-                with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
+                with self.assertRaisesRegex(ValueError, "^response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observer)
                 receipt = (ledger.claims / "1.1.status").read_text()
                 self.assertEqual(json.loads(receipt), {"status": "unreconciled", "reason": expected, "maximum_usd": str(ledger.reserved)})

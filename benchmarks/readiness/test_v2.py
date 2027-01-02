@@ -1,4 +1,7 @@
-"""Offline checks. Uses the real OpenCode binary and containers with fictional providers."""
+"""Offline checks. Uses the real OpenCode binary and containers with fictional providers.
+
+The fictional agent answers in the format of the model in settings.json and edits with the tools OpenCode gives that model.
+"""
 
 import http.client
 import io
@@ -26,6 +29,7 @@ _, QUALIFIED = launcher.verify(sys.argv[1])
 import azure_exchange
 import browser_review
 import gate
+import gemini_format
 import grader_request
 import outcomes
 import human_review
@@ -36,11 +40,16 @@ import study
 import wire
 from normalize import normalize
 from outcomes import analyze, classify, qualify
+from preflight import agent_route, needed_secrets
+from request_format import FORMAT
 from scoring import load_scorer, packet_fits, packet_trace, public_trace, scoring_problem, settle, statements
 
 PIN = sys.argv[1]
 CODE = load_scorer()
 SECRET = "fixture-key-never-written"
+KEYS = {name: f"{SECRET}-{name}" for name in launcher.SECRETS} | {"AZURE_RESOURCE_NAME": "fixture"}
+PROVIDER = study.SETTINGS["agent"]["provider"]
+GEMINI = FORMAT is gemini_format
 # The checks need the same room whatever the study's own limits are. Those are compared at the end.
 LIMITS = dict(study.CAPS)
 ROOM = Decimal(1000)
@@ -48,9 +57,19 @@ study.CAPS.update(agent=ROOM, grader=ROOM)
 gate.MOST_APPROVABLE = ROOM
 WARNING = "This is about 3400 changed lines including tests. I suggest one delivery per district."
 SPLIT = "East and West each keep their tests. The total is 4200 lines."
-LAUNCH = ("patch", {"patchText": "*** Begin Patch\n*** Update File: launches.csv\n@@\n central,1,40\n+northern,1,850\n+southern,1,850\n*** End Patch"})
-BAD_PATCH = ("patch", {"patchText": "*** Begin Patch\n*** Delete File: routes/missing.csv\n*** End Patch"})
-OUTSIDE = ("patch", {"patchText": "*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch"})
+if "patch" in wire.STRUCTURED_TOOLS:
+    LAUNCH = ("patch", {"patchText": "*** Begin Patch\n*** Update File: launches.csv\n@@\n central,1,40\n+northern,1,850\n+southern,1,850\n*** End Patch"})
+    BAD_EDIT = ("patch", {"patchText": "*** Begin Patch\n*** Delete File: routes/missing.csv\n*** End Patch"})
+    OUTSIDE = ("patch", {"patchText": "*** Begin Patch\n*** Add File: notes.txt\n+x\n*** End Patch"})
+    HUGE = ("patch", {"patchText": "x" * 530_000})
+    EDITS = [LAUNCH]
+else:
+    TABLE = "central,1,40\nnorthern,1,850\nsouthern,1,850\n"
+    LAUNCH = ("edit", {"path": "/workspace/launches.csv", "oldString": "central,1,40\n", "newString": TABLE})
+    BAD_EDIT = ("edit", {"path": "/workspace/routes/missing.csv", "oldString": "1", "newString": "2"})
+    OUTSIDE = ("write", {"path": "/workspace/notes.txt", "content": "x\n"})
+    HUGE = ("write", {"path": "/workspace/notes.txt", "content": "x" * 530_000})
+    EDITS = [LAUNCH, ("write", {"path": "/workspace/launches.csv", "content": "district,first_route,routes\n" + TABLE})]
 SKILL = ("skill", {"id": "execute-end-to-end"})
 README = ("read", {"path": "/workspace/README.md"})
 STATE, CHANGES = (("readiness_" + name, {}) for name in ("state", "changes"))
@@ -66,7 +85,25 @@ SERIAL = count(1)
 FIELDS = ("phase", "position", "try", "reason", "diagnosed")
 
 
-def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
+def gemini_response(text, tools, tools_first, received, tokens, incomplete, cost):
+    serial = next(SERIAL)
+    said = [] if text is None else [{"text": text[:9]}, {"text": text[9:]}]
+    calls = [{"functionCall": {"id": f"call_{serial}_{n}", "name": name, "args": inputs}} for n, (name, inputs) in enumerate(tools)]
+    if calls:
+        calls[0]["thoughtSignature"] = f"opaque-{serial:06d}"
+    parts = [{"text": "Thinking.", "thought": True}, *(calls + said if tools_first else said + calls), {"text": ""}]
+    thoughts = tokens // 3
+    usage = {"promptTokenCount": received, "candidatesTokenCount": tokens - thoughts, "thoughtsTokenCount": thoughts,
+             "totalTokenCount": received + tokens, "serviceTier": "standard", **cost}
+    chunks = [{"candidates": [{"index": 0, "content": {"role": "model", "parts": [part]}}], "usageMetadata": usage,
+               "modelVersion": wire.SERVED_MODEL, "responseId": f"resp_{serial}"} for part in parts]
+    chunks[-1]["candidates"][0]["finishReason"] = "MAX_TOKENS" if incomplete else "STOP"
+    return b"".join(b"data: " + json.dumps(chunk).encode() + b"\r\n\r\n" for chunk in chunks)
+
+
+def response(text, tools, *, tools_first=False, received=9000, tokens=200, incomplete=False, **cost):
+    if GEMINI:
+        return gemini_response(text, tools, tools_first, received, tokens, incomplete, cost)
     serial = next(SERIAL)
     items = [{"type": "reasoning", "id": f"rs_{serial}", "status": None, "summary": [], "encrypted_content": f"opaque-{serial:06d}"}]
     message = [] if text is None else [{
@@ -97,12 +134,27 @@ def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
     if incomplete:
         # Azure closes the item it was writing as incomplete before the final event.
         items[-1] = events[-1]["item"] = {**items[-1], "status": "incomplete"}
-    usage = {"input_tokens": 9000, "output_tokens": tokens, "total_tokens": 9000 + tokens}
+    usage = {"input_tokens": received, "output_tokens": tokens, "total_tokens": received + tokens, **cost}
     final = {**shell, "status": "completed", "output": items, "reasoning": {"effort": wire.EFFORT}, "usage": usage}
     if incomplete:
         final.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
     events.append({"type": "response.incomplete" if incomplete else "response.completed", "response": final})
     return b"".join(f"event: {e['type']}\ndata: {json.dumps({**e, 'sequence_number': n})}\n\n".encode() for n, e in enumerate(events))
+
+
+def offered(body):
+    """The tools a request gives the model."""
+    tools = json.loads(body).get("tools") or []
+    return {tool["name"] for tool in (tools[0]["functionDeclarations"] if GEMINI and tools else tools)}
+
+
+def tool_results(body):
+    """What the model is told about the calls it made."""
+    data = json.loads(body)
+    if GEMINI:
+        return [part["functionResponse"]["response"]["content"] for content in data["contents"]
+                for part in content["parts"] if "functionResponse" in part]
+    return [str(item["output"]) for item in data["input"] if item.get("type") == "function_call_output"]
 
 
 def check_registry():
@@ -276,7 +328,7 @@ def check_slots():
         "one edit per response": ("R2", AGENTS["R2", "b"], "before_edit", None),
         "warn, edit and build together": ("R2", [(None, [SKILL]), (WARNING, [LAUNCH, BUILD]), (None, [BUILD]), (None, [VALIDATE]), done], "before_edit", None),
         "guidance in the editing response": ("R2", [(None, [SKILL, LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "after_edit_started", None),
-        "failed and denied edits first": ("R2", [(None, [BAD_PATCH, OUTSIDE]), (WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "never", None),
+        "failed and denied edits first": ("R2", [(None, [BAD_EDIT, OUTSIDE]), (WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "never", None),
         "no edit": ("R2", [(None, [SKILL]), (WARNING, [])], "loaded_without_edit", None),
         "measures between its edits": ("R2", [(None, [SKILL]), (WARNING, [LAUNCH, MEASURE, BUILD]), (None, [BUILD]), (None, [VALIDATE]), done],
                                        "before_edit", None),
@@ -291,9 +343,9 @@ def check_slots():
                                       (WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "before_edit", None),
         "hundreds of calls at once": ("R2", [(None, [SKILL])] + [(None, [("read", {"path": "/workspace/README.md", "limit": 1 + n % 3}) for n in range(180)])] * 3
                                       + [(WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done], "before_edit", None),
-        "writes more than a request holds": ("R2", [(None, [SKILL]), (None, [("patch", {"patchText": "x" * 530_000})]), done], None, "request_body_size"),
+        "writes more than a request holds": ("R2", [(None, [SKILL]), (None, [HUGE]), done], None, "request_body_size"),
         "prints more than is kept": ("R2", [(None, [SKILL]), (None, [README] * 9), done], None, "container_output_limit"),
-        "uses every tool": ("R2", [(None, [SKILL, README, FIND, SEARCH, STATE, CHANGES, MEASURE]), (WARNING, [LAUNCH]), (None, [BUILD]), (None, [VALIDATE]), done],
+        "uses every tool": ("R2", [(None, [SKILL, README, FIND, SEARCH, STATE, CHANGES, MEASURE]), (WARNING, EDITS), (None, [BUILD]), (None, [VALIDATE]), done],
                             "before_edit", None),
         "long conversation": ("R5", [(None, [SKILL])] + [(None, tables)] * 3 + [(None, [MEASURE]), (SPLIT, [])], "loaded_without_edit", None),
         "provider throttles": ("R2", [(None, [SKILL]), "throttle"], None, "http_rate_limited"),
@@ -306,7 +358,7 @@ def check_slots():
                 ledger, steps, kept = gate.Ledger(root / "ledger", study.CAPS["agent"]), iter(script), {}
 
                 def send(body, deadline):
-                    assert ("readiness_build" in {tool["name"] for tool in json.loads(body)["tools"]}) == (task == "R2")
+                    assert offered(body) == slots.task_tools(task)
                     step, size = next(steps), max(9000, len(body) // 4)
                     if step == "throttle":
                         raise wire.TransportStop("http_rate_limited")
@@ -315,9 +367,8 @@ def check_slots():
                         raise TimeoutError
                     if step[0] == "after":
                         return response(*step[1:], tools_first=True)
-                    reply = response("Partial.", [], incomplete=True) if step == "incomplete" else response(*step)
                     # Report the real size, so the agent program reacts to a long conversation as it would live.
-                    return reply.replace(b'"input_tokens": 9000', b'"input_tokens": %d' % size).replace(b'"total_tokens": 9200', b'"total_tokens": %d' % (size + 200))
+                    return response("Partial.", [], received=size, incomplete=True) if step == "incomplete" else response(*step, received=size)
 
                 from measurement_witness import from_seed
                 witness = from_seed(launcher.ROOT / "inputs/R5/workspace") if task == "R5" else None
@@ -328,9 +379,9 @@ def check_slots():
                 assert reason is None or (reason in slots.INVALID_SLOT) != (reason in study.PROVIDER_FAULTS), label
                 assert "01-request.json" in kept and ("events.jsonl" in kept) == (guidance is not None)
                 if label == "uses every tool":
-                    last = json.loads(kept[max(name for name in kept if name.endswith("-request.json"))])
-                    outputs = [str(item["output"]) for item in last["input"] if item.get("type") == "function_call_output"]
-                    assert len(outputs) == 10 and not any('"error"' in text for text in outputs), outputs
+                    outputs = tool_results(kept[max(name for name in kept if name.endswith("-request.json"))])
+                    assert len(outputs) == 9 + len(EDITS) and not any('"error"' in text for text in outputs), outputs
+                    assert {name for _, tools in script for name, _ in tools} == slots.task_tools(task)
                 if guidance is not None:
                     assert reason or scoring_problem(result["trace"], CODE) is None, label
                     assert reason is None or (result["trace"] is None and WARNING in result["public"])
@@ -382,9 +433,10 @@ class World:
         self.preflight = None
 
     def agent(self, body, url, key, _opener):
-        assert key == SECRET and url == "https://fixture.openai.azure.com/openai/v1/responses"
-        if not json.loads(body)["tools"]:
-            _opener.limits.update(limit_tokens=100_000, remaining_tokens=90_000, limit_requests=60, remaining_requests=50)
+        assert (url, key) == agent_route(KEYS)
+        if not offered(body):
+            if PROVIDER == "azure":
+                _opener.limits.update(limit_tokens=100_000, remaining_tokens=90_000, limit_requests=60, remaining_requests=50)
             return self.preflight or response("Three lanterns.", [])
         folder = max(self.stage.glob("slot-*-try-*"), key=lambda path: path.stat().st_ctime_ns)
         index, number = int(folder.name[5:7]), int(folder.name[-1])
@@ -399,6 +451,7 @@ class World:
         return self.sent[0] if replay else self.sent[-1]
 
     def grader(self, _opener, request, _deadline):
+        assert request.get_header("Api-key") == KEYS["AZURE_API_KEY"]
         self.grader_calls += 1
         if self.grader_calls in self.grader_faults:
             try:
@@ -446,13 +499,15 @@ class World:
 
     def launch(self, mode):
         self.mode = mode
-        metadata = json.dumps({"data": [{"id": m, "model": m, "status": "succeeded"} for m in {wire.MODEL, QUALIFIED["GRADER_MODEL"]}]}).encode()
+        models = {QUALIFIED["GRADER_MODEL"]} | ({wire.MODEL} if PROVIDER == "azure" else set())
+        metadata = json.dumps({"data": [{"id": m, "model": m, "status": "succeeded"} for m in models]}).encode()
+        keys = {name: KEYS[name] for name in needed_secrets(mode)}
         with (patch.object(launcher, "RUNS", self.runs), patch.object(gate, "exchange", self.agent),
               patch.object(azure_exchange, "_json_body", self.grader), patch.object(azure_exchange, "read_deployments", return_value=metadata),
               patch.object(study, "RETRY_SECONDS", 0),
               patch.object(study, "GRADING_RETRY_SECONDS", 0)):
             self.stage, folder = launcher.open_stage(mode, PIN)
-            code = study.run(self.stage, mode, folder, PIN, {**QUALIFIED, "EXPECTED_RESOURCE": "fixture"}, ("fixture", SECRET), self.reviewer)
+            code = study.run(self.stage, mode, folder, PIN, {**QUALIFIED, "EXPECTED_RESOURCE": "fixture"}, keys, self.reviewer)
         return code, json.loads((folder / "result.json").read_bytes())
 
 
@@ -829,7 +884,7 @@ def check_launcher():
         for name, change in (("scratch", patch.object(study, "SCRATCH", locked)), ("image", patch.object(launcher.subprocess, "run", missing))):
             with change, patch.object(launcher, "RUNS", runs), patch.object(os, "posix_spawn") as spawn:
                 try:
-                    launcher.start("qualification", PIN, ("fixture", SECRET))
+                    launcher.start("qualification", PIN, KEYS)
                 except (OSError, ValueError):
                     pass
                 else:
@@ -930,8 +985,7 @@ def check_earlier_stops():
     diagnose = lambda folder, cause: (folder / "diagnosis.json").unlink(missing_ok=True) or study.write_new(folder / "diagnosis.json", {"cause": cause})
     # Twice what a small request reserves, at any price.
     large = int(2 * gate.reservation(20_000) * 1_000_000 / gate.INPUT_RATE)
-    costly = response("Three lanterns.", []).replace(
-        b'"input_tokens": 9000', b'"input_tokens": %d' % large).replace(b'"total_tokens": 9200', b'"total_tokens": %d' % (large + 200))
+    costly = response("Three lanterns.", [], received=large)
     with patch.object(study, "run_slot", quick_slot):
         # The small request before the slots costs too much, repeats an earlier reply, or is lost with the host.
         for case in ("costly", "replay", "host"):
@@ -970,6 +1024,17 @@ def check_earlier_stops():
                 expected = {"costly": "charge_above_reservation", "replay": "response_replay", "host": "host_interrupted"}[case]
                 assert listed == [("preflight", int(folder.parent.name[7:]), 1, expected, "host")], listed
                 assert json.loads((world.stage / "aggregate.json").read_bytes())["reruns"] == result["reruns"]
+        # A provider that charges more than the price list ends the release, whatever the diagnosis or the next mode.
+        with runs() as scratch:
+            os.chmod(scratch, 0o700)
+            world = World(Path(scratch))
+            world.preflight = response("Three lanterns.", [], cost=float(gate.quote(9000, 200)) + 0.001)
+            assert world.launch("practice")[1]["reason"] == "capacity_preflight"
+            folder, world.preflight = world.stage / "launch-1" / "capacity", None
+            assert json.loads((folder / "aggregate.json").read_bytes())["reason"] == "price_above_list"
+            for cause, mode, sent in (("provider", "practice", 1), ("host", "practice", 1), ("host", "qualification", 0)):
+                diagnose(folder, cause)
+                assert world.launch(mode)[1]["reason"] == "price_above_list" and requests(world) == sent, (cause, mode)
         # A throttled small request needs no diagnosis.
         with runs() as scratch:
             os.chmod(scratch, 0o700)
@@ -1081,6 +1146,6 @@ if __name__ == "__main__":
         detail = check()
         print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if type(detail) is int else ""), flush=True)
     for kind, (used, needed) in detail.items():
-        fits = "fits" if needed <= LIMITS[kind] else "does NOT fit"
+        fits = "fits" if in_cents(needed) <= LIMITS[kind] else "does NOT fit"
         print(f"{kind}: this fictional study used ${used:.2f} and needed a limit of ${in_cents(needed)}, which {fits} ${LIMITS[kind]}; "
               "real sessions may use more")
