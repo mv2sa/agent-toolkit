@@ -8,7 +8,9 @@ non-regular file blocking (FIFOs/sockets/devices). Concurrent filesystem swaps b
 attacker during execution are out of scope for this single-user local pre-delivery helper.
 
 The size comparison runs in an empty temporary repository that borrows the recorded objects. Nothing
-is written to the checked repository.
+is written to the checked repository. Files with too many bytes or lines are refused before they are
+compared. On Linux each Git command of the comparison also has a memory limit. Any refusal is
+reported as an unavailable comparison.
 """
 
 from __future__ import annotations
@@ -21,15 +23,22 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+if sys.platform == "linux":
+    import resource
 
 SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9_-]{20,}|gh[pou]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+ PRIVATE KEY-----)"
 )
 GITLINK = "160000"  # the mode Git records for a submodule
 MAX_SCAN_BYTES = 512_000
-MAX_COMPARED_BYTES = 100 * 1024 * 1024  # per recorded file, because Git and this script hold whole files in memory
+# Per recorded file: Git holds whole files in memory, and up to about 300 bytes for each line.
+MAX_COMPARED_BYTES = 32 * 1024 * 1024
+MAX_COMPARED_LINES = 1_000_000
+MAX_GIT_MEMORY = 256 * 1024 * 1024
 # A partial clone fetches missing objects on demand. Git before 2.45 does not know the first
 # switch, so the second one also leaves no transport allowed.
 NO_FETCH = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
@@ -59,6 +68,12 @@ def _resolve_git_executable() -> tuple[str | None, str | None]:
         return None, str(exc)
 
 
+def _limit_memory() -> None:
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    limits = [limit for limit in (soft, hard, MAX_GIT_MEMORY) if limit != resource.RLIM_INFINITY]
+    resource.setrlimit(resource.RLIMIT_DATA, (min(limits), hard))
+
+
 def _run_git(
     repo: Path, args: list[str], env: dict[str, str] | None = None, data: bytes | None = None
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
@@ -70,6 +85,7 @@ def _run_git(
         proc = subprocess.run(
             cmd, input=data, capture_output=True, text=False, check=False,
             env={**(os.environ if env is None else env), **NO_FETCH},
+            preexec_fn=_limit_memory if env is not None and sys.platform == "linux" else None,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
@@ -283,14 +299,17 @@ def _changed_objects(raw: bytes) -> dict[bytes, tuple[tuple[str, str], tuple[str
     return found
 
 
-def _refuse_large_files(listed: bytes) -> None:
-    """Check `git cat-file --batch-check` output before anything reads the files."""
+def _file_sizes(listed: bytes) -> dict[str, int]:
+    """Read `git cat-file --batch-check` output, and refuse large files before anything reads them."""
+    sizes = {}
     for line in listed.splitlines():
         oid, _, size = line.decode("ascii").partition(" blob ")
         if not size:
             raise ValueError(f"a changed file is not available locally: {oid}")
-        if int(size) > MAX_COMPARED_BYTES:
+        sizes[oid] = int(size)
+        if sizes[oid] > MAX_COMPARED_BYTES:
             raise ValueError(f"a changed file is too large to compare: {oid} has {size} bytes")
+    return sizes
 
 
 def _text_lines(content: bytes) -> int:
@@ -340,7 +359,11 @@ def _split_advisory(
         # Matching renames reads files too, so look at the sizes before that.
         sides = [side for pair in _changed_objects(compare("--raw", "--no-renames")).values() for side in pair]
         files = sorted({oid for mode, oid in sides if mode != GITLINK and oid.strip("0")})
-        _refuse_large_files(_checked_git(top, "cat-file", "--batch-check", env=env, data="\n".join(files).encode("ascii")))
+        listed = _checked_git(top, "cat-file", "--batch-check", env=env, data="\n".join(files).encode("ascii"))
+        for oid, size in _file_sizes(listed).items():
+            # A line takes at least one byte, so smaller files need no count.
+            if size > MAX_COMPARED_LINES and lines_of("", oid) > MAX_COMPARED_LINES:
+                raise ValueError(f"a changed file has too many lines to compare: {oid}")
         renames = "-M", "-l1000"  # The default limit differs between Git versions.
         changes = _changed_objects(compare("--raw", *renames))
         counts = _count_numstat(compare("--numstat", *renames), exclusions, recount)

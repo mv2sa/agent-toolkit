@@ -2113,6 +2113,37 @@ def test_check_delivery_state_refuses_large_files_before_reading_them(tmp_path, 
     assert not any(option in args for args in commands for option in ("-M", "--numstat", "blob"))
 
 
+def _two_versions(repo: Path, before: bytes, after: bytes) -> None:
+    _init_disposable_repo(repo)
+    (repo / "data.txt").write_bytes(before)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "before")
+    _git(repo, "branch", "base")
+    (repo / "data.txt").write_bytes(after)
+    _git(repo, "commit", "-am", "after")
+    _git(repo, "gc", "--quiet")
+
+
+def test_check_delivery_state_refuses_files_with_too_many_lines(tmp_path):
+    _two_versions(tmp_path, b"a\n" * 10_000_000, b"a\nb\n" * 5_000_000)
+    state = _delivery_cli(tmp_path, "--base-ref", "base", expected=2)
+    assert "too many lines to compare" in state["errors"][0] and "split_advisory" not in state
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces this limit")
+def test_check_delivery_state_reports_when_git_needs_too_much_memory(tmp_path, monkeypatch, capsys):
+    lines = [f"{number:x} some ordinary text\n".encode() for number in range(300_000)]
+    _two_versions(tmp_path, b"".join(lines), b"".join(reversed(lines)))
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 0
+    assert json.loads(capsys.readouterr().out)["split_advisory"]["recommendation"] == "split_or_justify"
+    monkeypatch.setattr(check_delivery_state, "MAX_GIT_MEMORY", 32 * 1024 * 1024)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert "git diff-tree exited with code 128" in state["errors"][0] and "split_advisory" not in state
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in transport is a shell script")
 def test_check_delivery_state_starts_no_transport_on_older_git(tmp_path, monkeypatch):
     source, clone, started = tmp_path / "source", tmp_path / "clone", tmp_path / "started"
