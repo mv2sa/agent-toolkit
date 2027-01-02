@@ -6,6 +6,37 @@ revision it worked on. Session-wide totals and selected models cannot be
 attached to a PR head on their own. The public `pr-provenance:v1` and optional
 version-context formats are unchanged.
 
+## Codex CLI
+
+| Evidence | Source and limit |
+| --- | --- |
+| Identity and lifecycle | `CODEX_THREAD_ID` identifies the issuing thread. `PostModelRequest` identifies the shared `session_id`, issuing `thread_id`, `turn_id`, `request_id` and `attempt_number`. A resumed thread may keep the same identity; retries share a request ID with different attempt numbers. |
+| Requested vs. observed route | Turn context can report the requested configuration. The post-request hook reports the model selected by the client for that specific attempt, not the provider's actual backend route, provider ID, or observed effort. |
+| Worktree and revision | `cwd` accompanies the hook. `session_meta.git` is thread metadata and `thread/metadata/update` can modify it without running a turn. It is not an attempt-level Git revision. |
+| Reviewer roles | An explicit `agent_type` plus shared session identity identifies a review descendant. A reviewer-only root or descendant can have developed an earlier revision, so independence stays unknown. Scope and verdict require separate evidence. |
+| Usage | `PostModelRequest.token_usage` reports response usage when present; cancellation and failures may have none. Cumulative thread and account statistics are not revision totals. |
+
+The runtime can use `client: "codex"` in the same version-1 handoff. The
+collector is invoked in the root thread, where the native `CODEX_THREAD_ID`
+must match the receipt's `root_session_id` and the hook's `session_id`. Each
+attempt supplies `time.created`, `time.completed` and the projected
+`post_model_request`: `hook_event_name`, `kind`, `status`, IDs and attempt
+number, `cwd`, `model`, `agent_type` when known, and `token_usage`. The hook's
+`cwd` must be the exact worktree. Optional `requested_model` (`provider`, `id`,
+`effort`) must come from the matching turn request. Leave unknown fields absent.
+Do not pass raw errors, response IDs, credentials, transcript paths or tool
+data. Foreground and background compaction are excluded. Duplicate attempt
+events are counted once and same-time retries are ordered by attempt number.
+
+Evidence: network-isolated Codex CLI 0.180.0 app-server returned distinct
+ephemeral threads for the same worktree and a linked worktree sharing its
+starting commit. Thread identity persisted after a checkout HEAD change;
+summary reads returned no turns or Git SHA. No turn, provider login or
+rollout read was requested. Attempt, resume, retry, reviewer and usage
+controls are offline hook projections. Stock Codex without a matching
+receipt leaves attribution unknown; explicit `--external-session codex:…`
+still selects the legacy rollout reader.
+
 ## OpenCode V2
 
 | Evidence | Source and limit |

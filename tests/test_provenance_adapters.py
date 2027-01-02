@@ -308,15 +308,18 @@ def test_codex_adapter_turns_subagents_tokens_readonly_and_watermark(tmp_path: P
         md, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
     )["ok"]
 
-    # Env auto-discovery from a child subagent walks up to the root session.
+    # A deliberate CLI selection still reads the legacy store, including review children.
     cli = subprocess.run(
-        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json", "--external-session", f"codex:{ids['root']}"],
         capture_output=True,
         text=True,
-        env=_clean_env(CODEX_HOME=str(codex_home), CODEX_THREAD_ID=ids["sec"]),
+        env=_clean_env(CODEX_HOME=str(codex_home)),
         check=True,
     )
     assert len(json.loads(cli.stdout)["provenance"]["current"]["internal_review"]["passes"]) == 2
+    adapter = CodexRolloutAdapter()
+    walked = adapter.collect_raw(codex_home, [(ids["sec"], None)], walk_to_root=True, parse_ref=parse_model_ref)
+    assert walked["roots"] == [adapter.key(ids["root"])]
 
     # Explicit child selection preserves `independent_subagent`; explicit dev role overrides reviewer label.
     res_child = collect_pr_provenance(
@@ -532,7 +535,7 @@ def test_codex_adapter_token_corruption_scan_cap_and_unreadable_child(tmp_path: 
     assert res_over["payload"]["telemetry_status"] == "partial"
     monkeypatch.undo()
 
-    # Env discovery from a worker whose parent is unavailable marks partial and keeps role `other` (not `primary_author`).
+    # Legacy walk-up from a worker reports the unavailable parent instead of losing the worker.
     orphan_home = tmp_path / "orphan_codex"
     orphan_id = "019a0000-0000-7000-8000-000000000065"
     missing_parent = "019a0000-0000-7000-8000-000000000066"
@@ -543,16 +546,12 @@ def test_codex_adapter_token_corruption_scan_cap_and_unreadable_child(tmp_path: 
             *_turn_events("w1", 0),
         ],
     )
-    cli_orphan = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "bin" / "toolkit"), "--home", str(tmp_path / "orphan_h"), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
-        capture_output=True,
-        text=True,
-        env=_clean_env(CODEX_HOME=str(orphan_home), CODEX_THREAD_ID=orphan_id),
-        check=True,
+    adapter = CodexRolloutAdapter()
+    orphan = adapter.collect_raw(
+        orphan_home, [(orphan_id, None)], walk_to_root=True, parse_ref=parse_model_ref,
     )
-    orphan_prov = json.loads(cli_orphan.stdout)["provenance"]
-    assert orphan_prov["telemetry_status"] == "partial"
-    assert orphan_prov["current"]["development"][0]["role"] == "other"
+    assert orphan["found"] and adapter.key(missing_parent) in orphan["missing_roots"]
+    assert orphan["sessions"][adapter.key(orphan_id)]["parent_id"] == adapter.key(missing_parent)
 
     # Terminal failed/aborted turn without usage suppresses totals and taints the next turn's baseline.
     for term_outcome in ("error", "aborted"):
