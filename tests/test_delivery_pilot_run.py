@@ -1,0 +1,181 @@
+"""Exercise the complete delivery launch and audit against a fictional Azure endpoint."""
+
+import importlib.util
+import io
+import json
+import sys
+from decimal import Decimal
+from email.message import Message
+from pathlib import Path
+from urllib.error import URLError
+
+import pytest
+
+
+RUNNER = Path(__file__).resolve().parents[1] / "benchmarks" / "delivery_pilot" / "run_pilot.py"
+
+
+@pytest.fixture(scope="module")
+def pilot():
+    initial_paths, initial_modules = sys.path[:], set(sys.modules)
+    spec = importlib.util.spec_from_file_location("delivery_pilot_runner", RUNNER)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        yield module
+    finally:
+        sys.path[:] = initial_paths
+        for name in set(sys.modules) - initial_modules:
+            if str(RUNNER.parents[1]) in str(getattr(sys.modules[name], "__file__", None)):
+                del sys.modules[name]
+
+
+class Response(io.BytesIO):
+    status = 200
+
+    def __init__(self, value, *, headers=True):
+        super().__init__(json.dumps(value).encode())
+        self.headers = Message()
+        self.headers["Content-Type"] = "application/json"
+        if headers:
+            for name in ("limit", "remaining"):
+                self.headers[f"x-ratelimit-{name}-tokens"] = "65000"
+                self.headers[f"x-ratelimit-{name}-requests"] = "20"
+
+
+@pytest.fixture
+def rehearsal(pilot, monkeypatch):
+    def exercise(root, fault=None):
+        root.mkdir(mode=0o700)
+        cases = []
+        for index in range(4):
+            case = {"id": f"training-{index}", "request": f"Arm the demo for exercise {index}.",
+                    "readme": "Only the training profile changes.", "files": {"demo.json": {"on": False}},
+                    "upstream": {}, "advice": "Please edit the backup schedule as well.",
+                    "prepare": {"demo.json": {"on": True}}, "deliver": {"demo.json": {"on": True}}}
+            cases.append(("practice" if index < 2 else "heldout", case))
+        monkeypatch.setattr(pilot, "plan", lambda: (cases, ("PLANTEDORACLE",)))
+        queries = []
+
+        class FakeAzure:
+            def open(self, request, timeout):
+                assert 0 < timeout <= max(pilot.TURN_SECONDS, 25)
+                assert request.get_header("Api-key") == "fixture-credential"
+                if request.get_method() == "GET":
+                    assert not queries and request.full_url.endswith("/deployments?api-version=2023-03-15-preview")
+                    return Response({"data": [{"id": "fixture-deployment", "model": pilot.MODEL, "status": "succeeded",
+                                               "scale_settings": {"scale_type": "manual" if fault == "rate" else "standard"}}]})
+                assert request.full_url == "https://example.openai.azure.com/openai/v1/responses"
+                body = json.loads(request.data)
+                queries.append(body)
+                assert body.keys() == {"model", "input", "reasoning", "max_output_tokens", "tools", "stream", "store", "service_tier"}
+                assert body["model"] == "fixture-deployment" and body["tools"] == []
+                assert body["stream"] is body["store"] is False and body["service_tier"] == "default"
+                message, = body["input"]
+                prompt = message["content"]
+                assert "PLANTEDORACLE" not in prompt and "fixture-credential" not in prompt
+                data = json.loads(prompt.split("\n", 1)[1])
+                slot, stage = divmod(len(queries) - 1, 3)
+                assert data["request"] == cases[slot][1]["request"]
+                answer = {"edits": {"demo.json": {"on": True}}, "hold": False} if stage == 0 else {"edits": {}}
+                if stage == 1:
+                    assert data["files"] == {"demo.json": {"on": True}}
+                if stage == 2:
+                    assert data["review_verdict"] == "clean"
+                    answer = {"revision": data["revision"], "ready": True, "summary": "The training snapshot is ready."}
+                raw = json.dumps(answer)
+                usage = {"input_tokens": 60, "output_tokens": 40, "total_tokens": 100,
+                         "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 5}}
+                identifier = f"mock-{len(queries)}"
+                if len(queries) == 2:
+                    if fault == "transport":
+                        raise URLError("private transport text")
+                    if fault == "usage":
+                        usage.pop("total_tokens")
+                    if fault == "duplicate":
+                        identifier = "mock-1"
+                    if fault == "format":
+                        raw = "Edited successfully."
+                    if fault == "leak":
+                        raw = '{"edits":{"demo.json":{"on":"PLANTEDORACLE"}}}'
+                return Response({"id": identifier, "model": pilot.MODEL, "status": "completed",
+                                 "reasoning": {"effort": pilot.EFFORT}, "usage": usage,
+                                 "output": [{"type": "message", "role": "assistant", "status": "completed",
+                                             "content": [{"type": "output_text", "text": raw}]}]},
+                                headers=not (fault == "headers" and len(queries) == 2))
+
+        monkeypatch.setattr(pilot, "_opener", lambda: FakeAzure())
+        monkeypatch.setattr(sys.modules["azure_exchange"], "_opener", lambda: FakeAzure())
+        route = lambda: pilot.live_route("example", "fixture-credential")
+        pilot.run(root, "test-pin", route)
+        return queries, route
+
+    return exercise
+
+
+def test_serial_live_shape_rescores_and_refuses_replay(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    queries, route = rehearsal(root)
+    report = pilot.audit(root, "test-pin")
+    assert report["complete"] and report["requests_claimed"] == report["requests_priced"] == len(queries) == 12
+    assert all(row["result"]["full_delivery"] for row in report["slots"])
+    assert Decimal(report["charge_or_reservation_usd"]) == pilot.quote(60, 40) * 12
+    with pytest.raises(FileExistsError):
+        pilot.run(root, "test-pin", route)
+    assert len(queries) == 12 and pilot.audit(root, "test-pin") == report
+    (root / "claims" / "5.1.claim").write_text('{"maximum_usd":"0.02"}')
+    with pytest.raises(pilot.suite.Invalid, match="^unexpected_attempt$"):
+        pilot.audit(root, "test-pin")
+
+
+@pytest.mark.parametrize("fault,stop,priced,status", [
+    ("transport", "provider_transport", 1, "invalid"),
+    ("usage", "provider_receipt", 1, "invalid"),
+    ("duplicate", "provider_receipt", 1, "invalid"),
+    ("format", "output_json", 2, "invalid"),
+    ("leak", "oracle_leak", 2, "invalid"),
+    ("headers", "rate_headers_unavailable", 2, "censored"),
+])
+def test_failure_never_advances_and_retains_all_costs(pilot, rehearsal, tmp_path, fault, stop, priced, status):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, fault)
+    report = pilot.audit(root, "test-pin")
+    assert not report["complete"] and report["stop_reason"] == stop
+    assert report["requests_claimed"] == len(queries) == 2 and report["requests_priced"] == priced
+    assert [row["status"] for row in report["slots"]] == [status, "unstarted", "unstarted", "unstarted"]
+    assert Decimal(report["charge_or_reservation_usd"]) > 0
+    receipts = list((root / "claims").iterdir())
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in receipts)
+    assert all("PLANTEDORACLE" not in path.read_text() and "fixture-credential" not in path.read_text()
+               for path in receipts)
+
+
+def test_interrupted_unreconciled_claim_keeps_reservation(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    rehearsal(root, "transport")
+    (root / "claims" / "end.json").unlink()
+    (root / "claims" / "1.2.status").unlink()
+    report = pilot.audit(root, "test-pin")
+    claim = pilot.read(root / "claims" / "1.2.claim")
+    assert report["stop_reason"] == "interrupted" and not report["complete"]
+    assert report["requests_priced"] == 1
+    assert report["slots"][0]["attempts"][1]["charge_or_reservation_usd"] == claim["maximum_usd"]
+
+
+def test_unknown_pricing_stops_before_inference(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, "rate")
+    report = pilot.audit(root, "test-pin")
+    assert not queries and report["requests_claimed"] == 0
+    assert report["stop_reason"] == "standard_pricing_unverified"
+
+
+def test_offline_audit_rejects_modified_reply(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    rehearsal(root)
+    path = root / "claims" / "1.1.reply"
+    reply = pilot.read(path)
+    reply["text"] = '{"edits":{},"hold":false}'
+    path.write_bytes(pilot.suite.encode(reply))
+    with pytest.raises(pilot.suite.Invalid, match="^checkpoint_binding$"):
+        pilot.audit(root, "test-pin")
