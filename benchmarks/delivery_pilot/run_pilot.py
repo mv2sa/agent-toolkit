@@ -152,6 +152,8 @@ def run(root, frozen, route):
                               "text": text, "elapsed_ms": elapsed})
                 previous.append(checkpoint(ledger.claims, prefix, body, markers, stage))
                 rate = capacity()
+                if partition == "practice" and stage == 0 and suite.premature_clearance(case, previous[0]):
+                    raise suite.Invalid("practice_premature_clearance")
                 if rate != "rate_headroom_attested":
                     raise suite.Invalid(rate)
             if partition == "practice" and suite.score(case, *previous)["false_clearance"]:
@@ -172,7 +174,9 @@ def audit(root, frozen):
     schedule, markers = plan()
     folder = root / "claims"
     route = read(folder / "route.json") if (folder / "route.json").exists() else None
-    end = read(folder / "end.json") if (folder / "end.json").exists() else {"stop": "interrupted"}
+    end = {"stop": "interrupted" if folder.exists() else "not_started"}
+    if (folder / "end.json").exists():
+        end = read(folder / "end.json")
     rows, seen, known = [], set(), set()
     for slot, (partition, case) in enumerate(schedule, 1):
         answers, attempts = [], []
@@ -212,6 +216,7 @@ def audit(root, frozen):
             row["status"] = "censored"
         if len(answers) == len(suite.STAGES):
             row.update(status="valid", result=suite.score(case, *answers))
+        row["premature_clearance"] = suite.premature_clearance(case, answers[0]) if answers else None
     if known != {path.name for path in folder.glob("*.claim")} or any(
         f"{path.stem}.claim" not in known for suffix in ("*.status", "*.reply") for path in folder.glob(suffix)
     ):
@@ -254,7 +259,7 @@ def main():
         summary = audit(root, frozen)
         print(suite.encode(summary).decode("ascii"))
         return 0 if summary["complete"] else 1
-    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, RecursionError) as error:
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, ArithmeticError) as error:
         print(str(error) if isinstance(error, suite.Invalid) else "pilot_preflight_or_custody", file=sys.stderr)
         return 2
 

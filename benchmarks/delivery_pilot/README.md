@@ -25,7 +25,8 @@ pin=$(python3 -IB "$runner" freeze "$root/run")
 For the authorized launch, a private credential mechanism supplies `AZURE_RESOURCE_NAME`
 and `AZURE_API_KEY` to `python3 -IB "$runner" live "$root/run" "$pin"`. The read-only
 deployment inventory check precedes inference. Default-tier calls are serial and the
-next turn is only admitted with attested rate headroom. There is one exclusive claim
+next turn is only admitted with attested rate headroom. A missed dependency hold in
+practice is recorded and stops before the resume turn. There is one exclusive claim
 directory for the frozen run. Reopening it never retries a request.
 
 Run `python3 -IB "$runner" audit "$root/run" "$pin"` to recover counts and score sealed
