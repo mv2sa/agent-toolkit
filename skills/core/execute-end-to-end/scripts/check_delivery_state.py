@@ -58,13 +58,17 @@ def _resolve_git_executable() -> tuple[str | None, str | None]:
         return None, str(exc)
 
 
+def _git_command(git_exe: str, repo: Path, args: list[str]) -> list[str]:
+    return [git_exe, "-c", "core.fsmonitor=", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
+
+
 def _run_git(
     repo: Path, args: list[str], env: dict[str, str] | None = None
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
     git_exe, exe_err = _resolve_git_executable()
     if git_exe is None:
         return None, f"git {args[0]} failed to execute: {exe_err or 'git executable not found'}"
-    cmd = [git_exe, "-c", "core.fsmonitor=", "--no-optional-locks", "-C", os.fsdecode(repo), *args]
+    cmd = _git_command(git_exe, repo, args)
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=False, check=False,
@@ -214,10 +218,9 @@ def _isolated_env(repo: Path, folder: Path, oid: str) -> dict[str, str]:
     """Make `folder` an empty repository that only borrows the recorded objects of `repo`.
 
     Attributes, settings, replacement objects, grafts and remotes all stay behind, so the same
-    commits always give the same result. Run Git in the top folder of `repo` with it, because
-    Git reads relative object paths from there.
+    commits always give the same result.
     """
-    objects = _strip_git_line_ending(_checked_git(repo, "rev-parse", "--git-path", "objects"))
+    objects = os.fsdecode(_strip_git_line_ending(_checked_git(repo, "rev-parse", "--git-path", "objects")))
     (folder / "refs").mkdir()
     (folder / "HEAD").write_text("ref: refs/heads/none\n", encoding="ascii")
     hashing = "[extensions]\n\tobjectFormat = sha256\n" if len(oid) == 64 else ""
@@ -229,7 +232,7 @@ def _isolated_env(repo: Path, folder: Path, oid: str) -> dict[str, str]:
     if borrowed in os.environ:
         env[borrowed] = os.environ[borrowed]
     return {
-        **env, "GIT_DIR": str(folder), "GIT_OBJECT_DIRECTORY": os.fsdecode(objects),
+        **env, **NO_FETCH, "GIT_DIR": str(folder), "GIT_OBJECT_DIRECTORY": os.path.realpath(repo / objects),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
     }
 
@@ -283,12 +286,28 @@ def _changed_objects(raw: bytes) -> dict[bytes, tuple[tuple[str, str], tuple[str
     return found
 
 
-def _is_binary(content: bytes) -> bool:
-    return b"\0" in content[:8000]  # Git's own rule.
-
-
-def _line_count(content: bytes) -> int:
-    return content.count(b"\n") + (not content.endswith(b"\n") if content else 0)
+def _recorded_lines(top: Path, env: dict[str, str], mode: str, oid: str) -> int | None:
+    """Count the lines of a recorded file, or return None if it is binary. Files can be huge, so read in parts."""
+    if mode == GITLINK:
+        return 1
+    if not oid.strip("0"):
+        return 0
+    git_exe, error = _resolve_git_executable()
+    if git_exe is None:
+        raise ValueError(error)
+    command = _git_command(git_exe, top, ["cat-file", "blob", oid])
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
+        part = proc.stdout.read(8000)
+        if b"\0" in part:  # Git's own rule for binary content.
+            proc.kill()
+            return None
+        lines, last = 0, b"\n"
+        while part:
+            lines, last = lines + part.count(b"\n"), part[-1:]
+            part = proc.stdout.read(65536)
+    if proc.returncode:
+        raise ValueError(f"git cat-file could not read {oid}")
+    return lines + (last != b"\n")
 
 
 def _split_advisory(
@@ -300,18 +319,19 @@ def _split_advisory(
     _checked_git(repo, "check-ref-format", "--allow-onelevel", base_ref)
 
     def object_id(*args: str, env: dict[str, str] | None = None) -> str:
-        oid = _checked_git(top, *args, env=env).strip()
+        oid = _checked_git(top if env else repo, *args, env=env).strip()
         if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
             raise ValueError(f"git {args[0]} did not return a unique commit")
         return oid.decode("ascii")
 
+    # Ask about the checkout from where the caller stands. Borrowed object folders are relative to its top.
     top = Path(os.fsdecode(_strip_git_line_ending(_checked_git(repo, "rev-parse", "--show-toplevel"))))
-    if _checked_git(top, "rev-parse", "--is-shallow-repository").strip() != b"false":
+    if _checked_git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
         raise ValueError("history is shallow, so the merge base may be wrong; fetch the full history")
     target, head = (object_id("rev-parse", "--verify", ref) for ref in (base_ref, "HEAD"))
 
     with tempfile.TemporaryDirectory() as folder:
-        env = _isolated_env(top, Path(folder), head)
+        env = _isolated_env(repo, Path(folder).absolute(), head)
         target, head = (object_id("rev-parse", "--verify", f"{oid}^{{commit}}", env=env) for oid in (target, head))
         base = object_id("merge-base", "--all", target, head, env=env)
 
@@ -319,18 +339,12 @@ def _split_advisory(
             # The default rename limit differs between Git versions.
             return _checked_git(top, "diff-tree", "-r", "-M", "-l1000", "-z", output, base, head, "--", env=env)
 
-        def recorded(mode: str, oid: str) -> bytes:
-            if mode == GITLINK:
-                return b"Subproject commit " + oid.encode("ascii") + b"\n"
-            return _checked_git(top, "cat-file", "blob", oid, env=env) if oid.strip("0") else b""
-
         def recount(path: bytes) -> tuple[int, int] | None:
             """Text that becomes binary, or the reverse, still counts its lines."""
-            before, after = (recorded(*side) for side in changes[path])
-            if before and after and not _is_binary(before) and not _is_binary(after):
+            removed, added = (_recorded_lines(top, env, *side) for side in changes[path])
+            if removed and added:
                 raise ValueError(f"Git cannot compare a text file of this size: {_json_safe(path)}")
-            removed, added = (0 if _is_binary(content) else _line_count(content) for content in (before, after))
-            return (added, removed) if added or removed else None
+            return (added or 0, removed or 0) if added or removed else None
 
         changes = _changed_objects(compare("--raw"))
         counts = _count_numstat(compare("--numstat"), exclusions, recount)

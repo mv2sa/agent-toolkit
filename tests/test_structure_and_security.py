@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -2048,6 +2049,49 @@ def test_check_delivery_state_follows_relative_object_paths(tmp_path):
     for folder, variable in ((repo, "GIT_OBJECT_DIRECTORY"), (repo, extra), (repo / "folder", extra)):
         state = _delivery_cli(folder, "--base-ref", "base", env={variable: "../store"})
         assert state["split_advisory"] == plain, (folder, variable)
+
+
+def test_check_delivery_state_follows_relative_repository_paths(tmp_path):
+    checkout = tmp_path / "checkout"
+    _init_disposable_repo(checkout)
+    _git(checkout, "branch", "base")
+    (checkout / "folder").mkdir()
+    (checkout / "folder/new.txt").write_text("one\ntwo\n", encoding="utf-8")
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "-m", "second")
+    plain = _delivery_cli(checkout, "--base-ref", "base")["split_advisory"]
+    assert plain["counted_lines"] == 2
+    (checkout / ".git").rename(tmp_path / "meta")
+    for start, git_dir, worktree in ((".", "meta", "checkout"), ("checkout", "../meta", "."), ("checkout/folder", "../../meta", "..")):
+        env = {"GIT_DIR": git_dir, "GIT_WORK_TREE": worktree}
+        for where, cwd in ((Path("."), tmp_path / start), (Path(start), tmp_path)):
+            assert _delivery_cli(where, "--base-ref", "base", env=env, cwd=cwd)["split_advisory"] == plain, (start, where)
+    (checkout / ".git").write_text("gitdir: ../meta\n", encoding="utf-8")
+    for folder in (checkout, checkout / "folder"):
+        assert _delivery_cli(folder, "--base-ref", "base")["split_advisory"] == plain
+    outer = tmp_path / "outer"
+    _init_disposable_repo(outer)
+    (checkout / ".git").unlink()
+    (tmp_path / "meta").rename(checkout / ".git")
+    _git(outer, "-c", "protocol.file.allow=always", "submodule", "add", checkout.as_uri(), "module")
+    assert _delivery_cli(outer / "module", "--base-ref", "origin/base")["split_advisory"] == plain
+
+
+def test_check_delivery_state_reads_large_files_in_parts(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "large.txt").write_bytes(b"a line of text\n" * 2_000_000 + b"end")
+    (tmp_path / "large.bin").write_bytes(b"\0" * 30_000_000)
+    _git(tmp_path, "add", ".")
+    found = {name: _git(tmp_path, "rev-parse", f":{name}").stdout.strip() for name in ("large.txt", "large.bin")}
+    tracemalloc.start()
+    try:
+        for name, lines in (("large.txt", 2_000_001), ("large.bin", None)):
+            assert check_delivery_state._recorded_lines(tmp_path, _clean_git_env(), "100644", found[name]) == lines
+        assert tracemalloc.get_traced_memory()[1] < 1_000_000
+    finally:
+        tracemalloc.stop()
+    with pytest.raises(ValueError, match="could not read"):
+        check_delivery_state._recorded_lines(tmp_path, _clean_git_env(), "100644", "1" * 40)
 
 
 def test_check_delivery_state_does_not_guess_for_a_text_file_git_will_not_compare(tmp_path, monkeypatch, capsys):
