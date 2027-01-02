@@ -5,18 +5,15 @@ import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from providers import PROVIDERS
+
 
 # No setting or later approval can go above this, per provider and run. Raising it is a code change.
 MOST_APPROVABLE = Decimal("10")
-# Dollars per million input and output tokens: the highest published Azure rates, with input and cache writes added
-# together. Every limit relies on them, so a model that is not listed is refused. Adding one is a reviewed change.
-PRICES = {
-    "gpt-6-luna": (Decimal("0.84"), Decimal("0.90")),
-    "gpt-6.2-sol": (Decimal("16.8"), Decimal("18")),
-}
-# The grader in grader/ is qualified on this model only.
+# The grader in grader/ is qualified on this model only, and always runs on Azure.
 GRADER_MODEL = "gpt-6.2-sol"
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+UPSTREAM = r"[a-z0-9][a-z0-9.-]{0,63}(/[a-z0-9][a-z0-9.-]{0,63}){0,3}"
 SHA1, SHA256 = r"[0-9a-f]{40}", r"[0-9a-f]{64}"
 
 
@@ -42,10 +39,15 @@ def check(settings):
     agent, order = settings["agent"], settings["study_order"]
     need(all(type(name) is str and re.fullmatch(NAME, name) for name in (settings["protocol"], agent["effort"])),
          "unusable protocol or effort name")
-    need(agent["model"] in PRICES, "the model has no price in runtime/settings.py")
-    need(same_model(agent["serves_as"], agent["model"]), "serves_as is the one name Azure answers with for this model")
-    need(agent.keys() == {"model", "serves_as", "effort", "cap_usd"} and settings["grader"].keys() == {"cap_usd"},
-         "unknown agent or grader setting")
+    need(type(agent.get("provider")) is str and agent["provider"] in PROVIDERS, f"provider is one of {', '.join(PROVIDERS)}")
+    need(type(agent["model"]) is str and agent["model"] in PROVIDERS[agent["provider"]].models,
+         "the model has no price for this provider in runtime/providers.py")
+    need(same_model(agent["serves_as"], agent["model"]), "serves_as is the one name the provider answers with for this model")
+    routed = agent["provider"] == "openrouter"
+    need(agent.keys() == {"provider", "model", "serves_as", "effort", "cap_usd"} | ({"upstream"} if routed else set())
+         and settings["grader"].keys() == {"cap_usd"}, "unknown or missing agent or grader setting")
+    need(not routed or (type(agent["upstream"]) is str and re.fullmatch(UPSTREAM, agent["upstream"])),
+         "upstream is the one OpenRouter host that answers, such as openai or google-vertex/global")
     limit(agent["cap_usd"])
     limit(settings["grader"]["cap_usd"])
     # The analysis in outcomes.py is fixed at 12 pairs.
@@ -62,3 +64,8 @@ def check(settings):
 SETTINGS = check(json.loads((Path(__file__).resolve().parent.parent / "settings.json").read_bytes()))
 AGENT = SETTINGS["agent"]
 GRADER = SETTINGS["grader"]
+AGENT_PROVIDER = PROVIDERS[AGENT["provider"]]
+AGENT_MODEL = AGENT_PROVIDER.models[AGENT["model"]]
+AGENT_ROUTE = AGENT_PROVIDER.routes[AGENT_MODEL.format]
+# What the agent program calls its provider. The model can see this name.
+CLIENT_ID = f"canary-{AGENT['provider']}"

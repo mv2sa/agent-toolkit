@@ -1,6 +1,7 @@
 {
   "protocol": "readiness-v3",
   "agent": {
+    "provider": "azure",
     "model": "gpt-6-luna",
     "serves_as": "gpt-6-luna",
     "effort": "high",

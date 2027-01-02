@@ -7,14 +7,14 @@ import secrets
 import socketserver
 from decimal import Decimal
 from hashlib import sha256
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
-from responses_format import PATH, attest_stream, prepare_request
-from settings import AGENT, MOST_APPROVABLE, PRICES
-from wire import (FAILURE_REASONS, HTTP_REASONS, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MODEL,
+from request_format import FORMAT
+from settings import AGENT, AGENT_MODEL, AGENT_ROUTE, MOST_APPROVABLE
+from wire import (FAILURE_REASONS, HTTP_REASONS, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
                   RequestReason, RequestStop, ResponseReason, ResponseStop, TransportStop)
 
 
@@ -23,11 +23,20 @@ CALL_LIMIT = 24
 SLOT_LIMIT = 4
 AGENT_RESPONSE_SECONDS = 180
 PROPOSED_CAP = Decimal(AGENT["cap_usd"])
-INPUT_RATE, OUTPUT_RATE = PRICES[MODEL]
+INPUT_RATE, OUTPUT_RATE = AGENT_MODEL.input, AGENT_MODEL.output
+# OpenCode Zen turns away Python's default client name.
+CLIENT_NAME = "agent-toolkit-benchmark"
+# A reported cost is a rounded float, so a difference this small is not a higher price.
+ROUNDING = Decimal("0.000001")
 
 
 def quote(input_tokens, output_tokens):
     return (input_tokens * INPUT_RATE + output_tokens * OUTPUT_RATE) / 1_000_000
+
+
+def used(usage):
+    """What a checked reply counts for: our price, or the provider's own figure when that is higher."""
+    return max(quote(usage["input_tokens"], usage["output_tokens"]), Decimal(usage.get("reported_usd", 0)))
 
 
 def reservation(size):
@@ -116,15 +125,21 @@ class Ledger:
             raise RequestStop(RequestReason.CLAIM_WRITE) from None
 
     def finish(self, usage, *, reason=None, response_id=None, checked=None):
-        """A refused response keeps its full reservation, or its `checked` usage if that cost more. An accepted one counts at its cost."""
+        """A refused response keeps its full reservation, or what it reports (`checked`) if that cost more. An accepted one counts at its cost."""
         if not self.pending:
             raise ValueError("no reserved request")
         if usage is None:
-            charge = max(self.reserved, quote(checked["input_tokens"], checked["output_tokens"]) if checked else self.reserved)
+            charge = max(self.reserved, used(checked) if checked else self.reserved)
             self.stopped = True
             self.stop_reason = reason if reason in FAILURE_REASONS else "other_response_validation"
         else:
-            charge = quote(usage["input_tokens"], usage["output_tokens"])
+            charge = used(usage)
+        known = usage or checked
+        # Without token counts, a refused response says nothing about the price of a token.
+        above_list = bool(known and known["input_tokens"]) and used(known) > quote(known["input_tokens"], known["output_tokens"]) + ROUNDING
+        if above_list:
+            self.stopped = True
+            self.stop_reason = "price_above_list"
         # A charge above its reservation stops the run, accepted or not.
         if charge > self.reserved:
             self.stopped = True
@@ -134,14 +149,16 @@ class Ledger:
         fields["maximum_usd"] = str(charge)
         if response_id is not None:
             fields["response_id"] = response_id
+        if above_list:
+            fields["above_list"] = True
         self.record(f"{self.slot}.{self.count}.status", fields)
         self.pending = False
 
 
 def exchange(body, url, key, opener):
     request = Request(url, data=body, method="POST",
-                      headers={"api-key": key, "Content-Type": "application/json",
-                               "Accept": "text/event-stream"})
+                      headers={AGENT_ROUTE.header: AGENT_ROUTE.prefix + key, "Content-Type": "application/json",
+                               "Accept": "text/event-stream", "User-Agent": CLIENT_NAME})
     try:
         with opener.open(request, timeout=AGENT_RESPONSE_SECONDS) as response:
             if response.status != 200 or response.headers.get_content_type() != "text/event-stream":
@@ -159,13 +176,16 @@ def exchange(body, url, key, opener):
 
 
 def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
-    body = prepare_request(raw, alias, allowed=allowed)
+    body = FORMAT.prepare_request(raw, alias, allowed=allowed)
     ledger.reserve(body)
-    phase, response_id, usage = "transport", None, None
+    phase, response_id, usage, paid = "transport", None, None, None
     try:
         response = send(body)
         phase = "response"
-        response_id, usage = attest_stream(response)
+        paid = FORMAT.paid(response)
+        response_id, usage = FORMAT.attest_stream(response)
+        # The last part of a reply may leave out a cost that an earlier one reported.
+        usage.update({name: value for name, value in paid.items() if name == "reported_usd"})
         if response_id in ledger.responses:
             raise ResponseStop(ResponseReason.REPLAY)
         phase = "announcement"
@@ -185,19 +205,21 @@ def guarded_call(raw, alias, ledger, send, observe=None, *, allowed=None):
                 reason = ResponseReason.VALIDATOR_ERROR.value
         else:
             reason = "tool_or_public_announcement_validation"
+        if isinstance(error, IncompleteRead):
+            paid = FORMAT.paid(error.partial)
         if response_id is not None:
             ledger.responses.add(response_id)
-        ledger.finish(None, reason=reason, response_id=response_id, checked=usage)
-        raise ValueError("Azure response not reconciled") from None
+        ledger.finish(None, reason=reason, response_id=response_id, checked=usage or paid)
+        raise ValueError("response not reconciled") from None
     ledger.responses.add(response_id)
     ledger.finish(usage, response_id=response_id)
     if ledger.stopped:
-        raise ValueError("Azure charge above its reservation")
+        raise ValueError("charge above its reservation or the price list")
     return response
 
 
 class BrokerHandler(BaseHTTPRequestHandler):
-    """Accept only one bounded Responses POST from the isolated loopback bridge."""
+    """Accept only one bounded model request from the isolated loopback bridge."""
 
     def log_message(self, *_args):
         pass
@@ -211,7 +233,7 @@ class BrokerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         lengths = self.headers.get_all("Content-Length", ())
-        if (self.path != PATH or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", lengths[0])
+        if (self.path != FORMAT.PATH or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", lengths[0])
                 or self.headers.get("Transfer-Encoding") is not None):
             self.deny("broker_request_shape", "Request denied")
             return

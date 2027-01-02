@@ -8,7 +8,7 @@ from readiness_git import BASE_REF, BUILD_TOOL, MEASURE_TOOL, TOOL_NAMES, VALIDA
 
 
 INSPECT_TOOLS = {"read", "glob", "grep", "skill", VALIDATE_TOOL} | TOOL_NAMES
-EDIT_TOOLS = {"patch", BUILD_TOOL}
+EDIT_TOOLS = {"patch", "edit", "write", BUILD_TOOL}
 # Stock timestamps have millisecond resolution, so a statement can end in the
 # same millisecond the next edit starts. Binding has already proved the order,
 # so the sequence number breaks that tie. A real overlap still fails scoring.

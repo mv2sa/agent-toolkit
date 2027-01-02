@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from gate import PROPOSED_CAP, make_directory, publish
 from human_review import ReviewStop, reviewed_projection
 from outcomes import analyze, qualify
+from preflight import PASSED
 from settings import GRADER, MOST_APPROVABLE, SETTINGS
 from slots import INVALID_SLOT, SlotStop, run_slot
 from wire import HTTP_REASONS
@@ -41,7 +42,7 @@ PROVIDER_FAULTS = {
 RERUN_CAUSES = ("provider", "host")
 # Stops that can never be put down to the agent, whatever a diagnosis says.
 NOT_THE_AGENT = PROVIDER_FAULTS | set(HTTP_REASONS.values()) | {
-    "other_http_error", "charge_above_reservation", "request_budget"}
+    "other_http_error", "charge_above_reservation", "price_above_list", "request_budget"}
 
 
 class StudyStop(ValueError):
@@ -101,7 +102,7 @@ def reruns(stage):
     for folder in sorted(stage.glob("launch-*/capacity"), key=lambda path: int(path.parent.name[7:])):
         receipt = folder / "aggregate.json"
         reason = read(receipt)["reason"] if receipt.exists() else "host_interrupted"
-        if reason != "rate_headroom_attested":
+        if reason not in PASSED:
             rows.append({"phase": "preflight", "position": int(folder.parent.name[7:]), "try": 1,
                          "reason": reason, "diagnosed": listed_cause(folder)})
     for folder in sorted(stage.glob("*-try-*")):
@@ -141,10 +142,14 @@ def seal_slot(stage, index, folder, task, arm, reason, *, facts=None, trace=None
 
 def settle_earlier(stage, mode):
     """Runs before any new request, so no money is spent while an earlier stop is unexplained."""
+    # Prices are sealed, and with these no reservation is enough. No diagnosis or other mode changes that, only a new release.
+    release = stage.name.removesuffix(mode)
+    if any(read(path).get("above_list") for other in DIRECTIONS for path in stage.with_name(release + other).rglob("*.status")):
+        raise StudyStop("price_above_list")
     for folder in stage.glob("launch-*/capacity"):
         receipt = folder / "aggregate.json"
         reason = read(receipt)["reason"] if receipt.exists() else None
-        if (claimed(folder) and reason not in PROVIDER_FAULTS | {"rate_headroom_attested", "rate_headroom_insufficient"}
+        if (claimed(folder) and reason not in PROVIDER_FAULTS | PASSED | {"rate_headroom_insufficient"}
                 and diagnosed(folder) not in RERUN_CAUSES):
             raise StudyStop("diagnosis_required")
     for index, (task, arm) in enumerate(schedule(mode), 1):
@@ -175,12 +180,11 @@ def schedule(mode):
     return [cell for block in DIRECTIONS[mode] for cell in block]
 
 
-def capture(stage, mode, resource, key, alias, code, witness):
-    from azure_exchange import _absolute_timeout, _azure_url, _opener
+def capture(stage, mode, route, key, alias, code, witness):
+    from azure_exchange import _absolute_timeout, _opener
     from gate import AGENT_RESPONSE_SECONDS, Ledger, exchange
     from scoring import scoring_problem
 
-    route = _azure_url(resource, key) + "/v1/responses"
     opener = _opener()
     seen = accepted(stage, "*.status")
 
@@ -393,32 +397,32 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
 
 def run(stage, mode, launch, pin, qualified, credentials, reviewer):
     """One launch. Its receipt holds counts and fixed codes only; text stays in the private slot files."""
-    from azure_capacity import check_capacity
-    from measurement_witness import from_seed
     from deployment import keep_deployment
+    from measurement_witness import from_seed
+    from preflight import agent_route, check_capacity
     from scoring import load_scorer, packet_fits
     from stage_inputs import INPUTS
 
-    resource, key = credentials
+    resource = credentials.get("AZURE_RESOURCE_NAME")
     code = load_scorer()
     result = {"protocol": PROTOCOL, "mode": mode, "manifest": pin, "status": "stopped", "phase": "capture"}
     total = len(schedule(mode))
     kept = stage.with_name(stage.name.removesuffix(mode) + "deployment.json")
     same_deployment = lambda metadata, model: keep_deployment(kept, metadata, model, write_new)
     try:
-        if resource != qualified["EXPECTED_RESOURCE"]:
+        if resource not in (None, qualified["EXPECTED_RESOURCE"]):
             raise StudyStop("resource_not_authorized")
         settle_earlier(stage, mode)
         if len(list(stage.glob("slot-??.json"))) < total:
             remaining = limit(stage, "agent") - spent(stage, "agent")
             if remaining <= 0:
                 raise StudyStop("agent_budget")
-            capacity = check_capacity(launch / "capacity", pin, qualified, same_deployment, resource, key, remaining,
+            capacity = check_capacity(launch / "capacity", pin, qualified, same_deployment, credentials, remaining,
                                       accepted(stage, "*.status"))
             if capacity is None:
                 raise StudyStop("capacity_preflight")
             witness = from_seed(INPUTS / "R5/workspace")
-            capture(stage, mode, resource, key, capacity.alias, code, witness)
+            capture(stage, mode, *agent_route(credentials), capacity.alias, code, witness)
         slots = load_slots(stage, mode)
         traces = packet_traces(stage, slots)
         if mode != "study":
@@ -435,7 +439,7 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
             result["phase"] = "approval"
             approved = project(stage, traces, code, reviewer)
             result["phase"] = "grading"
-            grade(stage, slots, traces, approved, resource, key, code, qualified["SERVING_MODELS"])
+            grade(stage, slots, traces, approved, resource, credentials["AZURE_API_KEY"], code, qualified["SERVING_MODELS"])
             result.update(status="complete", analysis=analyze(load_scores(stage, slots)), guidance={
                 task: {arm: [slot["facts"]["guidance"] if slot["facts"] else None for slot in slots
                              if (slot["task"], slot["arm"]) == (task, arm)] for arm in "ab"} for task in ("R2", "R5")})

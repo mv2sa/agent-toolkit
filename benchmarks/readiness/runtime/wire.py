@@ -3,6 +3,7 @@
 import json
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from json.decoder import WHITESPACE
 from pathlib import Path
 
 from readiness_git import TOOL_NAMES
@@ -16,7 +17,15 @@ MAX_REQUEST_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_INPUT_TOKENS = 922_000
 MAX_OUTPUT_TOKENS = 16_384
-STRUCTURED_TOOLS = {"glob", "grep", "patch", "read", "skill"} | TOOL_NAMES
+EVENTS = json.JSONDecoder(parse_float=Decimal)
+
+
+def edit_tools(model):
+    """OpenCode gives GPT models one patch tool and every other model edit and write."""
+    return {"patch"} if "gpt-" in model and "gpt-4" not in model and "oss" not in model else {"edit", "write"}
+
+
+STRUCTURED_TOOLS = {"glob", "grep", "read", "skill"} | edit_tools(MODEL) | TOOL_NAMES
 UNADVERTISED_STOCK_TOOLS = {"opencode_worktree_remove"}
 OUTPUT_INSTRUCTION = Path(__file__).with_name("public-output.md").read_text(encoding="ascii").strip()
 HTTP_REASONS = {
@@ -46,6 +55,7 @@ class ResponseReason(StrEnum):
     INCOMPLETE = "response_incomplete"
     OUTPUT_LIMIT = "response_incomplete_output_limit"
     CONTENT_FILTER = "response_incomplete_content_filter"
+    MALFORMED_CALL = "response_malformed_tool_call"
     NO_COMPLETION = "response_completion_missing"
     ENVELOPE = "completion_envelope"
     EVENT_INDEX = "response_event_index"
@@ -133,6 +143,63 @@ class RequestStop(ValueError):
         super().__init__(self.reason.value)
 
 
+def check_tool_names(names, allowed):
+    """The agent must offer exactly the study's tools, plus stock ones the broker removes."""
+    if allowed is not None and (not allowed <= set(names) or not set(names) <= allowed | UNADVERTISED_STOCK_TOOLS
+                                or len(set(names)) != len(names)):
+        raise RequestStop(RequestReason.TOOLS)
+
+
+def offered_tools(tools, allowed):
+    return tools if allowed is None else [tool for tool in tools if tool["name"] in allowed]
+
+
+def reported_cost(usage):
+    """OpenRouter and OpenCode Zen also say what a request cost."""
+    cost = usage.get("cost")
+    if cost is None:
+        return {}
+    if type(cost) not in (int, Decimal) or cost < 0:
+        raise ResponseStop(ResponseReason.USAGE)
+    return {"reported_usd": str(cost)}
+
+
+def readable_events(data):
+    """Each whole event in turn, also when the blank line between them is missing. Stops at the first broken one.
+
+    What follows may still be part of that broken event, such as text the model wrote, and must not pass for an event.
+    """
+    end = 0
+    while True:
+        try:
+            event, end = EVENTS.raw_decode(data, WHITESPACE.match(data, end).end())
+        except (ValueError, ArithmeticError, RecursionError):
+            return
+        yield event
+
+
+def billed(raw, find, received, written):
+    """The highest token counts and cost the provider reports anywhere in a reply. A refused or broken one is paid for too.
+
+    Nothing is accepted here, so it reads what it can, each number on its own.
+    """
+    most = {}
+    for frame in raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+        for event in readable_events("\n".join(line.removeprefix("data:") for line in frame.split("\n") if line.startswith("data:"))):
+            try:
+                usage = find(event)
+                found = {name: usage.get(name) for name in (*received, *written, "cost")}
+            except (KeyError, TypeError, AttributeError):
+                continue
+            for name, value in found.items():
+                if (type(value) is int or (name == "cost" and type(value) is Decimal)) and value >= 0:
+                    most[name] = max(most.get(name, 0), value)
+    if not most:
+        return {}
+    return {"input_tokens": sum(most.get(name, 0) for name in received), "output_tokens": sum(most.get(name, 0) for name in written),
+            **reported_cost(most)}
+
+
 def unique_keys(items):
     result = dict(items)
     if len(result) != len(items):
@@ -150,6 +217,26 @@ def unpack(raw):
                           parse_constant=reject_constant)
     except InvalidOperation:
         raise ValueError("invalid JSON number") from None
+
+
+def sse_frames(raw):
+    """Split a whole event stream into the labels and data of each event."""
+    if not 0 < len(raw) <= MAX_RESPONSE_BYTES:
+        raise ResponseStop(ResponseReason.SIZE)
+    try:
+        content = raw.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise ResponseStop(ResponseReason.UTF8) from None
+    if "\r" in content or not content.endswith("\n\n"):
+        raise ResponseStop(ResponseReason.SSE_FRAMING)
+    for frame in content.split("\n\n"):
+        lines = [line for line in frame.split("\n") if line and not line.startswith(":")]
+        if not lines:
+            continue
+        if any(not line.startswith(("event:", "data:")) for line in lines):
+            raise ResponseStop(ResponseReason.SSE_FRAMING)
+        yield ([line[6:].removeprefix(" ") for line in lines if line.startswith("event:")],
+               "\n".join(line[5:].removeprefix(" ") for line in lines if line.startswith("data:")))
 
 
 def exact_json(left, right):

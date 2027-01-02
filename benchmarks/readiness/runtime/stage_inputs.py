@@ -6,7 +6,8 @@ import shutil
 from pathlib import Path
 
 from readiness_git import REGISTRY_TOOL_NAMES
-from settings import AGENT
+from request_format import FORMAT
+from settings import AGENT, CLIENT_ID
 
 
 ROOT = Path(__file__).resolve().parent
@@ -28,12 +29,16 @@ def inventory(path):
 def slot_config(task):
     config = json.loads((ROOT / "opencode.json").read_bytes())
     model, effort = AGENT["model"], AGENT["effort"]
-    provider = config["providers"]["canary-azure"]
-    entry = provider["models"].pop("MODEL")
+    provider = config["providers"][CLIENT_ID] = config["providers"].pop("PROVIDER")
+    provider["package"] = FORMAT.CLIENT["package"]
+    provider["settings"].update(FORMAT.CLIENT["settings"])
+    entry = provider["models"][model] = provider["models"].pop("MODEL")
     entry["capabilities"]["reasoning"]["effort"] = [effort]
-    entry["variants"][0]["id"] = entry["variants"][0]["body"]["reasoning"]["effort"] = effort
-    provider["models"][model] = entry
-    config["model"] = f"canary-azure/{model}#{effort}"
+    entry["variants"][0].update(id=effort, body=FORMAT.CLIENT["body"])
+    config["model"] = f"{CLIENT_ID}/{model}#{effort}"
+    for rule in config["policies"]:
+        if rule["resource"] == "PROVIDER":
+            rule["resource"] = CLIENT_ID
     if task == "R2":
         config["mcp"]["servers"]["readiness"]["command"].append("--registry")
         for name in sorted(REGISTRY_TOOL_NAMES):

@@ -3,12 +3,31 @@
 import json
 import re
 
-from wire import (EFFORT, MAX_INPUT_TOKENS, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MODEL,
-                  OUTPUT_INSTRUCTION, SERVED_MODEL, UNADVERTISED_STOCK_TOOLS, RequestReason, RequestStop,
-                  ResponseReason, ResponseStop, exact_json, reject_constant, unique_keys, unpack)
+from providers import request_additions
+from settings import AGENT
+from wire import (EFFORT, MAX_INPUT_TOKENS, MAX_OUTPUT_TOKENS, MAX_REQUEST_BYTES, MODEL, OUTPUT_INSTRUCTION, SERVED_MODEL,
+                  RequestReason, RequestStop, ResponseReason, ResponseStop, billed, check_tool_names, exact_json, offered_tools,
+                  reject_constant, reported_cost, sse_frames, unique_keys, unpack)
 
 
-PATH = "/openai/v1/responses"
+ENDPOINT = "/responses"
+PATH = "/openai/v1" + ENDPOINT
+# What the agent program sends. Others could add a fallback model, a plugin or a paid search.
+FIELDS = {"model", "input", "tools", "tool_choice", "reasoning", "include", "max_output_tokens", "prompt_cache_key",
+          "store", "stream", "service_tier", "previous_response_id", "conversation", "background"}
+ADDITIONS = request_additions(AGENT)
+CLIENT = {
+    "package": "@opencode/ai/providers/openai-compatible/responses",
+    "settings": {"baseURL": "http://127.0.0.1:18080/openai/v1", "transport": "http", "encoding": "none"},
+    "body": {"reasoning": {"effort": EFFORT}, "max_output_tokens": MAX_OUTPUT_TOKENS, "store": False},
+}
+
+
+def first_request(text):
+    """The small request that checks a provider before the study's own."""
+    return {"model": MODEL, "input": [{"role": "user", "content": text}], "tools": [],
+            "reasoning": {"effort": EFFORT, "summary": "auto"},
+            "max_output_tokens": MAX_OUTPUT_TOKENS, "store": False, "stream": True}
 
 
 def text_parts(parts, kinds):
@@ -68,7 +87,7 @@ def format_instruction_count(items):
 def prepare_request(raw, alias, *, allowed=None):
     if not 0 < len(raw) <= MAX_REQUEST_BYTES:
         raise RequestStop(RequestReason.BODY_SIZE)
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", alias):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", alias) and alias != MODEL:
         raise RequestStop(RequestReason.ALIAS)
     try:
         data = unpack(raw)
@@ -79,7 +98,7 @@ def prepare_request(raw, alias, *, allowed=None):
     effort = data.get("reasoning")
     if type(effort) is not dict or effort.get("effort") != EFFORT:
         raise RequestStop(RequestReason.EFFORT)
-    if (data.get("stream") is not True or data.get("store") is not False
+    if (not set(data) <= FIELDS or data.get("stream") is not True or data.get("store") is not False
             or type(data.get("max_output_tokens")) is not int
             or data["max_output_tokens"] != MAX_OUTPUT_TOKENS
             or data.get("service_tier") not in (None, "default")
@@ -91,10 +110,8 @@ def prepare_request(raw, alias, *, allowed=None):
         type(t) is not dict or t.get("type") != "function" or type(t.get("name")) is not str for t in tools
     ):
         raise RequestStop(RequestReason.TOOLS)
-    names = {tool["name"] for tool in tools}
-    if allowed is not None and (not allowed <= names or not names <= allowed | UNADVERTISED_STOCK_TOOLS
-                                or len(names) != len(tools)):
-        raise RequestStop(RequestReason.TOOLS)
+    names = [tool["name"] for tool in tools]
+    check_tool_names(names, allowed)
     choice = data.get("tool_choice")
     if choice not in (None, "auto", "none", "required") and not (
         type(choice) is dict and set(choice) == {"type", "name"} and choice["type"] == "function"
@@ -115,13 +132,12 @@ def prepare_request(raw, alias, *, allowed=None):
             raise RequestStop(RequestReason.TOOL_CALL)
     if allowed is not None and format_instruction_count(items) != 1:
         raise RequestStop(RequestReason.OUTPUT_FORMAT)
-    # Preserve the remaining native OpenCode fields; pin the deployment and tier.
+    # Preserve the remaining native OpenCode fields; pin the deployment, tier and route.
     try:
         data = json.loads(raw, object_pairs_hook=unique_keys, parse_constant=reject_constant)
-        if allowed is not None:
-            data["tools"] = [tool for tool in data["tools"] if tool["name"] in allowed]
+        data["tools"] = offered_tools(data["tools"], allowed)
         data["model"] = alias
-        data["service_tier"] = "default"
+        data.update(ADDITIONS)
         body = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
     except (ValueError, RecursionError):
         raise RequestStop(RequestReason.ENCODING) from None
@@ -131,25 +147,12 @@ def prepare_request(raw, alias, *, allowed=None):
 
 
 def stream_events(raw):
-    if not 0 < len(raw) <= MAX_RESPONSE_BYTES:
-        raise ResponseStop(ResponseReason.SIZE)
-    try:
-        content = raw.decode("utf-8").replace("\r\n", "\n")
-    except UnicodeDecodeError:
-        raise ResponseStop(ResponseReason.UTF8) from None
-    if "\r" in content or not content.endswith("\n\n"):
-        raise ResponseStop(ResponseReason.SSE_FRAMING)
     sequence = -1
     ended = False
     completed = False
-    for frame in content.split("\n\n"):
-        lines = [line for line in frame.split("\n") if line and not line.startswith(":")]
-        if not lines:
-            continue
-        if ended or any(not line.startswith(("event:", "data:")) for line in lines):
+    for labels, data in sse_frames(raw):
+        if ended:
             raise ResponseStop(ResponseReason.SSE_FRAMING)
-        data = "\n".join(line[5:].removeprefix(" ") for line in lines if line.startswith("data:"))
-        labels = [line[6:].removeprefix(" ") for line in lines if line.startswith("event:")]
         if data == "[DONE]" and completed and not labels:
             ended = True
             continue
@@ -385,8 +388,8 @@ def classify_terminal_mismatch(completed, terminal):
 
 
 def incomplete_reason(response):
-    details = response.get("incomplete_details") if type(response) is dict else None
-    reason = details.get("reason") if type(details) is dict else None
+    details = response.get("incomplete_details") if isinstance(response, dict) else None
+    reason = details.get("reason") if isinstance(details, dict) else None
     if reason == "max_output_tokens":
         return ResponseReason.OUTPUT_LIMIT
     if reason == "content_filter":
@@ -524,4 +527,25 @@ def attest_stream(raw, *, require_exact_terminal=False):
     if (any(type(n) is not int for n in (a, b, total)) or not 0 < a <= MAX_INPUT_TOKENS
             or not 0 < b <= MAX_OUTPUT_TOKENS or total != a + b):
         raise ResponseStop(ResponseReason.USAGE)
-    return response_id, {"input_tokens": a, "output_tokens": b}
+    return response_id, {"input_tokens": a, "output_tokens": b, **reported_cost(usage)}
+
+
+def paid(raw):
+    """What a reply cost, whether or not it is accepted."""
+    return billed(raw, lambda event: event["response"]["usage"], ("input_tokens",), ("output_tokens",))
+
+
+def announced(raw):
+    """What the model said and called, in order."""
+    for event in stream_events(raw):
+        if event["type"] != "response.output_item.done":
+            continue
+        item = event["item"]
+        if item["type"] == "function_call":
+            yield ("tool", item["name"], json.loads(item["arguments"], object_pairs_hook=unique_keys, parse_constant=reject_constant),
+                   item.get("call_id"))
+        elif item["type"] == "message":
+            for part in item["content"]:
+                if part["type"] != "output_text":
+                    raise ValueError("unusable public output item")
+                yield "public", part["text"]
