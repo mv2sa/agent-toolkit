@@ -214,7 +214,8 @@ def _isolated_env(repo: Path, folder: Path, oid: str) -> dict[str, str]:
     """Make `folder` an empty repository that only borrows the recorded objects of `repo`.
 
     Attributes, settings, replacement objects, grafts and remotes all stay behind, so the same
-    commits always give the same result.
+    commits always give the same result. Run Git in the top folder of `repo` with it, because
+    Git reads relative object paths from there.
     """
     objects = _strip_git_line_ending(_checked_git(repo, "rev-parse", "--git-path", "objects"))
     (folder / "refs").mkdir()
@@ -228,7 +229,7 @@ def _isolated_env(repo: Path, folder: Path, oid: str) -> dict[str, str]:
     if borrowed in os.environ:
         env[borrowed] = os.environ[borrowed]
     return {
-        **env, "GIT_DIR": str(folder), "GIT_OBJECT_DIRECTORY": os.path.abspath(repo / os.fsdecode(objects)),
+        **env, "GIT_DIR": str(folder), "GIT_OBJECT_DIRECTORY": os.fsdecode(objects),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
     }
 
@@ -282,9 +283,11 @@ def _changed_objects(raw: bytes) -> dict[bytes, tuple[tuple[str, str], tuple[str
     return found
 
 
-def _text_lines(content: bytes) -> int:
-    if b"\0" in content[:8000]:  # Git's own rule for binary content.
-        return 0
+def _is_binary(content: bytes) -> bool:
+    return b"\0" in content[:8000]  # Git's own rule.
+
+
+def _line_count(content: bytes) -> int:
     return content.count(b"\n") + (not content.endswith(b"\n") if content else 0)
 
 
@@ -296,39 +299,41 @@ def _split_advisory(
         raise ValueError("expected a target ref or commit ID")
     _checked_git(repo, "check-ref-format", "--allow-onelevel", base_ref)
 
-    def object_id(args: tuple[str, ...], env: dict[str, str] | None = None) -> str:
-        oid = _checked_git(repo if env is None else Path(env["GIT_DIR"]), *args, env=env).strip()
+    def object_id(*args: str, env: dict[str, str] | None = None) -> str:
+        oid = _checked_git(top, *args, env=env).strip()
         if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
             raise ValueError(f"git {args[0]} did not return a unique commit")
         return oid.decode("ascii")
 
-    if _checked_git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
+    top = Path(os.fsdecode(_strip_git_line_ending(_checked_git(repo, "rev-parse", "--show-toplevel"))))
+    if _checked_git(top, "rev-parse", "--is-shallow-repository").strip() != b"false":
         raise ValueError("history is shallow, so the merge base may be wrong; fetch the full history")
-    target, head = (object_id(("rev-parse", "--verify", ref)) for ref in (base_ref, "HEAD"))
+    target, head = (object_id("rev-parse", "--verify", ref) for ref in (base_ref, "HEAD"))
 
     with tempfile.TemporaryDirectory() as folder:
-        env = _isolated_env(repo, Path(folder), head)
+        env = _isolated_env(top, Path(folder), head)
+        target, head = (object_id("rev-parse", "--verify", f"{oid}^{{commit}}", env=env) for oid in (target, head))
+        base = object_id("merge-base", "--all", target, head, env=env)
 
-        def git(*args: str) -> bytes:
-            return _checked_git(Path(folder), *args, env=env)
+        def compare(output: str) -> bytes:
+            # The default rename limit differs between Git versions.
+            return _checked_git(top, "diff-tree", "-r", "-M", "-l1000", "-z", output, base, head, "--", env=env)
 
-        target, head = (object_id(("rev-parse", "--verify", f"{oid}^{{commit}}"), env) for oid in (target, head))
-        base = object_id(("merge-base", "--all", target, head), env)
-        compare = ("diff-tree", "-r", "-M", "-l1000", "-z")  # The default rename limit differs between Git versions.
-        changes = _changed_objects(git(*compare, "--raw", base, head, "--"))
-
-        def lines_of(mode: str, oid: str) -> int:
+        def recorded(mode: str, oid: str) -> bytes:
             if mode == GITLINK:
-                return 1
-            return _text_lines(git("cat-file", "blob", oid)) if oid.strip("0") else 0
+                return b"Subproject commit " + oid.encode("ascii") + b"\n"
+            return _checked_git(top, "cat-file", "blob", oid, env=env) if oid.strip("0") else b""
 
         def recount(path: bytes) -> tuple[int, int] | None:
             """Text that becomes binary, or the reverse, still counts its lines."""
-            old, new = changes[path]
-            added, removed = lines_of(*new), lines_of(*old)
+            before, after = (recorded(*side) for side in changes[path])
+            if before and after and not _is_binary(before) and not _is_binary(after):
+                raise ValueError(f"Git cannot compare a text file of this size: {_json_safe(path)}")
+            removed, added = (0 if _is_binary(content) else _line_count(content) for content in (before, after))
             return (added, removed) if added or removed else None
 
-        counts = _count_numstat(git(*compare, "--numstat", base, head, "--"), exclusions, recount)
+        changes = _changed_objects(compare("--raw"))
+        counts = _count_numstat(compare("--numstat"), exclusions, recount)
 
     lines = counts["counted_lines"]
     if split_limit and lines > split_limit:

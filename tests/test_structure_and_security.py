@@ -2028,6 +2028,58 @@ def test_check_delivery_state_finds_the_objects_of_any_repository_layout(tmp_pat
         assert _delivery_cli(Path(folder), "--base-ref", "v1", cwd=tmp_path)["split_advisory"] == plain
 
 
+def test_check_delivery_state_follows_relative_object_paths(tmp_path):
+    repo, store = tmp_path / "repo", tmp_path / "store"
+    _init_disposable_repo(repo)
+    _git(repo, "branch", "base")
+    (repo / "folder").mkdir()
+    (repo / "folder/new.txt").write_text("one\ntwo\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "second")
+    plain = _delivery_cli(repo, "--base-ref", "base")["split_advisory"]
+    assert plain["counted_lines"] == 2
+    if os.name != "nt":
+        (tmp_path / "link").symlink_to(repo / "folder")
+        assert _delivery_cli(tmp_path / "link" / "..", "--base-ref", "base")["split_advisory"] == plain
+        assert _delivery_cli(Path("link/.."), "--base-ref", "base", cwd=tmp_path)["split_advisory"] == plain
+    (repo / ".git/objects").rename(store)
+    (repo / ".git/objects").mkdir()
+    extra = "GIT_ALTERNATE_OBJECT_DIRECTORIES"  # Git reads it from the top folder, wherever it starts.
+    for folder, variable in ((repo, "GIT_OBJECT_DIRECTORY"), (repo, extra), (repo / "folder", extra)):
+        state = _delivery_cli(folder, "--base-ref", "base", env={variable: "../store"})
+        assert state["split_advisory"] == plain, (folder, variable)
+
+
+def test_check_delivery_state_does_not_guess_for_a_text_file_git_will_not_compare(tmp_path, monkeypatch, capsys):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "large.txt").write_bytes(b"line\n" * 1000)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "large")
+    _git(tmp_path, "branch", "large")
+    (tmp_path / "large.txt").write_bytes(b"line\n" * 999 + b"edit\n")
+    _git(tmp_path, "commit", "-am", "one line")
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    isolated = check_delivery_state._isolated_env
+
+    def with_a_low_limit(repo, folder, oid):  # Git's own limit is 512 MiB.
+        env = isolated(repo, folder, oid)
+        with (folder / "config").open("a", encoding="ascii") as config:
+            config.write("[core]\n\tbigFileThreshold = 1k\n")
+        return env
+
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "large"]) == 0
+    assert json.loads(capsys.readouterr().out)["split_advisory"]["counted_lines"] == 2
+    monkeypatch.setattr(check_delivery_state, "_isolated_env", with_a_low_limit)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "large"]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert "cannot compare a text file of this size: large.txt" in state["errors"][0] and "split_advisory" not in state
+    capsys.readouterr()
+    _git(tmp_path, "branch", "-f", "large", "large~1")  # A large new file still counts in full.
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "large"]) == 0
+    assert json.loads(capsys.readouterr().out)["split_advisory"]["counted_lines"] == 1000
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in transport is a shell script")
 def test_check_delivery_state_starts_no_transport_on_older_git(tmp_path, monkeypatch):
     source, clone, started = tmp_path / "source", tmp_path / "clone", tmp_path / "started"
