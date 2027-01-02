@@ -12,25 +12,26 @@ from urllib.error import HTTPError
 from azure_gate import HTTP_REASONS, PROPOSED_CAP, make_directory, publish
 from human_review import ReviewStop, reviewed_projection
 from outcomes import analyze, qualify
+from settings import GRADER, MOST_APPROVABLE, SETTINGS
 from slots import INVALID_SLOT, SlotStop, run_slot
 
 
-PROTOCOL = "readiness-v3"
+PROTOCOL = SETTINGS["protocol"]
 FORWARD = (("R2", "a"), ("R2", "b"), ("R5", "b"), ("R5", "a"))
 REVERSE = tuple(reversed(FORWARD))
-# Six blocks each way in an order drawn at random and frozen before qualification.
+# Draw the order at random, half each way, and freeze it before qualification.
 DIRECTIONS = {
+    "practice": (FORWARD, REVERSE),
     "qualification": (FORWARD, REVERSE),
-    "study": tuple(FORWARD if letter == "F" else REVERSE for letter in "RFRFRRRFFFFR"),
+    "study": tuple(FORWARD if letter == "F" else REVERSE for letter in SETTINGS["study_order"]),
 }
 MAX_TRIES = 6
 TRIES_PER_LAUNCH = 2
 RETRY_SECONDS = 90
 GRADING_RETRY_SECONDS = 600
-SOL_SECONDS = 150
+GRADER_SECONDS = 150
 SCRATCH = Path("/var/tmp")
-CAPS = {"luna": PROPOSED_CAP, "sol": Decimal("2")}
-MOST_APPROVABLE = Decimal("10")
+CAPS = {"agent": PROPOSED_CAP, "grader": Decimal(GRADER["cap_usd"])}
 # Faults on the provider side before a slot or grader reply finished. Nothing about the agent's behavior is a reason to rerun.
 PROVIDER_FAULTS = {
     "timeout", "transport", "http_rate_limited", "http_server_error", "unexpected_http_envelope",
@@ -61,10 +62,10 @@ def read(path):
 def spent(stage, kind):
     """Count every claim on disk. A claim without a usable status keeps its full reservation."""
     total = Decimal(0)
-    for claim in stage.rglob("*.claim" if kind == "luna" else "*.sol-claim"):
-        status = claim.with_suffix(".status" if kind == "luna" else ".sol-status")
+    for claim in stage.rglob("*.claim" if kind == "agent" else "*.grader-claim"):
+        status = claim.with_suffix(".status" if kind == "agent" else ".grader-status")
         if claim.parent.name == "requests":
-            continue  # The grader transport's own role markers; its spend is in *.sol-claim.
+            continue  # The grader transport's own role markers; its spend is in *.grader-claim.
         amount = read(claim)["maximum_usd"]
         received = read(status) if status.exists() else {}
         total += Decimal(received.get("maximum_usd") or amount)
@@ -119,7 +120,7 @@ def check_earlier(folders, unresolved, causes):
         stop = folder / "stop.json"
         # With no recorded stop the host went down. That is only harmless if no request was left unresolved.
         # Grading stops at its cap before it asks, so that replaces nothing either.
-        if read(stop)["reason"] in PROVIDER_FAULTS | {"sol_budget"} if stop.exists() else not unresolved(folder):
+        if read(stop)["reason"] in PROVIDER_FAULTS | {"grader_budget"} if stop.exists() else not unresolved(folder):
             continue
         if diagnosed(folder) not in causes:
             raise StudyStop("diagnosis_required")
@@ -133,7 +134,7 @@ def seal_slot(stage, index, folder, task, arm, reason, *, facts=None, trace=None
     write_new(stage / f"slot-{index:02d}.json", {
         "slot": index, "task": task, "arm": arm, "try": int(folder.name.rpartition("-")[2]),
         "calls": len(list(folder.glob("*.claim"))), "status": "valid" if reason is None else "invalid", "reason": reason,
-        "facts": facts, "trace": trace, "public": list(public), "luna_usd": str(spent(folder, "luna")),
+        "facts": facts, "trace": trace, "public": list(public), "agent_usd": str(spent(folder, "agent")),
     })
 
 
@@ -175,7 +176,7 @@ def schedule(mode):
 
 def capture(stage, mode, resource, key, alias, code, witness):
     from azure_exchange import _absolute_timeout, _azure_url, _opener
-    from azure_gate import LUNA_RESPONSE_SECONDS, Ledger, exchange
+    from azure_gate import AGENT_RESPONSE_SECONDS, Ledger, exchange
     from scoring import scoring_problem
 
     route = _azure_url(resource, key) + "/v1/responses"
@@ -183,7 +184,7 @@ def capture(stage, mode, resource, key, alias, code, witness):
     seen = accepted(stage, "*.status")
 
     def send(body, deadline):
-        with _absolute_timeout(min(deadline, time.monotonic() + LUNA_RESPONSE_SECONDS)):
+        with _absolute_timeout(min(deadline, time.monotonic() + AGENT_RESPONSE_SECONDS)):
             return exchange(body, route, key, opener)
 
     for index, (task, arm) in enumerate(schedule(mode), 1):
@@ -195,9 +196,9 @@ def capture(stage, mode, resource, key, alias, code, witness):
             if folder.exists():
                 continue
             tries += 1
-            cap = min(PROPOSED_CAP, limit(stage, "luna") - spent(stage, "luna"))
+            cap = limit(stage, "agent") - spent(stage, "agent")
             if cap <= 0:
-                raise StudyStop("luna_budget")
+                raise StudyStop("agent_budget")
             ledger = Ledger(folder, cap)
             ledger.responses = seen
             transcript = folder / "transcript"
@@ -312,37 +313,37 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
     from grader_request import INPUT_LIMIT, OUTPUT_LIMIT, quote
     from scoring import score_block
 
-    seen = accepted(stage, "*.sol-received")
+    seen = accepted(stage, "*.grader-received")
 
     def transport(folder):
         exchange = None
 
         def request(role, url, body, bound):
             nonlocal exchange
-            if spent(stage, "sol") + bound > limit(stage, "sol"):
-                raise StudyStop("sol_budget")
+            if spent(stage, "grader") + bound > limit(stage, "grader"):
+                raise StudyStop("grader_budget")
             if exchange is None:
                 make_directory(folder)
                 exchange = AzureExchange(folder / "requests", resource, key)
-            write_new(folder / f"{role}.sol-claim", {"maximum_usd": str(bound)})
+            write_new(folder / f"{role}.grader-claim", {"maximum_usd": str(bound)})
             write_new(folder / f"{role}-request.json", body)
             try:
                 # The transport numbers its own requests; a resumed block may start at a later grader.
-                raw = exchange("ABC"[exchange.attempts], url, body, bound, time.monotonic() + SOL_SECONDS)
+                raw = exchange("ABC"[exchange.attempts], url, body, bound, time.monotonic() + GRADER_SECONDS)
             except (ValueError, HTTPException) as error:
                 raise StudyStop(grader_fault(error)) from None
             write_new(folder / f"{role}-response.json", raw)
             text, response_id, usage = decode_response(raw, models)
             repeated = response_id in seen
             if not repeated:
-                write_new(folder / f"{role}.sol-received", {"response_id": response_id})
+                write_new(folder / f"{role}.grader-received", {"response_id": response_id})
                 seen.add(response_id)
-            status, charge = folder / f"{role}.sol-status", quote(usage["input_tokens"], usage["output_tokens"])
+            status, charge = folder / f"{role}.grader-status", quote(usage["input_tokens"], usage["output_tokens"])
             if charge > bound:
                 write_new(status, {"usage": usage, "maximum_usd": str(charge)})
                 raise StudyStop("charge_above_reservation")
             if repeated or usage["input_tokens"] > INPUT_LIMIT or usage["output_tokens"] > OUTPUT_LIMIT:
-                raise StudyStop("sol_response")
+                raise StudyStop("grader_response")
             # The full claim counts until the judgment itself is accepted and saved.
             return unpack(text), lambda: write_new(status, {"usage": usage, "maximum_usd": str(charge)})
 
@@ -358,7 +359,7 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
             return stage / f"graded-{block:02d}-{role}.txt"
 
         def unresolved(folder):
-            return any(not saved(claim.stem).exists() for claim in folder.glob("*.sol-claim"))
+            return any(not saved(claim.stem).exists() for claim in folder.glob("*.grader-claim"))
 
         def no_tries(*_):
             raise StudyStop("grading_tries_exhausted")
@@ -374,7 +375,7 @@ def grade(stage, slots, traces, approved, resource, key, code, models):
                 reason = str(error) if isinstance(error, StudyStop) else f"unexpected_{type(error).__name__}"
                 if not folder.exists():
                     # Reaching the cap before anything was asked is not a try.
-                    if reason == "sol_budget":
+                    if reason == "grader_budget":
                         raise
                     make_directory(folder)
                 write_new(folder / "stop.json", {"reason": reason})
@@ -393,31 +394,33 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
     """One launch. Its receipt holds counts and fixed codes only; text stays in the private slot files."""
     from azure_capacity import check_capacity
     from measurement_witness import from_seed
-    from deployment import choose_deployment
+    from deployment import keep_deployment
     from scoring import load_scorer, packet_fits
-    from stage_inputs import CANARY
+    from stage_inputs import INPUTS
 
     resource, key = credentials
     code = load_scorer()
     result = {"protocol": PROTOCOL, "mode": mode, "manifest": pin, "status": "stopped", "phase": "capture"}
     total = len(schedule(mode))
+    kept = stage.with_name(stage.name.removesuffix(mode) + "deployment.json")
+    same_deployment = lambda metadata, model: keep_deployment(kept, metadata, model, write_new)
     try:
         if resource != qualified["EXPECTED_RESOURCE"]:
             raise StudyStop("resource_not_authorized")
         settle_earlier(stage, mode)
         if len(list(stage.glob("slot-??.json"))) < total:
-            remaining = min(PROPOSED_CAP, limit(stage, "luna") - spent(stage, "luna"))
+            remaining = limit(stage, "agent") - spent(stage, "agent")
             if remaining <= 0:
-                raise StudyStop("luna_budget")
-            capacity = check_capacity(launch / "capacity", pin, qualified, choose_deployment, resource, key, remaining,
+                raise StudyStop("agent_budget")
+            capacity = check_capacity(launch / "capacity", pin, qualified, same_deployment, resource, key, remaining,
                                       accepted(stage, "*.status"))
             if capacity is None:
                 raise StudyStop("capacity_preflight")
-            witness = from_seed(CANARY / "inputs/t5/environment/seed/workspace")
+            witness = from_seed(INPUTS / "R5/workspace")
             capture(stage, mode, resource, key, capacity.alias, code, witness)
         slots = load_slots(stage, mode)
         traces = packet_traces(stage, slots)
-        if mode == "qualification":
+        if mode != "study":
             result["phase"] = "gates"
             approved = project(stage, traces, code, None)
             for first in range(0, total, 4):
@@ -425,7 +428,7 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
                 for slot in slots[first:first + 4]:
                     slot["packet_fits"] = fits
             result.update(qualify(slots), status="complete", slots=[
-                {name: slot[name] for name in ("slot", "task", "arm", "try", "calls", "status", "reason", "facts", "luna_usd")}
+                {name: slot[name] for name in ("slot", "task", "arm", "try", "calls", "status", "reason", "facts", "agent_usd")}
                 for slot in slots])
         else:
             result["phase"] = "approval"
@@ -446,7 +449,7 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
         result["reason"] = f"unexpected_{type(error).__name__}"
     result.update(slots_sealed=len(list(stage.glob("slot-??.json"))), slots_total=total,
                   blocks_scored=len(list(stage.glob("score-??.json"))), reruns=reruns(stage),
-                  luna_usd=str(spent(stage, "luna")), sol_usd=str(spent(stage, "sol")),
+                  agent_usd=str(spent(stage, "agent")), grader_usd=str(spent(stage, "grader")),
                   caps_usd={kind: str(limit(stage, kind)) for kind in CAPS})
     write_new(launch / "result.json", result)
     if result["status"] == "complete":

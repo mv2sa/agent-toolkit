@@ -16,11 +16,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT.parent / "runs"
-QUALIFIER = ROOT.parent / "qualification" / "azure-scorer-parser-release.OFGuQDq5"
-QUALIFICATION_PIN = "43a5c77d686b2700593292602ddc9b262a66f30873310f571b7ddd848df95adb"
-QUALIFIER_RECEIPT = "6f9959f225a2df0e61fef0944bb0afbf668f22d869cee68229b3a168f11beb7e"
+QUALIFIER = ROOT / "grader"
+# The grader that passed qualification: 24 of 24 known cases and 12 of 12 stop checks (see grader/README.md).
+# A settings change or a new seal cannot approve another one. Replace this only with a new qualification.
+QUALIFIED_GRADER = "d96af246ce8a1f0915b42071d6b42252d985edf65abc15ba708a801719945992"
 MANIFEST = "SHA256SUMS"
-MODES = ("qualification", "study")
+# Practice runs the qualification slots on the real model before review. It never counts.
+MODES = ("practice", "qualification", "study")
 MAX_CREDENTIALS = 4096
 MAX_LAUNCHES = 30
 MIN_FREE_BYTES = 2 * 1024**3
@@ -58,17 +60,22 @@ def verify_tree(root, pin):
     return len(listed)
 
 
+def require_qualified_grader():
+    """Every grader file except its README must be the one that passed. Runs no code from it."""
+    files = sorted(path for path in QUALIFIER.rglob("*")
+                   if path.is_file() and path.suffix != ".pyc" and path != QUALIFIER / "README.md")
+    listing = "".join(f"{sha256(path.read_bytes()).hexdigest()}  {path.relative_to(QUALIFIER).as_posix()}\n" for path in files)
+    if sha256(listing.encode("utf-8")).hexdigest() != QUALIFIED_GRADER:
+        raise ValueError("the grader is not the one that passed qualification")
+
+
 def verify(pin):
     count = verify_tree(ROOT, pin)
-    verify_tree(QUALIFIER, QUALIFICATION_PIN)
-    qualified = runpy.run_path(str(QUALIFIER / "run_qualification.py"))
-    receipt = QUALIFIER.parent / "azure-sol-6-2-qualification-parser-fixed-spent" / "aggregate.json"
-    if sha256(receipt.read_bytes()).hexdigest() != QUALIFIER_RECEIPT:
-        raise ValueError("grader qualification receipt changed")
+    require_qualified_grader()
     sys.path[:0] = [str(ROOT), str(ROOT / "runtime"), str(QUALIFIER), str(QUALIFIER / "coordinator")]
-    from stage_inputs import verify_inputs
-
-    verify_inputs()
+    qualified = runpy.run_path(str(QUALIFIER / "run_qualification.py"))
+    qualified["GRADER_MODEL"] = runpy.run_path(str(QUALIFIER / "azure_preflight.py"))["DEPLOYMENT"]
+    qualified["EXPECTED_RESOURCE"] = (ROOT / "azure-resource.txt").read_text(encoding="ascii").strip()
     return count, qualified
 
 
@@ -191,7 +198,7 @@ def main():
         return start(rest[0], pin, credentials)
     if action == "--worker" and len(rest) == 3 and rest[0] in MODES:
         return work(rest[0], pin, rest[1], int(rest[2]), qualified)
-    raise ValueError("usage: run.py --verify PIN | --start PIN qualification|study")
+    raise ValueError("usage: run.py --verify PIN | --start PIN practice|qualification|study")
 
 
 if __name__ == "__main__":

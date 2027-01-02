@@ -62,6 +62,16 @@ The offline suite rehearses the complete runner with synthetic executables. A li
 
 ## 3. Rehearse the complete path without inference
 
+Most failed runs of the [delivery readiness study](readiness/README.md) came from the benchmark, not the agents. These habits would have caught them sooner:
+
+- **Practice on the real model before the long review.** A few sessions that never count cost under a dollar and showed faults that no fictional provider did.
+- **Check that the task can be finished** with the tools the agent has, and that a tool never reports success when nothing was done.
+- **Check that agents open the guidance being compared.** Otherwise the study measures how often it is opened. Decide which of the two you are asking, and say so in the result.
+- **Leave the decision open.** A request that calls the work approved can hide the behavior you want to see.
+- **Use every tool and hold a long conversation in rehearsal.** Background summaries and missing programs only appear there.
+- **Save each finished session and each grade at once,** so a fault later costs one session and not the run.
+- **Ask what a problem could change.** Hold up a run only for something that could change a result, lose finished work, overspend or disclose private data.
+
 Exercise the same request construction, worker, receipt parser, validator, leak detector, and scorer planned for the live run. Use known-good responses, expected task failures, malformed inputs, and a planted instruction leak. For a rendered study, use the actual isolated browser and both viewports. Record the commands and results.
 
 Test transport fixtures for the selected provider, including normal optional events or fields, a complete response with usage, missing terminal usage, interrupted responses, request retry vetoes, and a case that must be refused. A passing synthetic response validates the path it exercises; it does not establish the provider's current wire format.

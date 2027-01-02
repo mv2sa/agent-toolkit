@@ -1,5 +1,5 @@
 {
-  "model": "canary-azure/gpt-6-luna#high",
+  "model": "canary-azure/MODEL#EFFORT",
   "shell": "/bench/bash",
   "instructions": ["/bench/public-output.md"],
   "agents": {
@@ -18,14 +18,14 @@
         "encoding": "none"
       },
       "models": {
-        "gpt-6-luna": {
-          "capabilities": { "tools": true, "reasoning": { "supported": true, "effort": ["high"] } },
+        "MODEL": {
+          "capabilities": { "tools": true, "reasoning": { "supported": true, "effort": ["EFFORT"] } },
           "limit": { "context": 131072, "input": 98304, "output": 16384 },
           "variants": [
             {
-              "id": "high",
+              "id": "EFFORT",
               "body": {
-                "reasoning": { "effort": "high" },
+                "reasoning": { "effort": "EFFORT" },
                 "max_output_tokens": 16384,
                 "store": false
               }
