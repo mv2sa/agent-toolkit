@@ -1780,6 +1780,48 @@ def _collapse_consecutive_attempts(
     return collapsed, False
 
 
+def _is_archived_ai_review(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("independence") != "independent_human"
+
+
+def _prior_revision_has_ai(revision: dict[str, Any]) -> bool:
+    return bool(revision.get("dev_succeeded")) or _prior_revision_ai_review_exists([revision])
+
+
+def _drop_optional_revision(revisions: list[dict[str, Any]]) -> bool:
+    """Drop the oldest optional summary, preserving the cutoff and any sole AI witness."""
+    if len(revisions) < 2:
+        return False
+    keep_oldest = _prior_revision_has_ai(revisions[0]) and not any(
+        _prior_revision_has_ai(revision) for revision in revisions[1:]
+    )
+    if keep_oldest and len(revisions) == 2:
+        return False
+    revisions.pop(1 if keep_oldest else 0)
+    return True
+
+
+def _compact_protected_history(revisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Preserve the newest cutoff and, if recorded, one genuine AI-use reference."""
+    latest = revisions[-1]
+    cutoff = {**latest, "dev_succeeded": [], "internal_review_succeeded": [], "coarse_tokens": None}
+    candidates = []
+    for revision in reversed(revisions):
+        summary = {**revision, "dev_succeeded": [], "internal_review_succeeded": [], "coarse_tokens": None}
+        trailing_cutoff = [] if revision is latest else [cutoff]
+        candidates.extend([{**summary, "dev_succeeded": [ref]}, *trailing_cutoff] for ref in revision["dev_succeeded"])
+        candidates.extend(
+            [{**summary, "internal_review_succeeded": [ref]}, *trailing_cutoff]
+            for ref in revision["internal_review_succeeded"]
+            if _is_archived_ai_review(ref)
+        )
+    return min(
+        candidates,
+        key=lambda history: len(json.dumps(history, separators=(",", ":"), ensure_ascii=False).encode("utf-8")),
+        default=[cutoff],
+    )
+
+
 def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: str) -> list[dict[str, Any]]:
     if not isinstance(prior_payload, dict):
         return []
@@ -1843,6 +1885,11 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                             "coverage": str(p.get("coverage") or "unconfirmed"),
                         }
                     )
+            archived_reviews = ir_succeeded[:10]
+            if len(ir_succeeded) > 10 and not any(_is_archived_ai_review(ref) for ref in archived_reviews):
+                later_ai = next((ref for ref in ir_succeeded[10:] if _is_archived_ai_review(ref)), None)
+                if later_ai is not None:
+                    archived_reviews[-1] = later_ai
             revs.append(
                 {
                     "head_sha": ph,
@@ -1851,11 +1898,13 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                     "recorded_at": str(prior_cur.get("recorded_at") or "1970-01-01T00:00:00Z"),
                     "dev_succeeded": dev_succeeded[:10],
                     "internal_review_mode": ir_mode if ir_succeeded or ir_mode == "none" else "unknown",
-                    "internal_review_succeeded": ir_succeeded[:10],
+                    "internal_review_succeeded": archived_reviews,
                     "coarse_tokens": prior_cur.get("coarse_tokens"),
                 }
             )
-    return revs[-50:]
+    while len(revs) > 50:
+        _drop_optional_revision(revs)
+    return revs
 
 
 def _load_validated_prior_payload(prior_body: str | None) -> dict[str, Any] | None:
@@ -1961,6 +2010,61 @@ def _infer_review_mode_and_strategy(
     return final_mode, final_strategy, passes
 
 
+def _render_core_json(payload: dict[str, Any]) -> str:
+    pretty = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+    if len(pretty.encode("utf-8")) + 1 <= PROV_MAX_BYTES:
+        return pretty
+    return canonical_json(payload).replace("-->", "--\\u003e")
+
+
+def _fit_collected_core(
+    payload: dict[str, Any],
+    *,
+    auto_development: int,
+    auto_reviews: int,
+    review_mode: str | None,
+    review_strategy: str | None,
+    self_reviewed: bool,
+) -> None:
+    """Fit the wire limit without moving the cutoff or dropping current declarations."""
+    current = payload["current"]
+    review = current["internal_review"]
+    passes = review["passes"]
+    revisions = payload["revisions"]
+    prior_summaries = revisions.copy()
+    # Automatic groups precede explicit declarations. Preserve a pass that
+    # witnesses a declared mode or --self-reviewed even if collected.
+    keep_mode = passes[-1] if passes and review_mode not in (None, "unknown") else None
+    keep_self = (
+        next((p for p in reversed(passes) if p["independence"] == "self_same_session"), None)
+        if self_reviewed else None
+    )
+    removable_reviews = [p for p in passes[:auto_reviews] if p is not keep_mode and p is not keep_self]
+
+    while len(_render_core_json(payload).encode("utf-8")) + 1 > PROV_MAX_BYTES:
+        if payload["telemetry_status"] == "auto_collected":
+            payload["telemetry_status"] = "partial"
+            payload["missing_reason"] = "telemetry_unavailable"
+        if _drop_optional_revision(revisions):
+            continue
+        if prior_summaries:
+            revisions[:] = _compact_protected_history(prior_summaries)
+            prior_summaries.clear()
+            continue
+        if auto_development and len(current["development"]) > 1:
+            current["development"].pop(0)
+            auto_development -= 1
+            continue
+        if not removable_reviews:
+            raise ValueError("Provenance exceeds the v1 byte budget with required evidence retained")
+        passes.remove(removable_reviews.pop(0))
+        for number, review_pass in enumerate(passes, 1):
+            review_pass["pass"] = number
+        review["mode"], review["strategy"], _ = _infer_review_mode_and_strategy(
+            passes, override_mode=review_mode, override_strategy=review_strategy, default_when_empty=("unknown", "unknown")
+        )
+
+
 def collect_pr_provenance(
     *,
     repo: Path = Path("."),
@@ -1994,10 +2098,16 @@ def collect_pr_provenance(
     now_ms = int(now_dt.timestamp() * 1000)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _finish(result: dict[str, Any]) -> dict[str, Any]:
+    def _finish(result: dict[str, Any], *, auto_development: int = 0, auto_reviews: int = 0) -> dict[str, Any]:
+        payload = result["payload"]
+        _fit_collected_core(
+            payload, auto_development=auto_development, auto_reviews=auto_reviews,
+            review_mode=review_mode, review_strategy=review_strategy, self_reviewed=self_reviewed,
+        )
+        result["digest"] = compute_digest12(payload)
         telemetry_sources = result.get("local_metrics", {}).get("telemetry_sources")
         context = _build_provenance_context(
-            result["payload"],
+            payload,
             telemetry_sources=telemetry_sources if isinstance(telemetry_sources, list) else None,
             prior_body=prior_body,
         )
@@ -2098,6 +2208,7 @@ def collect_pr_provenance(
         since_ms = _parse_iso_utc_ms(since_iso)
     elif prior_payload is not None:
         prior_cur = prior_payload["current"]
+        # The newest archived revision is kept even when the wire history is compacted.
         boundary_rev = prior_cur if prior_cur["head_sha"] != shas["head_sha"] else (revisions[-1] if revisions else None)
         if boundary_rev is not None:
             prior_chain_shas = [
@@ -2194,7 +2305,6 @@ def collect_pr_provenance(
         }
         return _finish({
             "payload": payload,
-            "digest": compute_digest12(payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         })
 
@@ -2279,7 +2389,6 @@ def collect_pr_provenance(
         }
         return _finish({
             "payload": decl_payload,
-            "digest": compute_digest12(decl_payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         })
 
@@ -2597,6 +2706,7 @@ def collect_pr_provenance(
             }
         )
 
+    auto_review_count = len(review_passes)
     for dp in declared_review_passes:
         review_passes.append({**dp, "pass": len(review_passes) + 1})
 
@@ -2665,7 +2775,6 @@ def collect_pr_provenance(
 
     return _finish({
         "payload": payload,
-        "digest": compute_digest12(payload),
         "local_metrics": {
             "exact_tokens": exact_tokens if all_rows_have_tokens else None,
             "exact_cost_usd": None if (contributing_sources - {"opencode"}) else round(exact_cost_usd, 6),
@@ -2673,7 +2782,7 @@ def collect_pr_provenance(
             "included_msg_hashes": recorded_msg_hashes,
             "telemetry_sources": sorted(contributing_sources),
         },
-    })
+    }, auto_development=len(development_entries) - len(declared_dev_entries), auto_reviews=auto_review_count)
 
 
 def _latest_prior_independent_review(revisions: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]] | None:
@@ -2706,9 +2815,8 @@ def _prior_revision_ai_review_exists(revisions: list[dict[str, Any]]) -> bool:
     for rev in revisions:
         if not isinstance(rev, dict):
             continue
-        for entry in rev.get("internal_review_succeeded") or []:
-            if isinstance(entry, dict) and entry.get("independence") != "independent_human":
-                return True
+        if any(_is_archived_ai_review(ref) for ref in rev.get("internal_review_succeeded") or []):
+            return True
     return False
 
 
@@ -2808,7 +2916,7 @@ def render_pr_provenance_markdown(
                 prior_suffix = f"; latest independent review @`{indep_sha[:7]}`: " + "; ".join(indep_parts)
         lines.append(f"- **Prior revisions:** {len(revs)} ({rev_heads}{prior_suffix})")
 
-    json_text = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+    json_text = _render_core_json(payload)
     lines.extend(["", "<!-- pr-provenance:v1", json_text, "-->"])
     if context_payload is not None:
         context_text = json.dumps(context_payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
@@ -2928,7 +3036,7 @@ def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
             if not isinstance(rev, dict):
                 continue
             for entry in rev.get("internal_review_succeeded") or []:
-                if isinstance(entry, dict) and entry.get("independence") != "independent_human":
+                if _is_archived_ai_review(entry):
                     label = _UPSTREAM_REVIEW_LABELS.get(entry.get("role", "other"), str(entry.get("role", "other")))
                     tok = f"`{format_model_ref(entry)}` ({label})"
                     if tok not in seen_prior_ai:
@@ -2954,11 +3062,7 @@ def render_plain_disclosure(payload: dict[str, Any]) -> str:
     head_short = cur["head_sha"][:7]
     if payload["authorship_mode"] == "manual_only":
         revs = payload.get("revisions") or []
-        prior_ai = any(
-            bool(r.get("dev_succeeded"))
-            for r in revs
-            if isinstance(r, dict)
-        ) or _prior_revision_ai_review_exists(revs)
+        prior_ai = any(_prior_revision_has_ai(revision) for revision in revs if isinstance(revision, dict))
         if prior_ai:
             return f"Authorship: manual only at HEAD {head_short}; earlier revisions used AI models (see Provenance revisions)."
         return f"Authorship: manual only (no AI models used; HEAD {head_short})."
