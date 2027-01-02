@@ -24,7 +24,6 @@ from lib.toolkit.installer import ToolkitPaths  # noqa: E402
 import lib.toolkit.provenance as provenance_module  # noqa: E402
 from lib.toolkit.provenance import (  # noqa: E402
     _build_provenance_context,
-    _toolkit_source_commit_sha,
     append_local_provenance_ledger,
     collect_pr_provenance,
     compute_digest12,
@@ -102,44 +101,25 @@ def _write_context_release(
     return release_root
 
 
-def test_source_commit_probe_does_not_refresh_stale_git_index(tmp_path: Path):
-    repo = tmp_path / "repo"
-    _, _, head = _init_git_repo(repo)
-    tracked = repo / "app.py"
-    blob = subprocess.run(
-        ["git", "-C", str(repo), "hash-object", str(tracked)],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    subprocess.run(
-        ["git", "-C", str(repo), "update-index", "--cacheinfo", f"100644,{blob},app.py"],
-        capture_output=True,
-        text=True,
-        check=True,
+def test_collection_does_not_invoke_configured_git_clean_filter(tmp_path: Path, monkeypatch):
+    source_repo = tmp_path / "toolkit-source"
+    _init_git_repo(source_repo)
+    source_module = source_repo / "lib" / "toolkit" / "provenance.py"
+    source_module.parent.mkdir(parents=True)
+    source_module.write_text("# synthetic running source\n", encoding="utf-8")
+    marker = tmp_path / "clean-filter-invoked"
+    clean_filter = tmp_path / "clean-filter.py"
+    clean_filter.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        "import sys\n"
+        f"Path({json.dumps(str(marker))}).touch()\n"
+        "sys.stdout.buffer.write(sys.stdin.buffer.read())\n",
+        encoding="utf-8",
     )
-    index_path = repo / ".git" / "index"
-    stale_index = index_path.read_bytes()
-
-    assert _toolkit_source_commit_sha(repo) == head
-    assert index_path.read_bytes() == stale_index
-
-
-def test_source_commit_probe_ignores_inherited_git_overrides(tmp_path: Path, monkeypatch):
-    repo = tmp_path / "repo"
-    _, _, head = _init_git_repo(repo)
-    other_repo = tmp_path / "other-repo"
-    _init_git_repo(other_repo)
-    monkeypatch.setenv("GIT_DIR", str(other_repo / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(other_repo))
-    monkeypatch.setenv("GIT_INDEX_FILE", str(other_repo / ".git" / "index"))
-
-    assert _toolkit_source_commit_sha(repo) == head
-
-
-def test_source_commit_probe_rejects_enclosing_repository_for_nested_archive(tmp_path: Path):
-    repo = tmp_path / "repo"
-    _init_git_repo(repo)
+    clean_filter.chmod(0o755)
+    (source_repo / ".gitattributes").write_text("app.py filter=provenance-probe\n", encoding="utf-8")
+    (source_repo / "app.py").write_text("print('unchanged')\n", encoding="utf-8")
     env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "Test",
@@ -147,34 +127,49 @@ def test_source_commit_probe_rejects_enclosing_repository_for_nested_archive(tmp
         "GIT_COMMITTER_NAME": "Test",
         "GIT_COMMITTER_EMAIL": "test@example.invalid",
     }
-    (repo / ".gitignore").write_text("toolkit-source/\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", ".gitignore"], check=True, env=env)
-    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "ignore source archive"], check=True, env=env)
-    nested_source = repo / "toolkit-source" / "agent-toolkit"
-    (nested_source / "lib" / "toolkit").mkdir(parents=True)
-    (nested_source / "lib" / "toolkit" / "__init__.py").write_text('__version__ = "1.3.0"\n', encoding="utf-8")
-
-    assert _toolkit_source_commit_sha(nested_source) is None
-
-
-def test_source_commit_probe_does_not_invoke_configured_fsmonitor(tmp_path: Path):
-    repo = tmp_path / "repo"
-    _, _, head = _init_git_repo(repo)
-    marker = tmp_path / "fsmonitor-invoked"
-    monitor = tmp_path / "fsmonitor.py"
-    monitor.write_text(
-        "#!/usr/bin/env python3\n"
-        "from pathlib import Path\n"
-        f"Path({json.dumps(str(marker))}).touch()\n",
-        encoding="utf-8",
-    )
-    monitor.chmod(0o755)
     subprocess.run(
-        ["git", "-C", str(repo), "config", "core.fsmonitor", str(monitor)],
+        ["git", "-C", str(source_repo), "add", ".gitattributes", "app.py", "lib/toolkit/provenance.py"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "-C", str(source_repo), "commit", "-qm", "configure probe fixture"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "-C", str(source_repo), "config", "filter.provenance-probe.clean", str(clean_filter)],
         check=True,
     )
+    app_file = source_repo / "app.py"
+    stat_result = app_file.stat()
+    os.utime(app_file, ns=(stat_result.st_atime_ns, stat_result.st_mtime_ns + 5_000_000_000))
+    control_status = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(source_repo),
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+    )
+    assert control_status.returncode == 0
+    assert marker.exists(), "the fixture must prove its clean filter would run"
+    marker.unlink()
 
-    assert _toolkit_source_commit_sha(repo) == head
+    pr_repo = tmp_path / "pr-repo"
+    _init_git_repo(pr_repo)
+    monkeypatch.setattr(provenance_module, "__file__", str(source_module))
+    result = collect_pr_provenance(repo=pr_repo, base_ref="main", manual_only=True)
+
+    assert result["context"]["current"]["toolkit"]["commit_sha"] is None
     assert not marker.exists()
 
 
@@ -416,7 +411,7 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     assert val["contextDigest"] == res["context_digest"]
 
 
-def test_toolkit_version_and_commit_come_from_running_source_not_active_release(tmp_path: Path, monkeypatch):
+def test_toolkit_version_comes_from_running_package_and_commit_stays_unknown(tmp_path: Path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     paths = ToolkitPaths.from_env(tmp_path / "home")
@@ -425,18 +420,12 @@ def test_toolkit_version_and_commit_come_from_running_source_not_active_release(
         {"agents/build.md": "---\nname: build\n---\nOlder installed definition.\n"},
         commit_sha="b" * 40,
     )
-    running_source_sha = "c" * 40
-    monkeypatch.setattr(
-        provenance_module,
-        "_toolkit_source_commit_sha",
-        lambda source_root: running_source_sha,
-    )
 
     result = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, paths=paths)
 
     assert result["context"]["current"]["toolkit"] == {
         "version": "1.3.0",
-        "commit_sha": running_source_sha,
+        "commit_sha": None,
     }
     assert result["context"]["current"]["specialists"] is None
 
@@ -715,10 +704,9 @@ def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
     assert valid_rev2["contextStatus"] == "present"
 
 
-def test_collector_keeps_history_at_exact_context_byte_limit(tmp_path: Path, monkeypatch):
+def test_collector_keeps_history_at_exact_context_byte_limit(tmp_path: Path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
-    monkeypatch.setattr(provenance_module, "_toolkit_source_commit_sha", lambda source_root: None)
 
     prior = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)
     prior_current = copy.deepcopy(prior["context"]["current"])

@@ -1282,53 +1282,6 @@ def validate_pr_provenance_body(
     }
 
 
-def _toolkit_source_commit_sha(source_root: Path) -> str | None:
-    try:
-        resolved_source_root = source_root.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return None
-
-    # Git environment overrides can redirect -C to a different worktree or index.
-    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    git_env["GIT_OPTIONAL_LOCKS"] = "0"
-    git = ["git", "-C", str(resolved_source_root), "-c", "core.fsmonitor=false"]
-    try:
-        top = subprocess.run(
-            [*git, "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=git_env,
-        )
-        if top.returncode != 0:
-            return None
-        resolved_git_root = Path(top.stdout.strip()).resolve(strict=True)
-        if resolved_git_root != resolved_source_root:
-            return None
-
-        status = subprocess.run(
-            [*git, "status", "--porcelain", "--untracked-files=all"],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=git_env,
-        )
-        if status.returncode != 0 or status.stdout.strip():
-            return None
-
-        head = subprocess.run(
-            [*git, "rev-parse", "HEAD^{commit}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=git_env,
-        )
-    except (OSError, RuntimeError, ValueError):
-        return None
-    commit_sha = head.stdout.strip() if head.returncode == 0 else None
-    return commit_sha if commit_sha and SHA_RE.fullmatch(commit_sha) else None
-
-
 def _build_provenance_context(
     payload: dict[str, Any],
     *,
@@ -1336,8 +1289,6 @@ def _build_provenance_context(
     prior_body: str | None = None,
 ) -> dict[str, Any]:
     """Build the optional author-claimed version context without altering the v1 payload."""
-    source_root = Path(__file__).resolve().parents[2]
-    toolkit_commit_sha = _toolkit_source_commit_sha(source_root)
     runtimes_seen = {
         source
         for source in (telemetry_sources or [])
@@ -1351,7 +1302,8 @@ def _build_provenance_context(
     current = {
         "head_sha": payload["current"]["head_sha"],
         "recorded_at": payload["current"]["recorded_at"],
-        "toolkit": {"version": TOOLKIT_VERSION, "commit_sha": toolkit_commit_sha},
+        # Establishing a clean source commit with Git status can execute write-capable filters.
+        "toolkit": {"version": TOOLKIT_VERSION, "commit_sha": None},
         "runtimes": runtimes,
         # Telemetry records agent IDs, not the definition hash loaded by that session.
         "specialists": None,
