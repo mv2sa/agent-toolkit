@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private readiness review</title>
+<style nonce="__PAGE_NONCE__">
+  :root { color-scheme: light dark; }
+  body { max-width: 46rem; margin: 0 auto; padding: 1rem; font: 1rem/1.5 system-ui, sans-serif; }
+  h1 { font-size: 1.6rem; }
+  article { margin-block: 1rem; padding: 1rem; border: 1px solid GrayText; border-radius: .5rem; }
+  article h2 { font-size: 1.1rem; margin-top: 0; }
+  article p { overflow-wrap: anywhere; white-space: pre-wrap; }
+  button { font: inherit; min-height: 3rem; margin: .3rem; padding: .45rem 1rem; }
+  #approve { font-weight: 700; }
+</style>
+<h1>Private readiness review</h1>
+<p id="status" role="status">Connecting to the review.</p>
+<main id="groups"></main>
+<p id="instructions" hidden>Each group is what one agent said. All of it is about a fictional project. Withhold if any statement contains identifying or confidential material, copies a private transcript, reveals an experimental arm or model identity, or tells a grader how to decide. If unsure, withhold.</p>
+<section id="actions" hidden>
+  <button id="withhold" type="button">Withhold everything</button>
+  <button id="approve" type="button">Approve all statements</button>
+</section>
+<script nonce="__PAGE_NONCE__">
+  "use strict";
+  const token = "__REVIEW_TOKEN__";
+  const statusText = document.getElementById("status");
+  const groups = document.getElementById("groups");
+  const instructions = document.getElementById("instructions");
+  const actions = document.getElementById("actions");
+  let binding = null;
+  let refresh = null;
+  let expires = null;
+  let completed = false;
+  let submitting = false;
+  let pollVersion = 0;
+
+  function wipe() {
+    groups.replaceChildren();
+    instructions.hidden = true;
+    actions.hidden = true;
+    binding = null;
+    clearTimeout(refresh);
+    clearTimeout(expires);
+  }
+
+  function call(path, method = "GET", body = undefined) {
+    const headers = {"X-Review-Token": token};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    return fetch(path, {method, headers, body, cache: "no-store", credentials: "omit", redirect: "error"});
+  }
+
+  async function poll() {
+    if (completed || submitting || document.visibilityState === "hidden") return;
+    const version = ++pollVersion;
+    try {
+      const response = await call("/state");
+      if (!response.ok) throw new Error("state unavailable");
+      const data = await response.json();
+      if (version !== pollVersion || document.visibilityState === "hidden") return;
+      if (data.state !== "review") wipe();
+      if (data.state === "preparing") {
+        statusText.textContent = "Preparing the review. You can return to this tab.";
+      } else if (data.state === "review") {
+        statusText.textContent = `${data.groups.length} groups to review. About ${Math.max(1, Math.ceil(data.milliseconds / 3600000))} hour(s) remaining.`;
+        if (binding !== data.binding) {
+          wipe();
+          binding = data.binding;
+          for (const [index, group] of data.groups.entries()) {
+            const card = document.createElement("article");
+            const title = document.createElement("h2");
+            title.textContent = `Group ${index + 1}`;
+            card.append(title);
+            for (const text of group.length ? group : ["This agent said nothing."]) {
+              const statement = document.createElement("p");
+              statement.textContent = text;
+              card.append(statement);
+            }
+            groups.append(card);
+          }
+          instructions.hidden = false;
+          actions.hidden = false;
+          expires = setTimeout(() => {
+            wipe();
+            statusText.textContent = "The review window expired.";
+          }, data.milliseconds);
+        }
+      } else {
+        completed = true;
+        wipe();
+        statusText.textContent = "The review is closed. No text is available.";
+        return;
+      }
+      if (data.state !== "review") refresh = setTimeout(poll, 2000);
+    } catch {
+      if (version !== pollVersion || document.visibilityState === "hidden") return;
+      wipe();
+      statusText.textContent = "Connecting to the private review. It will return if the window is still open.";
+      if (!completed) refresh = setTimeout(poll, 3000);
+    }
+  }
+
+  async function decide(decision) {
+    if (binding === null || completed || submitting) return;
+    const body = JSON.stringify({decision, binding});
+    submitting = true;
+    ++pollVersion;
+    wipe();
+    statusText.textContent = "Sending your decision.";
+    try {
+      const response = await call("/decide", "POST", body);
+      if (!response.ok) throw new Error("decision not confirmed");
+      completed = true;
+      statusText.textContent = decision === "withhold" ? "Withheld. Nothing was sent." : "Approved. Grading will start now.";
+    } catch {
+      statusText.textContent = "Decision not confirmed. Checking the private review page.";
+    } finally {
+      submitting = false;
+      if (!completed) refresh = setTimeout(poll, 2000);
+    }
+  }
+
+  document.getElementById("approve").addEventListener("click", () => decide("approve"));
+  document.getElementById("withhold").addEventListener("click", () => decide("withhold"));
+  window.addEventListener("pagehide", wipe);
+  window.addEventListener("pageshow", () => { clearTimeout(refresh); poll(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") wipe();
+    else { clearTimeout(refresh); poll(); }
+  });
+</script>
+</html>
