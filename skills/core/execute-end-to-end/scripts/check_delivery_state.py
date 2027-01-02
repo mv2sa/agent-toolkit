@@ -279,6 +279,8 @@ def _split_advisory(
             raise ValueError(f"git {args[0]} did not return a unique commit")
         return oid.decode("ascii")
 
+    if _comparison_git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise ValueError("history is shallow, so the merge base may be wrong; fetch the full history")
     target = revision("rev-parse", "--verify", f"{base_ref}^{{commit}}")
     head = revision("rev-parse", "--verify", "HEAD^{commit}")
     base = revision("merge-base", "--all", target, head)
@@ -295,7 +297,9 @@ def _split_advisory(
         old, new = changes[path]
         before, after = (_recorded_content(repo, *side) for side in (old, new))
         if b"\0" in before + after:
-            return None
+            # Text that becomes binary, or the reverse, still counts its lines.
+            removed, added = (0 if b"\0" in content else _line_count(content) for content in (before, after))
+            return (added, removed) if added or removed else None
         if before == after:
             return 0, 0
         if not before or not after or GITLINK in (old[0], new[0]):

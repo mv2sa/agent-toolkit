@@ -1879,6 +1879,29 @@ def test_check_delivery_state_counts_a_hidden_file_replaced_by_a_directory(tmp_p
     assert (tmp_path / ".git/index").read_bytes() == index
 
 
+def test_check_delivery_state_counts_text_that_becomes_binary_and_the_reverse(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "a.txt").write_bytes(b"line\n" * 5000)
+    (tmp_path / "b.txt").write_bytes(b"\0\n" * 50)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "before")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "a.txt").write_bytes(b"\0\n" * 50)
+    (tmp_path / "b.txt").write_bytes(b"line\n" * 70)
+    _git(tmp_path, "commit", "-am", "swap")
+    size = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (size["additions"], size["deletions"], size["binary_files"]) == (70, 5000, 0)
+
+
+def test_check_delivery_state_refuses_shallow_history(tmp_path):
+    source = tmp_path / "source"
+    _init_disposable_repo(source)
+    _git(source, "commit", "--allow-empty", "-m", "second")
+    _git(tmp_path, "clone", "--depth", "1", source.as_uri(), "shallow")
+    state = _delivery_cli(tmp_path / "shallow", "--base-ref", "HEAD", expected=2)
+    assert "history is shallow" in state["errors"][0] and "split_advisory" not in state
+
+
 def test_check_delivery_state_base_errors_and_secret_scan(tmp_path):
     _init_disposable_repo(tmp_path)
     assert "split_advisory" not in _delivery_cli(tmp_path)
