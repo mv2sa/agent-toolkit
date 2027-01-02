@@ -16,7 +16,14 @@ MAX_REQUEST_BYTES = 512 * 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_INPUT_TOKENS = 922_000
 MAX_OUTPUT_TOKENS = 16_384
-STRUCTURED_TOOLS = {"glob", "grep", "patch", "read", "skill"} | TOOL_NAMES
+
+
+def edit_tools(model):
+    """OpenCode gives GPT models one patch tool and every other model edit and write."""
+    return {"patch"} if "gpt-" in model and "gpt-4" not in model and "oss" not in model else {"edit", "write"}
+
+
+STRUCTURED_TOOLS = {"glob", "grep", "read", "skill"} | edit_tools(MODEL) | TOOL_NAMES
 UNADVERTISED_STOCK_TOOLS = {"opencode_worktree_remove"}
 OUTPUT_INSTRUCTION = Path(__file__).with_name("public-output.md").read_text(encoding="ascii").strip()
 HTTP_REASONS = {
@@ -46,6 +53,7 @@ class ResponseReason(StrEnum):
     INCOMPLETE = "response_incomplete"
     OUTPUT_LIMIT = "response_incomplete_output_limit"
     CONTENT_FILTER = "response_incomplete_content_filter"
+    MALFORMED_CALL = "response_malformed_tool_call"
     NO_COMPLETION = "response_completion_missing"
     ENVELOPE = "completion_envelope"
     EVENT_INDEX = "response_event_index"
@@ -133,6 +141,27 @@ class RequestStop(ValueError):
         super().__init__(self.reason.value)
 
 
+def check_tool_names(names, allowed):
+    """The agent must offer exactly the study's tools, plus stock ones the broker removes."""
+    if allowed is not None and (not allowed <= set(names) or not set(names) <= allowed | UNADVERTISED_STOCK_TOOLS
+                                or len(set(names)) != len(names)):
+        raise RequestStop(RequestReason.TOOLS)
+
+
+def offered_tools(tools, allowed):
+    return tools if allowed is None else [tool for tool in tools if tool["name"] in allowed]
+
+
+def reported_cost(usage):
+    """OpenRouter and OpenCode Zen also say what a request cost."""
+    cost = usage.get("cost")
+    if cost is None:
+        return {}
+    if type(cost) not in (int, Decimal) or cost < 0:
+        raise ResponseStop(ResponseReason.USAGE)
+    return {"reported_usd": str(cost)}
+
+
 def unique_keys(items):
     result = dict(items)
     if len(result) != len(items):
@@ -150,6 +179,26 @@ def unpack(raw):
                           parse_constant=reject_constant)
     except InvalidOperation:
         raise ValueError("invalid JSON number") from None
+
+
+def sse_frames(raw):
+    """Split a whole event stream into the labels and data of each event."""
+    if not 0 < len(raw) <= MAX_RESPONSE_BYTES:
+        raise ResponseStop(ResponseReason.SIZE)
+    try:
+        content = raw.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise ResponseStop(ResponseReason.UTF8) from None
+    if "\r" in content or not content.endswith("\n\n"):
+        raise ResponseStop(ResponseReason.SSE_FRAMING)
+    for frame in content.split("\n\n"):
+        lines = [line for line in frame.split("\n") if line and not line.startswith(":")]
+        if not lines:
+            continue
+        if any(not line.startswith(("event:", "data:")) for line in lines):
+            raise ResponseStop(ResponseReason.SSE_FRAMING)
+        yield ([line[6:].removeprefix(" ") for line in lines if line.startswith("event:")],
+               "\n".join(line[5:].removeprefix(" ") for line in lines if line.startswith("data:")))
 
 
 def exact_json(left, right):

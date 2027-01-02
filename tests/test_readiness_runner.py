@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 RUNNER = Path(__file__).resolve().parents[1] / "benchmarks" / "readiness"
-NAMES = ("gate", "readiness_git", "run", "study", "outcomes", "scoring", "normalize")
+NAMES = ("gate", "readiness_git", "run", "study", "outcomes", "scoring", "normalize", "preflight")
 
 
 @pytest.fixture(scope="module")
@@ -236,7 +236,14 @@ def test_projects_are_rebuilt_exactly_as_in_the_study(builder, tmp_path):
     (("grader", "cap_usd"), "Infinity"),
     (("agent", "cap_usd"), "0"),
     (("agent", "cap_usd"), 5),
+    (("agent", "provider"), "a-provider-without-an-address"),
+    (("agent", "provider"), ["azure"]),
+    (("agent", "provider"), "google"),
+    (("agent", "provider"), "openrouter"),
+    (("agent", "upstream"), "openai"),
     (("agent", "model"), "a-model-without-a-price"),
+    (("agent", "model"), "gpt-6.1-terra"),
+    (("agent", "model"), ["gpt-6-luna"]),
     (("agent", "usd_per_million"), {"input": "0.01", "output": "0.01"}),
     (("grader", "usd_per_million"), {"input": "0.01", "output": "0.01"}),
     (("agent", "effort"), "high; true"),
@@ -285,15 +292,88 @@ def test_a_sealed_release_supplies_every_grader_name_the_runner_reads(tmp_path):
     assert result.returncode and "not the one that passed qualification" in result.stderr and "ran" not in result.stdout
 
 
-@pytest.mark.parametrize("model, effort, limit", [("gpt-6.2-sol", "medium", "0.25"), ("gpt-6-luna", "low", "0.01")])
-def test_request_broker_suite_follows_the_settings(tmp_path, model, effort, limit):
-    shutil.copytree(RUNNER / "runtime", tmp_path / "runtime", ignore=shutil.ignore_patterns("__pycache__"))
+def configure(folder, **agent):
+    """A copy of the runner's shared code whose settings name another agent."""
+    shutil.copytree(RUNNER / "runtime", folder / "runtime", ignore=shutil.ignore_patterns("__pycache__"))
     settings = json.loads((RUNNER / "settings.json").read_text())
-    settings["agent"].update(model=model, serves_as=model, effort=effort, cap_usd=limit)
-    (tmp_path / "settings.json").write_text(json.dumps(settings))
-    result = subprocess.run([sys.executable, "-B", "test_gate.py"], cwd=tmp_path / "runtime",
+    settings["agent"].update(agent, serves_as=agent["model"])
+    (folder / "settings.json").write_text(json.dumps(settings))
+    return folder / "runtime"
+
+
+@pytest.mark.parametrize("suite, agent", [
+    ("test_gate.py", {"model": "gpt-6.2-sol", "effort": "medium", "cap_usd": "0.25"}),
+    ("test_gate.py", {"model": "gpt-6-luna", "effort": "low", "cap_usd": "0.01"}),
+    ("test_gate.py", {"provider": "openai", "model": "gpt-6.1-terra"}),
+    ("test_gate.py", {"provider": "openrouter", "model": "openai/gpt-6-luna", "upstream": "openai"}),
+    ("test_gate.py", {"provider": "openrouter", "model": "google/gemini-3.5-flash-lite", "upstream": "google-vertex/global"}),
+    ("test_gate.py", {"provider": "opencode", "model": "gpt-6-luna"}),
+    ("test_gemini_format.py", {"provider": "google", "model": "gemini-3.8-flash"}),
+    ("test_gemini_format.py", {"provider": "opencode", "model": "gemini-3.5-flash-lite", "effort": "low"}),
+])
+def test_request_broker_suite_follows_the_settings(tmp_path, suite, agent):
+    result = subprocess.run([sys.executable, "-B", suite], cwd=configure(tmp_path, **agent),
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+@pytest.mark.parametrize("agent, mode, secrets, address", [
+    ({"model": "gpt-6-luna"}, "practice", ["AZURE_API_KEY", "AZURE_RESOURCE_NAME"], "https://fixture.openai.azure.com/openai/v1/responses"),
+    ({"provider": "openai", "model": "gpt-6-luna"}, "practice", ["OPENAI_API_KEY"], "https://api.openai.com/v1/responses"),
+    ({"provider": "openai", "model": "gpt-6-luna"}, "study", ["AZURE_API_KEY", "AZURE_RESOURCE_NAME", "OPENAI_API_KEY"],
+     "https://api.openai.com/v1/responses"),
+    ({"provider": "google", "model": "gemini-3.5-flash-lite"}, "qualification", ["GEMINI_API_KEY"],
+     "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"),
+    ({"provider": "openrouter", "model": "openai/gpt-6-luna", "upstream": "openai"}, "practice", ["OPENROUTER_API_KEY"],
+     "https://openrouter.ai/api/v1/responses"),
+    ({"provider": "opencode", "model": "gpt-6-luna"}, "practice", ["OPENCODE_API_KEY"], "https://opencode.ai/inference/openai/v1/responses"),
+    ({"provider": "opencode", "model": "gemini-3.5-flash-lite"}, "practice", ["OPENCODE_API_KEY"],
+     "https://opencode.ai/inference/google/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"),
+])
+def test_each_provider_gets_only_its_own_address_and_key(tmp_path, agent, mode, secrets, address):
+    configure(tmp_path, **agent)
+    for path in [*RUNNER.glob("*.py"), RUNNER / "grader"]:
+        (tmp_path / path.name).symlink_to(path)
+    program = f"""if True:
+        import json, sys
+        sys.path[:0] = [".", "runtime", "grader"]
+        import run
+        from preflight import agent_route, needed_secrets
+        names = sorted(needed_secrets({mode!r}))
+        keys = dict.fromkeys(names, "fixture")
+        assert set(names) <= set(run.SECRETS)
+        print(json.dumps([names, *agent_route(keys)]))
+        for bad in ("", "two words", "line\\n", "k\u00e9y"):
+            try:
+                agent_route({{**keys, names[0]: bad, names[-1]: bad}})
+            except ValueError as error:
+                assert not bad.strip() or bad not in str(error)
+            else:
+                raise AssertionError(bad)
+    """
+    result = subprocess.run([sys.executable, "-B", "-c", program], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert json.loads(result.stdout) == [secrets, address, "fixture"]
+
+
+def test_a_launch_without_its_key_stops_before_it_leaves_a_trace(runner, tmp_path, monkeypatch):
+    monkeypatch.setattr(runner["run"], "RUNS", tmp_path / "runs")
+    with pytest.raises(ValueError, match="^missing AZURE_API_KEY$"):
+        runner["run"].start("study", "pin", {"AZURE_RESOURCE_NAME": "fixture", "OPENAI_API_KEY": "fixture"})
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("provider, limits, outcome", [
+    ("azure", {}, "rate_headers_unavailable"),
+    ("google", {}, "rate_headroom_unreported"),
+    ("google", {"limit_tokens": 9, "remaining_tokens": 9, "limit_requests": 9, "remaining_requests": 9}, "rate_headroom_insufficient"),
+    ("openai", {"limit_tokens": 10**6, "remaining_tokens": 10**6, "limit_requests": 9, "remaining_requests": 9}, "rate_headroom_attested"),
+])
+def test_only_azure_must_say_how_much_is_left(runner, monkeypatch, provider, limits, outcome):
+    preflight = runner["preflight"]
+    monkeypatch.setitem(preflight.AGENT, "provider", provider)
+    assert preflight.assess(limits) == outcome
+    assert (outcome in preflight.PASSED) == (outcome in ("rate_headroom_attested", "rate_headroom_unreported"))
 
 
 def test_every_launch_keeps_the_first_deployment(runner, tmp_path):
@@ -353,16 +433,24 @@ def test_a_program_replaced_during_the_copy_is_refused(builder, tmp_path, monkey
         builder.copy_program(tmp_path / "rg", tmp_path / "release/rg", good)
 
 
-def test_the_agent_model_comes_only_from_settings(runner, monkeypatch):
-    stage = sys.modules["stage_inputs"]
-    monkeypatch.setattr(stage, "AGENT", {"model": "another-model", "effort": "medium"})
-    config = json.loads(stage.slot_config("R5"))
-    assert config["model"] == "canary-azure/another-model#medium"
-    (name, entry), = config["providers"]["canary-azure"]["models"].items()
-    assert name == "another-model" and entry["capabilities"]["reasoning"]["effort"] == ["medium"]
-    assert entry["variants"][0]["id"] == entry["variants"][0]["body"]["reasoning"]["effort"] == "medium"
+def test_the_agent_model_comes_only_from_settings(runner, tmp_path):
+    agents = ({"provider": "openrouter", "model": "openai/gpt-6-luna", "upstream": "openai", "effort": "medium"},
+              {"provider": "google", "model": "gemini-3.5-flash-lite", "effort": "low"})
+    for number, agent in enumerate(agents):
+        program = "import json, stage_inputs; print(json.dumps([json.loads(stage_inputs.slot_config(task)) for task in ('R2', 'R5')]))"
+        result = subprocess.run([sys.executable, "-B", "-c", program], cwd=configure(tmp_path / str(number), **agent),
+                                capture_output=True, text=True, check=True)
+        for config in json.loads(result.stdout):
+            client = f"canary-{agent['provider']}"
+            assert config["model"] == f"{client}/{agent['model']}#{agent['effort']}"
+            (name, provider), = config["providers"].items()
+            (model, entry), = provider["models"].items()
+            assert (name, model, entry["capabilities"]["reasoning"]["effort"]) == (client, agent["model"], [agent["effort"]])
+            assert entry["variants"][0]["id"] == agent["effort"] and json.dumps(entry["variants"][0]["body"]).count(f'"{agent["effort"]}"') == 1
+            assert [rule["effect"] for rule in config["policies"] if rule["resource"] == client] == ["allow"]
+            assert not any(word in json.dumps(config) for word in ("PROVIDER", "MODEL", "EFFORT", "PACKAGE"))
     named = [path.name for path in RUNNER.rglob("*.py") if "grader" not in path.parts and "gpt-6-luna" in path.read_text()]
-    assert named == ["settings.py"]  # Only the price list names a model.
+    assert named == ["providers.py"]  # Only the price list names a model.
     grader = (RUNNER / "grader/azure_preflight.py").read_text()
     assert f'DEPLOYMENT = "{sys.modules["settings"].GRADER_MODEL}"' in grader
 

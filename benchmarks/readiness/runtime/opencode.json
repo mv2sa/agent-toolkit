@@ -1,5 +1,5 @@
 {
-  "model": "canary-azure/MODEL#EFFORT",
+  "model": "PROVIDER/MODEL#EFFORT",
   "shell": "/bench/bash",
   "instructions": ["/bench/public-output.md"],
   "agents": {
@@ -9,14 +9,9 @@
     "general": { "disabled": true }
   },
   "providers": {
-    "canary-azure": {
-      "package": "@opencode/ai/providers/openai-compatible/responses",
-      "settings": {
-        "baseURL": "http://127.0.0.1:18080/openai/v1",
-        "apiKey": "local-bridge-no-credential",
-        "transport": "http",
-        "encoding": "none"
-      },
+    "PROVIDER": {
+      "package": "PACKAGE",
+      "settings": {},
       "models": {
         "MODEL": {
           "capabilities": { "tools": true, "reasoning": { "supported": true, "effort": ["EFFORT"] } },
@@ -24,11 +19,7 @@
           "variants": [
             {
               "id": "EFFORT",
-              "body": {
-                "reasoning": { "effort": "EFFORT" },
-                "max_output_tokens": 16384,
-                "store": false
-              }
+              "body": {}
             }
           ]
         }
@@ -60,7 +51,7 @@
   ],
   "policies": [
     { "action": "provider.use", "resource": "*", "effect": "deny" },
-    { "action": "provider.use", "resource": "canary-azure", "effect": "allow" },
+    { "action": "provider.use", "resource": "PROVIDER", "effect": "allow" },
     { "action": "mcp.use", "resource": "*", "effect": "deny" },
     { "action": "mcp.use", "resource": "readiness", "effect": "allow" },
     { "action": "plugin.use", "resource": "*", "effect": "deny" },

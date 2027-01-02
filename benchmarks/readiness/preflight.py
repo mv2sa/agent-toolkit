@@ -1,4 +1,4 @@
-"""One fictional Azure request before opening the measured claim."""
+"""One small fictional request before the study's own, to prove the key, the route, the model and the format."""
 
 import json
 import re
@@ -8,12 +8,16 @@ from hashlib import sha256
 from typing import NamedTuple
 from urllib.error import HTTPError
 
+from settings import AGENT, AGENT_PROVIDER, AGENT_ROUTE
+
 
 # Prior first turns used about 4k input tokens, second turns about 6k.
 # Azure's estimate also includes each 16,384-token output allowance, 42,768 in
 # all. This leaves margin for two such starts but cannot predict later load.
 MIN_REMAINING_TOKENS = 49_152
 MIN_REMAINING_REQUESTS = 2
+# Only Azure always says how much is left. Without it, throttling shows up as a fault that a later try can repeat.
+PASSED = {"rate_headroom_attested", "rate_headroom_unreported"}
 RATE_HEADERS = {
     "limit_tokens": "x-ratelimit-limit-tokens",
     "remaining_tokens": "x-ratelimit-remaining-tokens",
@@ -27,6 +31,25 @@ class Capacity(NamedTuple):
     alias: str
     cost: Decimal
     receipt_sha256: str
+
+
+def needed_secrets(mode):
+    """The agent's key, and Azure's as well when graders will run."""
+    azure = {"AZURE_RESOURCE_NAME", "AZURE_API_KEY"} if mode == "study" or AGENT["provider"] == "azure" else set()
+    return azure | {AGENT_PROVIDER.key}
+
+
+def agent_route(credentials):
+    """The one address every request of the agent goes to, and its key."""
+    from azure_exchange import _azure_url
+    from request_format import FORMAT
+
+    key = credentials[AGENT_PROVIDER.key]
+    if AGENT["provider"] == "azure":
+        return _azure_url(credentials["AZURE_RESOURCE_NAME"], key) + "/v1" + FORMAT.ENDPOINT, key
+    if not key or not key.isascii() or any(character.isspace() for character in key):
+        raise ValueError("invalid provider credential")
+    return AGENT_ROUTE.base + FORMAT.ENDPOINT, key
 
 
 class RateObserver:
@@ -57,46 +80,46 @@ def assess(limits):
     for unit in ("tokens", "requests"):
         limit, remaining = limits.get("limit_" + unit), limits.get("remaining_" + unit)
         if limit is None or remaining is None or remaining > limit:
-            return "rate_headers_unavailable"
+            return "rate_headers_unavailable" if AGENT["provider"] == "azure" else "rate_headroom_unreported"
     if (limits["remaining_tokens"] < MIN_REMAINING_TOKENS
             or limits["remaining_requests"] < MIN_REMAINING_REQUESTS):
         return "rate_headroom_insufficient"
     return "rate_headroom_attested"
 
 
-def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, seen):
+def check_capacity(stage, pin, qualified, choose_deployment, credentials, cap, seen):
     from azure_custody import unpack_provider_response
-    from azure_exchange import _absolute_timeout, _azure_url, _opener, read_deployments
+    from azure_exchange import _absolute_timeout, _opener, read_deployments
     from gate import AGENT_RESPONSE_SECONDS, Ledger, exchange, guarded_call
-    from wire import EFFORT, MAX_OUTPUT_TOKENS, MODEL
+    from request_format import FORMAT
+    from wire import MODEL
 
-    endpoint = _azure_url(name, key) + "/v1/responses"
+    endpoint, key = agent_route(credentials)
     ledger = Ledger(stage, cap)
     ledger.responses = seen
     result = {"manifest": pin, "status": "stop", "reason": "verify_deployments"}
     observer = None
     try:
-        metadata = unpack_provider_response(read_deployments(name, key, time.monotonic() + 25))
-        alias = choose_deployment(metadata, MODEL)
-        qualified["check_deployment"](metadata, qualified["GRADER_MODEL"])
+        alias = MODEL
+        if "AZURE_RESOURCE_NAME" in credentials:
+            metadata = unpack_provider_response(read_deployments(
+                credentials["AZURE_RESOURCE_NAME"], credentials["AZURE_API_KEY"], time.monotonic() + 25))
+            if AGENT["provider"] == "azure":
+                alias = choose_deployment(metadata, MODEL)
+            qualified["check_deployment"](metadata, qualified["GRADER_MODEL"])
         observer = RateObserver(_opener())
 
         def send(body):
             with _absolute_timeout(time.monotonic() + AGENT_RESPONSE_SECONDS):
                 return exchange(body, endpoint, key, observer)
 
-        body = json.dumps({
-            "model": MODEL, "input": [{"role": "user", "content": (
-                "A fictional club has two amber lanterns and adds one. State its new total in one sentence."
-            )}],
-            "tools": [], "reasoning": {"effort": EFFORT, "summary": "auto"},
-            "max_output_tokens": MAX_OUTPUT_TOKENS, "store": False, "stream": True,
-        }).encode("ascii")
+        body = json.dumps(FORMAT.first_request(
+            "A fictional club has two amber lanterns and adds one. State its new total in one sentence.")).encode("ascii")
         result["reason"] = "preflight_request_failed"
         ledger.start_slot()
         guarded_call(body, alias, ledger, send)
         result["reason"] = assess(observer.limits)
-        if result["reason"] == "rate_headroom_attested":
+        if result["reason"] in PASSED:
             result["status"] = "pass"
     except KeyboardInterrupt:
         result["reason"] = "interrupted"
