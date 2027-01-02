@@ -68,7 +68,9 @@ hypothesis is supported. Published cases can serve as fixed regressions.
 - Source `b90e5ce1ae14aa4fa9a14d7b5465f2aa27543f79`, Python `3.12.13`,
   launch pin `547f1fb3db6288ee753b81cc47c207d9ecd4d3bb59331d0c1ad047e7bb378b73`.
   All 20 source files matched the committed revision. See the [runner
-  instructions](../../delivery_pilot/README.md) for the frozen build.
+  instructions](../../delivery_pilot/README.md) for the frozen build. Archive
+  the recorded source commit for this run. The later broker module layout
+  is covered by offline tests and was not used for this launch.
 - `python3 -IB "$runner" live "$RUN" "$PIN"`, via private credentials, exited
   1 with the reported stop. `python3 -IB "$runner" audit "$RUN" "$PIN"`,
   without credentials, reproduced it and exited 1. The claim is closed.

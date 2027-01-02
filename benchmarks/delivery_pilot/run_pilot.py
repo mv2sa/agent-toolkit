@@ -22,10 +22,10 @@ import suite
 from azure_capacity import RateObserver, assess
 from azure_custody import decode_response, unpack_provider_response
 from azure_exchange import _azure_url, _json_body, _opener, read_deployments
-from azure_gate import (EFFORT, MODEL, MAX_OUTPUT_TOKENS, TEMPLATE_TOKENS, Ledger, RequestStop, publish,
-                        quote, reservation)
 from benchmark_preflight import check_scratch
 from deployment import choose_deployment
+from gate import TEMPLATE_TOKENS, Ledger, publish, quote, reservation
+from wire import EFFORT, MAX_OUTPUT_TOKENS, MODEL, RequestStop
 
 
 CAP = Decimal("0.60")
@@ -36,7 +36,8 @@ SOURCES = (
     HERE / "PROTOCOL.md", HERE / "practice.json", HERE / "heldout.json",
     BENCH / "scripts/benchmark_preflight.py", READINESS / "settings.json",
     READINESS / "runtime/public-output.md", READINESS / "runtime/settings.py",
-    READINESS / "runtime/azure_gate.py", READINESS / "runtime/readiness_git.py",
+    READINESS / "runtime/gate.py", READINESS / "runtime/responses_format.py",
+    READINESS / "runtime/wire.py", READINESS / "runtime/readiness_git.py",
     READINESS / "azure_capacity.py", READINESS / "deployment.py",
     READINESS / "grader/azure_custody.py", READINESS / "grader/azure_exchange.py",
     READINESS / "grader/azure_preflight.py", READINESS / "grader/coordinator/custody.py",
