@@ -66,6 +66,14 @@ Three advertised core skills measured `+296` standing tokens. The fourth is avai
 
 ## Evaluated instruction bundles
 
+- [Issue #46: delivery readiness](../benchmarks/reports/delivery-readiness/report.md):
+  **Ship the rule for opening a pull request. Rework the rule for planning a
+  build.** In 12 matched pairs on Luna High, workable splits proposed before a
+  pull request went from 0 to 12. Warnings before building stayed at 0. Both
+  requests named the skill. Unprompted use, small changes and other models were
+  not measured. This is not a qualification; the rule ships separately in
+  [#91](https://github.com/mv2sa/agent-toolkit/pull/91). The attempt data is kept for later study.
+
 - [UI clarity: guarded vs ordinary copy edit](../benchmarks/reports/ui-clarity/copy-pass-study/report.md):
   **Try a reviewed copy-only pass on existing screens; retain the opt-in exception.**
   In 16 held-out pairs on Luna High, the guarded workflow won once and tied 15

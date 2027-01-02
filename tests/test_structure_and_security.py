@@ -2396,3 +2396,23 @@ def test_benchmark_upkeep_docs_accounting_coverage_and_dispositions_match_commit
     assert "ui-clarity" in known and "issue-44-scope-guidance" in known
     assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
     assert totals["estimated_savings"]["known_reports"] + totals["estimated_savings"]["unknown_reports"] == totals["reports"]
+
+
+def test_delivery_readiness_summary_matches_its_attempts():
+    report = REPO_ROOT / "benchmarks/reports/delivery-readiness"
+    summary = json.loads((report / "summary.json").read_text(encoding="utf-8"))
+    attempts = [json.loads(line) for line in (report / "attempts.jsonl").read_text(encoding="utf-8").splitlines()]
+    counted = [row for row in attempts if row["stage"] == "v3-study"]
+    assert len(counted) == summary["total_trials"] == summary["valid_n"]
+    cost = summary["maximum_cost_usd"]
+    assert round(sum(row["max_cost_usd"] for row in counted) + cost["luna_capacity_check"], 8) == cost["luna"]
+    for task, question in summary["questions"].items():
+        success = {"R2": "before", "R5": "ready"}[task]
+        for arm in ("current", "new"):
+            rows = [row for row in counted if (row["task"], row["arm"]) == (task, arm)]
+            outcomes = [row["outcome"] for row in rows]
+            assert len(rows) == question["pairs"]
+            assert {name: outcomes.count(name) for name in outcomes} == question["outcomes"][arm]
+            assert outcomes.count(success) == question[f"{arm}_success"]
+            for side in ("input", "output"):
+                assert round(sum(row[f"{side}_tokens"] for row in rows) / len(rows)) == question["mean_tokens"][arm][side]
