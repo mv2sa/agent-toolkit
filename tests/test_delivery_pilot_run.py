@@ -144,11 +144,22 @@ def rehearsal(pilot, monkeypatch):
                     if fault in {"overrun", "overrun-meter", "overrun-status"}:
                         usage.update(input_tokens=80_000, total_tokens=80_040)
                 response_type = ShortJsonResponse if fault == "short" and len(queries) == 2 else Response
-                return response_type({"id": identifier, "model": pilot.MODEL, "status": "completed",
-                                      "reasoning": {"effort": pilot.EFFORT}, "usage": usage,
-                                      "output": [{"type": "message", "role": "assistant", "status": "completed",
-                                                  "content": [{"type": "output_text", "text": raw}]}]},
-                                     headers=not (fault == "headers" and len(queries) == 2))
+                envelope = {"id": identifier, "model": pilot.MODEL, "status": "completed",
+                            "reasoning": {"effort": pilot.EFFORT}, "usage": usage,
+                            "output": [{"type": "message", "role": "assistant", "status": "completed",
+                                        "content": [{"type": "output_text", "text": raw}]}]}
+                if len(queries) == 2:
+                    changes = {"wrong-model": {"model": "private-model"},
+                               "incomplete": {"status": "incomplete", "error": "private-error"},
+                               "missing-id": {"id": " "}, "missing-output": {"output": []},
+                               "stored": {"store": True, "conversation": "private-conversation"},
+                               "bad-shape": {"reasoning": []}}
+                    envelope.update(changes.get(fault, {}))
+                    if fault == "malformed-json":
+                        return Response(b'{"private-field":NaN}')
+                    if fault == "bad-utf8":
+                        return Response(b'\xff')
+                return response_type(envelope, headers=not (fault == "headers" and len(queries) == 2))
 
         monkeypatch.setattr(pilot, "_opener", lambda: FakeAzure())
         failing_records = {"practice-record": "practice.json", "overrun-meter": "1.2.meter",
@@ -172,6 +183,57 @@ def rehearsal(pilot, monkeypatch):
         return queries, route
 
     return exercise
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("malformed-json", "receipt_json"), ("bad-utf8", "receipt_json"),
+    ("wrong-model", "receipt_model"), ("incomplete", "receipt_settings"),
+    ("missing-id", "receipt_identity"), ("missing-output", "receipt_output"),
+    ("usage", "receipt_usage"), ("duplicate", "receipt_replay"),
+    ("stored", "receipt_context"), ("bad-shape", "other_response_validation"),
+])
+def test_receipt_diagnostics_preserve_reservation(pilot, rehearsal, tmp_path, fault, reason):
+    root = tmp_path / "private"
+    queries, route = rehearsal(root, fault)
+    folder = root / "claims"
+    claim = pilot.read(folder / "1.2.claim")
+    expected = {"status": "unreconciled", "reason": reason, **claim}
+    assert pilot.read(folder / "1.2.status") == expected
+    assert not (folder / "1.2.reply").exists()
+    assert not (folder / "practice.json").exists()
+    report = pilot.audit(root, "test-pin")
+    assert not report["complete"] and report["stop_reason"] == "provider_receipt"
+    assert report["requests_claimed"] == 2 and report["requests_priced"] == 1
+    slot = report["slots"][0]
+    assert slot["status"] == "invalid" and slot["result"] is None
+    assert slot["attempts"][1]["reason"] == reason
+    assert Decimal(report["charge_or_reservation_usd"]) == pilot.quote(60, 40) + Decimal(claim["maximum_usd"])
+    assert "private-" not in json.dumps(report)
+    with pytest.raises(FileExistsError):
+        pilot.run(root, "test-pin", route)
+    assert len(queries) == 2
+
+
+def test_audit_accepts_legacy_provider_receipt(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    rehearsal(root, "usage")
+    status = root / "claims" / "1.2.status"
+    legacy = {**pilot.read(status), "reason": "other_response_validation"}
+    status.write_bytes(pilot.suite.encode(legacy))
+    report = pilot.audit(root, "test-pin")
+    assert not report["complete"] and report["stop_reason"] == "provider_receipt"
+    assert report["slots"][0]["attempts"][1]["reason"] == "other_response_validation"
+    assert Decimal(report["charge_or_reservation_usd"]) == pilot.quote(60, 40) + Decimal(legacy["maximum_usd"])
+
+
+def test_empty_receipt_keeps_claim_unreconciled(pilot, tmp_path):
+    ledger = pilot.DurableLedger(tmp_path / "claims", pilot.CAP)
+    ledger.start_slot()
+    body = b"{}"
+    with pytest.raises(pilot.suite.Invalid, match="^provider_receipt$"):
+        pilot.call(ledger, body, pilot.MODEL, lambda _: b"")
+    assert ledger.stopped and ledger.cost == pilot.reservation(len(body))
+    assert pilot.read(ledger.claims / "1.1.status")["reason"] == "receipt_size"
 
 
 def test_serial_live_shape_rescores_and_refuses_replay(pilot, rehearsal, tmp_path):
