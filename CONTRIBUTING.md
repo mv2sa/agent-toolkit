@@ -79,11 +79,11 @@ Use the least expensive model that can do the task and answer the question. One 
 
 Use the runner that fits the task. With Harbor, pass `--strict`. Any other runner needs an independent review and must refuse to qualify a result when:
 
-- a planned trial is missing, duplicated or unpaired, or ran a different task, version or model than planned;
+- the trials do not match the plan exactly: one is missing, duplicated, unpaired or extra, or ran a different task, version or model than planned;
 - usage is missing, or a model that was used has no known price;
 - a trial saw the answer, the scoring rules or the other version's instructions.
 
-Count failed and invalid trials; never drop them. The runner's offline tests must include a missing trial and usage without a price, and both must be refused.
+Count failed and invalid trials; never drop them. The runner's offline tests must show that it refuses a missing trial, an extra matched pair and usage without a price.
 
 ### New Skills
 1. **Approved GitHub Issue** using `.github/ISSUE_TEMPLATE/new-skill-proposal.yml` with explicit success criteria and benchmark targets.
