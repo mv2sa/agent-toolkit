@@ -48,3 +48,38 @@ Evidence: OpenCode 2.4.4's metadata API confirmed the active ID, exact directory
 model selection and session-wide counters without any provider request or
 message export. The scope, role, retry, replay and usage checks for the receipt
 are offline fixtures. This does not verify a deployed OpenCode receipt producer.
+
+## Antigravity CLI (`agy`)
+
+| Evidence | Source and limit |
+| --- | --- |
+| Identity and lifecycle | Native hooks expose `conversationId` and `rootConversationId`; headless events expose conversation and step IDs. IDs persist through resume. `result.status` is the turn's outcome, not the status of every model invocation. |
+| Requested vs. observed route | Headless `init.model` is an override. A matched invocation hook can report `modelName`; the headless response step does not report a provider or backend effort. Neither can be inferred from the client name or model slug. |
+| Worktree and revision | `init.cwd` and hook workspace paths identify directories. Neither the CLI's conversation metadata nor the documented step events bind an exact Git commit. |
+| Reviewer roles | Use an explicit runtime agent and parent relationship when available. A reviewer-only conversation might have developed earlier revisions, so independence, review scope and coverage stay unknown. |
+| Usage | `step_update.usage` is per step. Headless `result.usage` is cumulative across turns, including resumed turns. Cache-write counts and output with nonzero or unknown thinking stay unknown when their accounting is not exposed. |
+
+The same revision receipt accepts `client: "antigravity"`. A host forwards the
+native root conversation ID as `ANTIGRAVITY_ROOT_CONVERSATION_ID` or
+`ANTIGRAVITY_CONVERSATION_ID`; if it forwards both, they must match. These are
+handoff variables, not a guarantee about what stock agy exports to its shell.
+Only a collection from the root context can report explicitly linked children.
+
+Project only `conversation_id`, `step_index`, `step_type`, `state` and `usage`
+from `step_update`. Attach this as `step_update` on each attempt, with the
+observed `turn_index` (user-input step index), `time.created`, `time.completed`
+and `parent_id`. Supply `agent` from the runtime role when known,
+`requested_model` (`id` and optional `effort`) from the matching explicit
+request, and `invocation_model` only when a native invocation hook was matched
+to that response. Toolkit counts completed `agent_response` steps once and
+ignores in-flight updates, tool steps and checkpoints. Turn-level failures and
+interruptions do not establish a per-model outcome. Do not pass cumulative
+`result` data, text deltas, hook prompt fields, or transcript paths.
+
+Evidence: `agy 1.6.4` reported no saved conversations in a network-isolated,
+empty home and answered an ACP `initialize` without sign-in or a prompt.
+This verified the installed interface, not authenticated attempt, restart or
+usage evidence. Those controls use offline projections. Stock agy exposes
+no verified exact-revision receipt here. Explicit `--external-session
+antigravity:…` still selects the legacy reader; it is never an automatic
+fallback.
