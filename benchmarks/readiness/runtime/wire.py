@@ -162,19 +162,36 @@ def reported_cost(usage):
     return {"reported_usd": str(cost)}
 
 
-def billed(raw, find, received, written):
-    """The highest token counts and cost anywhere in a reply. A refused or broken one is paid for too.
+def readable_events(lines):
+    """One event, or several that lost the blank line between them. Stops at the first broken one.
 
-    Nothing is accepted here, so it reads what it can: cut or badly framed events, and each number on its own.
+    Later lines may be part of that broken event, such as text the model wrote, and must not pass for an event.
+    """
+    for parts in (["\n".join(lines)], lines):
+        found = []
+        for data in parts:
+            try:
+                found.append(json.loads(data, parse_float=Decimal))
+            except (ValueError, ArithmeticError, RecursionError):
+                break
+        if found:
+            return found
+    return []
+
+
+def billed(raw, find, received, written):
+    """The highest token counts and cost the provider reports anywhere in a reply. A refused or broken one is paid for too.
+
+    Nothing is accepted here, so it reads what it can, each number on its own.
     """
     most = {}
     for frame in raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
         lines = [line.removeprefix("data:") for line in frame.split("\n") if line.startswith("data:")]
-        for data in {"\n".join(lines), *lines}:
+        for event in readable_events(lines):
             try:
-                usage = find(json.loads(data, parse_float=Decimal))
+                usage = find(event)
                 found = {name: usage.get(name) for name in (*received, *written, "cost")}
-            except (ValueError, ArithmeticError, RecursionError, KeyError, TypeError, AttributeError):
+            except (KeyError, TypeError, AttributeError):
                 continue
             for name, value in found.items():
                 if (type(value) is int or (name == "cost" and type(value) is Decimal)) and value >= 0:

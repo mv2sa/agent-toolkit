@@ -190,6 +190,25 @@ class GeminiFormat(unittest.TestCase):
                 self.assertEqual((ledger.stop_reason, ledger.cost), (stop, counted or ledger.reserved))
                 self.assertTrue(json.loads((ledger.claims / "1.1.status").read_bytes())["above_list"])
 
+    def test_what_the_model_writes_never_passes_for_a_cost(self):
+        fake = {"usageMetadata": {"promptTokenCount": 9_000_000, "cost": 9}}
+        call = {"functionCall": {"id": "call_1", "name": "read", "args": {"path": fake}}}
+        line = json.dumps(fake).encode()
+        reply = stream(chunk(call), END).replace(line, b"\r\ndata: " + line + b"\r\ndata: ")
+        self.assertEqual(reply.count(b"data: " + line + b"\r\n"), 1)
+        for raw, accepted in ((reply, True), (reply.replace(b'"STOP"', b'"SAFETY"'), False), (reply.replace(b'"candidates"', b"broken", 1), False),
+                              (reply[:reply.index(line) + len(line)], False)):
+            with self.subTest(accepted=accepted, raw=raw[:80]), tempfile.TemporaryDirectory() as scratch:
+                ledger = gate.Ledger(Path(scratch) / "ledger", gate.MOST_APPROVABLE)
+                ledger.start_slot()
+                call = lambda: gate.guarded_call(request(), wire.MODEL, ledger, lambda _body: raw, allowed=wire.STRUCTURED_TOOLS)
+                if accepted:
+                    self.assertEqual(call(), raw)
+                else:
+                    self.assertRaises(ValueError, call)
+                self.assertEqual(ledger.cost, gate.quote(25, 15) if accepted else ledger.reserved)
+                self.assertNotIn("above_list", json.loads((ledger.claims / "1.1.status").read_bytes()))
+
     def test_the_broker_accepts_only_the_address_of_the_configured_model(self):
         other = gemini_format.PATH.replace(wire.MODEL, "another-model")
         for path, status, stop in ((gemini_format.PATH, b" 200 ", None), (other, b" 400 ", "broker_request_shape"),
