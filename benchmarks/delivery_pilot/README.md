@@ -41,6 +41,14 @@ The private `.reply` files contain model text and must stay outside the reposito
 audit prints only bounded outcomes, digests and accounting fields. Keep the aggregate
 and reviewed source pin; remove owned raw scratch after evidence verification.
 
+A `provider_receipt` stop can carry a fixed attempt reason in the audit:
+`receipt_json` (encoding or strict JSON), `receipt_size`, `receipt_model`,
+`receipt_settings`, `receipt_identity`, `receipt_output`, `receipt_usage`,
+`receipt_replay`, or `receipt_context` (unexpected storage or continuation).
+Unclassified failures and older receipts keep `other_response_validation`.
+The reasons identify failed checks without exposing response content. Every
+rejected receipt retains its reservation and produces no reply checkpoint.
+
 Upkeep: rerun the model-free tests for protocol, validator or route changes. Reverify
 deployment identity, pricing and the current transport on any expressly approved rerun.
 New or materially changed scored cases need an independent freeze and fresh canary.

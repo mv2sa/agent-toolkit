@@ -6,6 +6,7 @@ import time
 from decimal import Decimal
 from hashlib import sha256
 from http.client import HTTPException
+from json import JSONDecodeError
 from pathlib import Path
 from urllib.request import Request
 
@@ -36,9 +37,28 @@ MAX_BODY = 32 * 1024
 PRACTICE_SLOTS = 2
 ROUTE = "azure/gpt-6-luna#high"
 TURN_SECONDS = 40
+# The shared decoder's fixed messages are inputs only. Never persist an
+# exception message or any value read from the provider as a diagnostic.
+RECEIPT_DIAGNOSTICS = {
+    "json": "receipt_json",
+    "schema": "receipt_json",
+    "invalid Azure response number": "receipt_json",
+    "Azure response size": "receipt_size",
+    "Azure serving model": "receipt_model",
+    "Azure response settings": "receipt_settings",
+    "Azure response identity": "receipt_identity",
+    "Azure output type": "receipt_output",
+    "Azure assistant message": "receipt_output",
+    "Azure output text": "receipt_output",
+    "Azure empty judgment": "receipt_output",
+    "Azure token accounting": "receipt_usage",
+}
+RECEIPT_REASONS = set(RECEIPT_DIAGNOSTICS.values()) | {
+    "other_response_validation", "receipt_replay", "receipt_context",
+}
 TERMINAL_RECEIPTS = {
     "provider_transport": {"transport"},
-    "provider_receipt": {"other_response_validation"},
+    "provider_receipt": RECEIPT_REASONS,
     "provider_usage_above_bound": {"other_response_validation", "charge_above_reservation"},
     "provider_charge_above_bound": {None},
 }
@@ -52,6 +72,8 @@ STOP_REASONS = {reason.value for reason in RequestReason} | {
 
 
 class DurableLedger(Ledger):
+    failure_reasons = FAILURE_REASONS | RECEIPT_REASONS
+
     def __init__(self, claims, cap):
         super().__init__(claims, cap)
         self.published = set()
@@ -130,14 +152,23 @@ def call(ledger, body, model, send):
     except (ValueError, OSError, HTTPException):
         ledger.finish(None, reason="transport")
         raise suite.Invalid("provider_transport") from None
+    reason = None
     try:
         text, identity, usage = decode_response(raw, (model,))
         metadata = unpack_provider_response(raw)
-        if (identity in ledger.responses or metadata.get("store") is True
-                or any(metadata.get(field) for field in ("previous_response_id", "conversation", "background"))):
-            raise ValueError("unexpected response context")
-    except (ValueError, TypeError, AttributeError, RecursionError):
-        ledger.finish(None, reason="other_response_validation")
+    except (JSONDecodeError, UnicodeDecodeError):
+        reason = "receipt_json"
+    except (ValueError, TypeError, AttributeError, RecursionError) as error:
+        message = error.args[0] if len(error.args) == 1 and type(error.args[0]) is str else None
+        reason = RECEIPT_DIAGNOSTICS.get(message, "other_response_validation")
+    else:
+        if identity in ledger.responses:
+            reason = "receipt_replay"
+        elif (metadata.get("store") is True
+              or any(metadata.get(field) for field in ("previous_response_id", "conversation", "background"))):
+            reason = "receipt_context"
+    if reason is not None:
+        ledger.finish(None, reason=reason)
         raise suite.Invalid("provider_receipt") from None
     ledger.responses.add(identity)
     if usage["input_tokens"] > len(body) + TEMPLATE_TOKENS or usage["output_tokens"] > MAX_OUTPUT_TOKENS:
@@ -275,7 +306,8 @@ def audit_receipt(claim, receipt, meter, body_size, seen):
         if cost != expected or (reason == "charge_above_reservation") != (expected > reserved):
             raise suite.Invalid("charge_binding")
         if (receipt.keys() - {"status", "maximum_usd", "reason", "response_id"}
-                or type(reason) is not str or reason not in FAILURE_REASONS | {"charge_above_reservation"}):
+                or type(reason) is not str
+                or reason not in FAILURE_REASONS | RECEIPT_REASONS | {"charge_above_reservation"}):
             raise suite.Invalid("receipt_schema")
         return {"usage": None, "charge_or_reservation_usd": str(cost), "reason": reason}
     if (receipt.get("status") != "received" or identity is None

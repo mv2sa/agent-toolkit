@@ -76,6 +76,8 @@ def publish(path, raw):
 class Ledger:
     """A caller runs slots sequentially and never reopens a claimed run."""
 
+    failure_reasons = FAILURE_REASONS
+
     def __init__(self, claims, cap):
         if type(cap) is not Decimal or not cap.is_finite() or not 0 < cap <= MOST_APPROVABLE:
             raise ValueError("invalid authorized cap")
@@ -131,7 +133,7 @@ class Ledger:
         if usage is None:
             charge = max(self.reserved, used(checked) if checked else self.reserved)
             self.stopped = True
-            self.stop_reason = reason if reason in FAILURE_REASONS else "other_response_validation"
+            self.stop_reason = reason if reason in self.failure_reasons else "other_response_validation"
         else:
             charge = used(usage)
         known = usage or checked
