@@ -1840,7 +1840,7 @@ def test_check_delivery_state_ignores_local_replacements_and_attributes(tmp_path
     _git(tmp_path, "checkout", "-b", "topic")
     (tmp_path / "before.txt").rename(tmp_path / "after.txt")
     (tmp_path / "after.txt").write_bytes(b"same\n" * 29 + b"+new\n-new\n")
-    name = "odd *[name].txt"
+    name = "odd [name].txt"
     (tmp_path / name).write_bytes(b"line\n" * 5000)
     (tmp_path / "image.txt").write_bytes(b"\0\n" * 50)
     _git(tmp_path, "add", "-A")
@@ -1854,6 +1854,29 @@ def test_check_delivery_state_ignores_local_replacements_and_attributes(tmp_path
     assert size["recommendation"] == "split_or_justify"
     size = _delivery_cli(tmp_path, "--base-ref", "main", "--exclude", name)["split_advisory"]
     assert (size["counted_lines"], size["excluded_lines"]) == (3, 5000)
+
+
+def test_check_delivery_state_counts_a_hidden_file_replaced_by_a_directory(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / ".gitattributes").write_text("* -diff\n", encoding="utf-8")
+    (tmp_path / "report.txt").write_bytes(b"line\n" * 5000)
+    (tmp_path / "notes.txt").write_bytes(b"one\ntwo\n@@ three")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "hidden text")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "report.txt").unlink()
+    (tmp_path / "report.txt").mkdir()
+    (tmp_path / "report.txt/data.bin").write_bytes(b"\0\n" * 50)
+    (tmp_path / "notes.txt").write_bytes(b"one\n2\n@@ three\n@@ four\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "update-index", "--add", "--cacheinfo", f"160000,{base},module")
+    _git(tmp_path, "commit", "-m", "file to directory")
+    _git(tmp_path, "config", "color.ui", "always")
+    index = (tmp_path / ".git/index").read_bytes()
+    size = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (size["additions"], size["deletions"], size["binary_files"]) == (4, 5002, 1)
+    assert size["recommendation"] == "split_or_justify"
+    assert (tmp_path / ".git/index").read_bytes() == index
 
 
 def test_check_delivery_state_base_errors_and_secret_scan(tmp_path):

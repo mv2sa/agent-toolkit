@@ -23,6 +23,7 @@ from pathlib import Path
 SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9_-]{20,}|gh[pou]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+ PRIVATE KEY-----)"
 )
+GITLINK = "160000"  # the mode Git records for a submodule
 MAX_SCAN_BYTES = 512_000
 
 
@@ -195,7 +196,7 @@ def _scan_file_for_secret_fallback(scan_root: Path, rel_raw: bytes) -> tuple[boo
 
 def _comparison_git(repo: Path, *args: str) -> bytes:
     # Local replacement objects must not change what is counted.
-    proc, error = _run_git(repo, list(args), {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "0"})
+    proc, error = _run_git(repo, list(args), {"GIT_NO_REPLACE_OBJECTS": "1"})
     if error or proc is None:
         raise ValueError(error or f"git {args[0]} failed")
     if proc.stderr.strip():
@@ -203,7 +204,7 @@ def _comparison_git(repo: Path, *args: str) -> bytes:
     return proc.stdout
 
 
-def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda *paths: None) -> dict:
+def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda path: None) -> dict:
     """Parse Git's -z records as bytes; a rename has two extra NUL-delimited paths."""
     paths = [os.fsencode(p) for p in exclusions]
     prefixes = tuple(p for p in paths if p.endswith(b"/"))
@@ -215,14 +216,13 @@ def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda *paths: Non
     records = iter(fields)
     for record in records:
         added, removed, path = record.split(b"\t", 2)
-        source = None
         if not path:
             source = next(records, None)
             path = next(records, None)
             if not source or not path:
                 raise ValueError("incomplete git rename record")
         if added == removed == b"-":
-            counts = recount(path, *([source] if source else []))
+            counts = recount(path)
             if counts is None:
                 binaries += 1
                 continue
@@ -238,6 +238,31 @@ def _count_numstat(raw: bytes, exclusions: list[str], recount=lambda *paths: Non
         "additions": additions, "deletions": deletions, "counted_lines": additions + deletions,
         "excluded_lines": excluded, "binary_files": binaries,
     }
+
+
+def _changed_objects(raw: bytes) -> dict[bytes, tuple[tuple[str, str], tuple[str, str]]]:
+    """Map each changed path to the (mode, object ID) it had before and after."""
+    fields = iter(raw.split(b"\0")[:-1])
+    found = {}
+    for header in fields:
+        old_mode, new_mode, old, new, status = header.decode("ascii").removeprefix(":").split(" ")
+        path = next(fields)
+        if status[0] in "RC":
+            path = next(fields)
+        found[path] = (old_mode, old), (new_mode, new)
+    return found
+
+
+def _recorded_content(repo: Path, mode: str, oid: str) -> bytes:
+    if not oid.strip("0"):
+        return b""
+    if mode == GITLINK:
+        return b"Subproject commit " + oid.encode("ascii") + b"\n"
+    return _comparison_git(repo, "cat-file", "blob", oid)
+
+
+def _line_count(content: bytes) -> int:
+    return content.count(b"\n") + (not content.endswith(b"\n") if content else 0)
 
 
 def _split_advisory(
@@ -263,15 +288,26 @@ def _split_advisory(
             repo, "diff-tree", "-r", "-M", "--no-commit-id", "--no-ext-diff", "--no-textconv", *args
         )
 
-    def recount(*paths: bytes) -> tuple[int, int] | None:
-        """Attributes can make Git call text binary. Only a NUL byte in the change does here."""
-        pathspecs = [":(top,literal)" + os.fsdecode(path) for path in paths]
-        patch = compare("--text", "-p", "-U0", base, head, "--", *pathspecs)
-        if b"\0" in patch:
+    def recount(path: bytes) -> tuple[int, int] | None:
+        """Attributes can make Git call text binary, so read the two recorded versions instead."""
+        if not changes:
+            changes.update(_changed_objects(compare("--raw", "-z", base, head, "--")))
+        old, new = changes[path]
+        before, after = (_recorded_content(repo, *side) for side in (old, new))
+        if b"\0" in before + after:
             return None
+        if before == after:
+            return 0, 0
+        if not before or not after or GITLINK in (old[0], new[0]):
+            return _line_count(after), _line_count(before)
+        patch = _comparison_git(
+            repo, "diff", "--text", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+            "--diff-algorithm=default", old[1], new[1],
+        )
         changed = patch.partition(b"\n@@ ")[2].split(b"\n")[1:]
         return sum(line.startswith(b"+") for line in changed), sum(line.startswith(b"-") for line in changed)
 
+    changes: dict[bytes, tuple[tuple[str, str], tuple[str, str]]] = {}
     counts = _count_numstat(compare("--numstat", "-z", base, head, "--"), exclusions, recount)
     lines = counts["counted_lines"]
     if split_limit and lines > split_limit:
