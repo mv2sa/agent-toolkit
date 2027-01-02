@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 RUNNER = Path(__file__).resolve().parents[1] / "benchmarks" / "readiness"
-NAMES = ("azure_gate", "readiness_git", "run", "study", "outcomes", "scoring", "normalize")
+NAMES = ("gate", "readiness_git", "run", "study", "outcomes", "scoring", "normalize")
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +34,7 @@ def runner():
 
 
 def test_request_broker_suite():
-    result = subprocess.run([sys.executable, "-B", "test_azure_gate.py"], cwd=RUNNER / "runtime",
+    result = subprocess.run([sys.executable, "-B", "test_gate.py"], cwd=RUNNER / "runtime",
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-2000:]
 
@@ -291,7 +291,7 @@ def test_request_broker_suite_follows_the_settings(tmp_path, model, effort, limi
     settings = json.loads((RUNNER / "settings.json").read_text())
     settings["agent"].update(model=model, serves_as=model, effort=effort, cap_usd=limit)
     (tmp_path / "settings.json").write_text(json.dumps(settings))
-    result = subprocess.run([sys.executable, "-B", "test_azure_gate.py"], cwd=tmp_path / "runtime",
+    result = subprocess.run([sys.executable, "-B", "test_gate.py"], cwd=tmp_path / "runtime",
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-2000:]
 

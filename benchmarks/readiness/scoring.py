@@ -6,7 +6,7 @@ import runpy
 import secrets
 from pathlib import Path
 
-from azure_gate import publish
+from gate import publish
 from grader_request import prepare
 from normalize import normalize
 from outcomes import classify
