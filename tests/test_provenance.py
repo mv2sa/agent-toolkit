@@ -125,6 +125,59 @@ def test_source_commit_probe_does_not_refresh_stale_git_index(tmp_path: Path):
     assert index_path.read_bytes() == stale_index
 
 
+def test_source_commit_probe_ignores_inherited_git_overrides(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _, _, head = _init_git_repo(repo)
+    other_repo = tmp_path / "other-repo"
+    _init_git_repo(other_repo)
+    monkeypatch.setenv("GIT_DIR", str(other_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other_repo))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other_repo / ".git" / "index"))
+
+    assert _toolkit_source_commit_sha(repo) == head
+
+
+def test_source_commit_probe_rejects_enclosing_repository_for_nested_archive(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    (repo / ".gitignore").write_text("toolkit-source/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", ".gitignore"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "ignore source archive"], check=True, env=env)
+    nested_source = repo / "toolkit-source" / "agent-toolkit"
+    (nested_source / "lib" / "toolkit").mkdir(parents=True)
+    (nested_source / "lib" / "toolkit" / "__init__.py").write_text('__version__ = "1.3.0"\n', encoding="utf-8")
+
+    assert _toolkit_source_commit_sha(nested_source) is None
+
+
+def test_source_commit_probe_does_not_invoke_configured_fsmonitor(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _, _, head = _init_git_repo(repo)
+    marker = tmp_path / "fsmonitor-invoked"
+    monitor = tmp_path / "fsmonitor.py"
+    monitor.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        f"Path({json.dumps(str(marker))}).touch()\n",
+        encoding="utf-8",
+    )
+    monitor.chmod(0o755)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "core.fsmonitor", str(monitor)],
+        check=True,
+    )
+
+    assert _toolkit_source_commit_sha(repo) == head
+    assert not marker.exists()
+
+
 def _make_readonly_opencode_db(db_path: Path) -> str:
     """Create a synthetic OpenCode V2 SQLite DB with secrets, fallback errors, and child subagent review."""
     conn = sqlite3.connect(str(db_path))

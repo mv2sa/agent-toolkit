@@ -1283,17 +1283,50 @@ def validate_pr_provenance_body(
 
 
 def _toolkit_source_commit_sha(source_root: Path) -> str | None:
-    status = subprocess.run(
-        ["git", "-C", str(source_root), "status", "--porcelain", "--untracked-files=all"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-    )
-    if status.returncode != 0 or status.stdout.strip():
+    try:
+        resolved_source_root = source_root.resolve(strict=True)
+    except (OSError, RuntimeError):
         return None
-    head = _git_output(source_root, ["rev-parse", "HEAD^{commit}"])
-    return head if head and SHA_RE.fullmatch(head) else None
+
+    # Git environment overrides can redirect -C to a different worktree or index.
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    git_env["GIT_OPTIONAL_LOCKS"] = "0"
+    git = ["git", "-C", str(resolved_source_root), "-c", "core.fsmonitor=false"]
+    try:
+        top = subprocess.run(
+            [*git, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=git_env,
+        )
+        if top.returncode != 0:
+            return None
+        resolved_git_root = Path(top.stdout.strip()).resolve(strict=True)
+        if resolved_git_root != resolved_source_root:
+            return None
+
+        status = subprocess.run(
+            [*git, "status", "--porcelain", "--untracked-files=all"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=git_env,
+        )
+        if status.returncode != 0 or status.stdout.strip():
+            return None
+
+        head = subprocess.run(
+            [*git, "rev-parse", "HEAD^{commit}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=git_env,
+        )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    commit_sha = head.stdout.strip() if head.returncode == 0 else None
+    return commit_sha if commit_sha and SHA_RE.fullmatch(commit_sha) else None
 
 
 def _build_provenance_context(
