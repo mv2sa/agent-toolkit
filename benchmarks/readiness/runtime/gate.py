@@ -134,10 +134,11 @@ class Ledger:
             self.stop_reason = reason if reason in FAILURE_REASONS else "other_response_validation"
         else:
             charge = used(usage)
-            # With a price list that is too low, no later reservation would be enough.
-            if charge > quote(usage["input_tokens"], usage["output_tokens"]) + ROUNDING:
-                self.stopped = True
-                self.stop_reason = "price_above_list"
+        known = usage or checked
+        above_list = known is not None and used(known) > quote(known["input_tokens"], known["output_tokens"]) + ROUNDING
+        if above_list:
+            self.stopped = True
+            self.stop_reason = "price_above_list"
         # A charge above its reservation stops the run, accepted or not.
         if charge > self.reserved:
             self.stopped = True
@@ -147,6 +148,8 @@ class Ledger:
         fields["maximum_usd"] = str(charge)
         if response_id is not None:
             fields["response_id"] = response_id
+        if above_list:
+            fields["above_list"] = True
         self.record(f"{self.slot}.{self.count}.status", fields)
         self.pending = False
 

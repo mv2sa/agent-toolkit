@@ -85,7 +85,7 @@ SERIAL = count(1)
 FIELDS = ("phase", "position", "try", "reason", "diagnosed")
 
 
-def gemini_response(text, tools, tools_first, received, tokens, incomplete):
+def gemini_response(text, tools, tools_first, received, tokens, incomplete, cost):
     serial = next(SERIAL)
     said = [] if text is None else [{"text": text[:9]}, {"text": text[9:]}]
     calls = [{"functionCall": {"id": f"call_{serial}_{n}", "name": name, "args": inputs}} for n, (name, inputs) in enumerate(tools)]
@@ -94,16 +94,16 @@ def gemini_response(text, tools, tools_first, received, tokens, incomplete):
     parts = [{"text": "Thinking.", "thought": True}, *(calls + said if tools_first else said + calls), {"text": ""}]
     thoughts = tokens // 3
     usage = {"promptTokenCount": received, "candidatesTokenCount": tokens - thoughts, "thoughtsTokenCount": thoughts,
-             "totalTokenCount": received + tokens, "serviceTier": "standard"}
+             "totalTokenCount": received + tokens, "serviceTier": "standard", **cost}
     chunks = [{"candidates": [{"index": 0, "content": {"role": "model", "parts": [part]}}], "usageMetadata": usage,
                "modelVersion": wire.SERVED_MODEL, "responseId": f"resp_{serial}"} for part in parts]
     chunks[-1]["candidates"][0]["finishReason"] = "MAX_TOKENS" if incomplete else "STOP"
     return b"".join(b"data: " + json.dumps(chunk).encode() + b"\r\n\r\n" for chunk in chunks)
 
 
-def response(text, tools, *, tools_first=False, received=9000, tokens=200, incomplete=False):
+def response(text, tools, *, tools_first=False, received=9000, tokens=200, incomplete=False, **cost):
     if GEMINI:
-        return gemini_response(text, tools, tools_first, received, tokens, incomplete)
+        return gemini_response(text, tools, tools_first, received, tokens, incomplete, cost)
     serial = next(SERIAL)
     items = [{"type": "reasoning", "id": f"rs_{serial}", "status": None, "summary": [], "encrypted_content": f"opaque-{serial:06d}"}]
     message = [] if text is None else [{
@@ -134,7 +134,7 @@ def response(text, tools, *, tools_first=False, received=9000, tokens=200, incom
     if incomplete:
         # Azure closes the item it was writing as incomplete before the final event.
         items[-1] = events[-1]["item"] = {**items[-1], "status": "incomplete"}
-    usage = {"input_tokens": received, "output_tokens": tokens, "total_tokens": received + tokens}
+    usage = {"input_tokens": received, "output_tokens": tokens, "total_tokens": received + tokens, **cost}
     final = {**shell, "status": "completed", "output": items, "reasoning": {"effort": wire.EFFORT}, "usage": usage}
     if incomplete:
         final.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
@@ -1024,6 +1024,17 @@ def check_earlier_stops():
                 expected = {"costly": "charge_above_reservation", "replay": "response_replay", "host": "host_interrupted"}[case]
                 assert listed == [("preflight", int(folder.parent.name[7:]), 1, expected, "host")], listed
                 assert json.loads((world.stage / "aggregate.json").read_bytes())["reruns"] == result["reruns"]
+        # A provider that charges more than the price list ends the release, whatever the diagnosis.
+        with runs() as scratch:
+            os.chmod(scratch, 0o700)
+            world = World(Path(scratch))
+            world.preflight = response("Three lanterns.", [], cost=float(gate.quote(9000, 200)) + 0.001)
+            assert world.launch("qualification")[1]["reason"] == "capacity_preflight"
+            folder, world.preflight, before = world.stage / "launch-1" / "capacity", None, requests(world)
+            assert json.loads((folder / "aggregate.json").read_bytes())["reason"] == "price_above_list"
+            for cause in ("provider", "host"):
+                diagnose(folder, cause)
+                assert world.launch("qualification")[1]["reason"] == "price_above_list" and requests(world) == before
         # A throttled small request needs no diagnosis.
         with runs() as scratch:
             os.chmod(scratch, 0o700)

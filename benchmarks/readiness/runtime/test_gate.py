@@ -565,6 +565,7 @@ class RequestBroker(unittest.TestCase):
                 else:
                     call()
                 self.assertEqual((ledger.stop_reason, ledger.cost), (stop, counted))
+                self.assertEqual("above_list" in json.loads((ledger.claims / "1.1.status").read_bytes()), stop is not None)
         for cost in ("0.1", -1, True, [1]):
             with self.subTest(cost=cost), self.assertRaises(wire.ResponseStop):
                 responses_format.attest_stream(completion(usage={"input_tokens": 25, "output_tokens": 15, "total_tokens": 40, "cost": cost}))

@@ -95,6 +95,19 @@ def test_nothing_is_sent_while_an_earlier_stop_is_unexplained(runner, tmp_path, 
     assert [(slot["status"], slot["reason"], slot["public"]) for slot in sealed] == ([("invalid", reason, [])] if outcome == "sealed" else [])
 
 
+@pytest.mark.parametrize("folder", ["launch-1/capacity", "slot-01-try-1"])
+def test_no_diagnosis_reopens_a_release_whose_prices_are_too_low(runner, tmp_path, folder):
+    study, path = runner["study"], tmp_path / folder
+    path.mkdir(parents=True)
+    study.write_new(path / "1.1.claim", {"maximum_usd": "0.02"})
+    study.write_new(path / "1.1.status", {"status": "received", "maximum_usd": "0.01", "above_list": True})
+    for name in ("aggregate.json", "stop.json"):
+        study.write_new(path / name, {"reason": "price_above_list"})
+    study.write_new(path / "diagnosis.json", {"cause": "provider"})
+    with pytest.raises(study.StudyStop, match="^price_above_list$"):
+        study.settle_earlier(tmp_path, "qualification")
+
+
 @pytest.mark.parametrize("cause, reason, transient", [
     (HTTPError("https://example.org", 429, "", {}, None), "http_rate_limited", True),
     (HTTPError("https://example.org", 503, "", {}, None), "http_server_error", True),

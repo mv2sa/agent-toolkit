@@ -142,6 +142,9 @@ def seal_slot(stage, index, folder, task, arm, reason, *, facts=None, trace=None
 
 def settle_earlier(stage, mode):
     """Runs before any new request, so no money is spent while an earlier stop is unexplained."""
+    # Prices are sealed, and with these no reservation is enough. No diagnosis changes that, only a new release.
+    if any(read(path).get("above_list") for path in stage.rglob("*.status")):
+        raise StudyStop("price_above_list")
     for folder in stage.glob("launch-*/capacity"):
         receipt = folder / "aggregate.json"
         reason = read(receipt)["reason"] if receipt.exists() else None

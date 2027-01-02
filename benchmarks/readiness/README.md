@@ -83,7 +83,8 @@ and commit IDs. Its new guidance is on a pull request branch, so fetch it first 
   only knows warnings before a build and splits before a pull request.
 - **Another grader:** `run.py` names the one that passed. No setting can replace it.
 - **A model that is not listed:** add its highest published rates, because every limit relies
-  on them. A provider that reports a higher cost than the list stops the run.
+  on them. If a provider reports a higher cost than the list, the run stops and only a new
+  release with the right prices can go on.
 - **A provider with another request format:** the broker knows OpenAI Responses and Gemini.
 
 **Spending:** no limit can go above $10 for the agent or the grader, even by approval

@@ -157,9 +157,10 @@ def reply_parts(candidate):
         if "functionCall" in part:
             call = present(part["functionCall"])
             # Without an ID the agent program makes one up, and nothing could prove which call it ran.
+            # It passes on null arguments as null, and reads only missing ones as empty.
             if (not fields(part, {"functionCall"}, {"thoughtSignature"}) or not fields(call, {"id", "name"}, {"args"})
                     or type(call["id"]) is not str or not call["id"] or type(call["name"]) is not str
-                    or type(call.get("args", {})) is not dict):
+                    or type(part["functionCall"].get("args", {})) is not dict):
                 raise ResponseStop(ResponseReason.TOOL_CALL)
             yield "tool", call["name"], call.get("args", {}), call["id"]
         elif fields(part, {"text"}, {"thought", "thoughtSignature"}):
@@ -192,8 +193,9 @@ def attest_stream(raw):
         feedback = chunk.get("promptFeedback")
         if feedback is not None and (type(feedback) is not dict or feedback.get("blockReason")):
             raise ResponseStop(ResponseReason.CONTENT_FILTER)
-        usage = present(chunk.get("usageMetadata")) or usage
         candidates = chunk.get("candidates") or []
+        # Counts sent before more output are too low, so only those of the last output or after it are used.
+        usage = present(chunk.get("usageMetadata")) or (None if candidates else usage)
         if type(candidates) is not list or len(candidates) > 1 or (finished and candidates):
             raise ResponseStop(ResponseReason.PROGRESS if finished else ResponseReason.CARDINALITY)
         for candidate in map(present, candidates):
