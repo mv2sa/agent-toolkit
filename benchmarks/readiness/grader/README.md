@@ -1,6 +1,7 @@
 # Blinded grader
 
-The grader used by the [delivery readiness study](../../reports/delivery-readiness/report.md).
+The grader used by the delivery readiness study in
+[#46](https://github.com/mv2sa/agent-toolkit/issues/46).
 Two graders judge each batch without knowing which version produced it. A third
 is asked only when they disagree.
 
@@ -15,12 +16,13 @@ grader model needs a new qualification.
 | `coordinator/candidate/blind.py` | Builds blinded packets and checks each reply |
 | `coordinator/custody.py`, `roles.py`, `rehearse.py` | Keep the answers, graders and packets apart in separate sandboxes |
 | `azure_preflight.py`, `azure_exchange.py`, `azure_custody.py` | Prepare, send and validate each request |
-| `generator.py`, `privacy.py`, `run_qualification.py` | Create the fictional cases and run a qualification |
+| `generator.py`, `privacy.py`, `run_qualification.py` | Create the fictional cases and score a grader against them, offline |
 
 The files are the frozen package the study used. Only `run_qualification.py` and
-its test differ: the approved Azure resource now comes from
-`APPROVED_AZURE_RESOURCE`, and checks tied to one machine's earlier runs are gone.
-Other files are pinned by hash, so an edit to them stops the qualification.
+its test differ: the command that started a paid qualification is gone. What is
+left runs the same checks against a supplied, offline exchange. To qualify another
+grader, write a reviewed launcher with its own approval and spending limit. Other
+files are pinned by hash, so an edit to them stops the checks.
 
 ## Check it offline
 
