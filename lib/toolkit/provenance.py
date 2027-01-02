@@ -1789,6 +1789,10 @@ def _collapse_consecutive_attempts(
     return collapsed, False
 
 
+def _is_archived_ai_review(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("independence") != "independent_human"
+
+
 def _prior_revision_has_ai(revision: dict[str, Any]) -> bool:
     return bool(revision.get("dev_succeeded")) or _prior_revision_ai_review_exists([revision])
 
@@ -1804,6 +1808,20 @@ def _drop_oldest_revision(revisions: list[dict[str, Any]]) -> bool:
         return False
     revisions.pop(1 if keep_oldest else 0)
     return True
+
+
+def _compact_prior_ai_summary(revisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep the smallest real AI-use reference when a whole summary will not fit."""
+    candidates = []
+    for revision in reversed(revisions):
+        compact = {**revision, "dev_succeeded": [], "internal_review_succeeded": [], "coarse_tokens": None}
+        candidates.extend({**compact, "dev_succeeded": [ref]} for ref in revision["dev_succeeded"])
+        candidates.extend(
+            {**compact, "internal_review_succeeded": [ref]}
+            for ref in revision["internal_review_succeeded"]
+            if _is_archived_ai_review(ref)
+        )
+    return min(candidates, key=lambda summary: len(canonical_json(summary).encode("utf-8")))
 
 
 def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: str) -> list[dict[str, Any]]:
@@ -1869,6 +1887,11 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                             "coverage": str(p.get("coverage") or "unconfirmed"),
                         }
                     )
+            archived_reviews = ir_succeeded[:10]
+            if len(ir_succeeded) > 10 and not any(_is_archived_ai_review(ref) for ref in archived_reviews):
+                later_ai = next((ref for ref in ir_succeeded[10:] if _is_archived_ai_review(ref)), None)
+                if later_ai is not None:
+                    archived_reviews[-1] = later_ai
             revs.append(
                 {
                     "head_sha": ph,
@@ -1877,7 +1900,7 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                     "recorded_at": str(prior_cur.get("recorded_at") or "1970-01-01T00:00:00Z"),
                     "dev_succeeded": dev_succeeded[:10],
                     "internal_review_mode": ir_mode if ir_succeeded or ir_mode == "none" else "unknown",
-                    "internal_review_succeeded": ir_succeeded[:10],
+                    "internal_review_succeeded": archived_reviews,
                     "coarse_tokens": prior_cur.get("coarse_tokens"),
                 }
             )
@@ -2009,6 +2032,8 @@ def _fit_collected_core(
     current = payload["current"]
     review = current["internal_review"]
     passes = review["passes"]
+    revisions = payload["revisions"]
+    prior_summaries = revisions.copy()
     # Automatic passes precede explicit entries. Keep a pass that witnesses an
     # explicit mode or --self-reviewed even when the pass was collected.
     keep_mode = passes[-1] if passes and review_mode not in (None, "unknown") else None
@@ -2019,7 +2044,13 @@ def _fit_collected_core(
         if payload["telemetry_status"] == "auto_collected":
             payload["telemetry_status"] = "partial"
             payload["missing_reason"] = "telemetry_unavailable"
-        if _drop_oldest_revision(payload["revisions"]):
+        if _drop_oldest_revision(revisions):
+            continue
+        if revisions and prior_summaries:
+            # The only remaining summary proves earlier AI use. Compress it
+            # before removing any evidence from the current revision.
+            revisions[0] = _compact_prior_ai_summary(prior_summaries)
+            prior_summaries.clear()
             continue
         if auto_development and len(current["development"]) > 1:
             current["development"].pop(0)
@@ -2797,9 +2828,8 @@ def _prior_revision_ai_review_exists(revisions: list[dict[str, Any]]) -> bool:
     for rev in revisions:
         if not isinstance(rev, dict):
             continue
-        for entry in rev.get("internal_review_succeeded") or []:
-            if isinstance(entry, dict) and entry.get("independence") != "independent_human":
-                return True
+        if any(_is_archived_ai_review(ref) for ref in rev.get("internal_review_succeeded") or []):
+            return True
     return False
 
 
@@ -3019,7 +3049,7 @@ def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
             if not isinstance(rev, dict):
                 continue
             for entry in rev.get("internal_review_succeeded") or []:
-                if isinstance(entry, dict) and entry.get("independence") != "independent_human":
+                if _is_archived_ai_review(entry):
                     label = _UPSTREAM_REVIEW_LABELS.get(entry.get("role", "other"), str(entry.get("role", "other")))
                     tok = f"`{format_model_ref(entry)}` ({label})"
                     if tok not in seen_prior_ai:

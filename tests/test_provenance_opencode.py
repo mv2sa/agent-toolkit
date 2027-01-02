@@ -320,3 +320,64 @@ def test_manual_provenance_fits_history_without_hiding_prior_ai(checkout, tmp_pa
     if case == "manual_bytes":
         recorded = subprocess.check_output([*cli, "record", "--pr-ref", "example/repo#1", *args], cwd=repo, text=True)
         assert json.loads(recorded)["ok"]
+
+
+@pytest.mark.parametrize(("current_count", "earlier_role"), [(68, "development"), (68, "review"), (72, "development")])
+def test_tight_declarations_preserve_a_minimal_prior_ai_summary(checkout, current_count, earlier_role):
+    repo, base, head, _ = checkout
+    refs = [f"{'p' * 64}/{'m' * 126}{i:02d}#{'v' * 24}" for i in range(10)]
+    prior_dev = [f"primary_author={ref}" for ref in refs]
+    prior_reviews = []
+    if earlier_role == "review":
+        prior_dev = ["human_manual=human"]
+        prior_reviews = ["human=human"] * 10 + [f"security_reviewer={refs[0]}"]
+    prior = provenance.collect_pr_provenance(
+        repo=repo, base_ref="main", dev_declarations=prior_dev, review_pass_declarations=prior_reviews
+    )
+    prior_body = provenance.render_pr_provenance_markdown(prior["payload"], context_payload=prior["context"])
+    next_head = advance_head(repo)
+    declarations = [f"{role}={ref}" for role in sorted(provenance.DEV_ROLES)[:4] for ref in refs * 2]
+    args = {"repo": repo, "base_ref": "main", "dev_declarations": declarations[:current_count]}
+    current = provenance.collect_pr_provenance(**args)
+    current_size = len(provenance.canonical_json(current["payload"]).encode("utf-8")) + 1
+    assert 31_000 <= current_size <= provenance.PROV_MAX_BYTES
+    if current_count == 72:
+        # Current declarations leave less space than even one truthful prior summary.
+        with pytest.raises(ValueError, match="exceeds the v1 byte budget"):
+            provenance.collect_pr_provenance(**args, prior_body=prior_body)
+        return
+
+    collected = provenance.collect_pr_provenance(**args, prior_body=prior_body)
+    payload = collected["payload"]
+    assert payload["current"]["development"] == current["payload"]["current"]["development"]
+    assert len(payload["revisions"]) == 1
+    previous = payload["revisions"][0]
+    assert previous["head_sha"] == head
+    witness = previous["dev_succeeded"] + previous["internal_review_succeeded"]
+    assert len(witness) == 1 and "p" * 64 == witness[0]["provider"]
+    assert witness[0]["model"] in {"m" * 126 + f"{i:02d}" for i in range(10)}
+    body = provenance.render_pr_provenance_markdown(payload, context_payload=collected["context"])
+    checked = provenance.validate_pr_provenance_body(body, expected_head_sha=next_head, expected_merge_base_sha=base)
+    assert checked["ok"] and checked["contextStatus"] == "present"
+    assert checked["context"]["revisions"][0]["head_sha"] == head
+
+
+def test_archiving_pass_eleven_preserves_prior_ai_review(checkout):
+    repo, _, head, _ = checkout
+    previous = provenance.collect_pr_provenance(
+        repo=repo, base_ref="main",
+        dev_declarations=["human_manual=human"],
+        review_pass_declarations=["human=human"] * 10 + ["security_reviewer=example/late-ai-review"],
+    )
+    prior_body = provenance.render_pr_provenance_markdown(previous["payload"], context_payload=previous["context"])
+    assert provenance.validate_pr_provenance_body(prior_body)["ok"]
+    advance_head(repo)
+
+    current = provenance.collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, prior_body=prior_body)
+    payload = current["payload"]
+    archive = payload["revisions"][0]
+    assert archive["head_sha"] == head and archive["dev_succeeded"] == []
+    reviews = archive["internal_review_succeeded"]
+    assert len(reviews) == 10 and reviews[-1]["model"] == "late-ai-review"
+    assert "earlier revisions used AI models" in provenance.render_plain_disclosure(payload)
+    assert "example/late-ai-review" in provenance.render_upstream_models_markdown(payload)
