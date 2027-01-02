@@ -3,7 +3,7 @@
 **Decision: ship the rule for opening a pull request (R5). Do not ship the
 rule for planning a build (R2) yet.** The owner made this decision for
 [#46](https://github.com/mv2sa/agent-toolkit/issues/46) on 2027-01-01, knowing
-the limits below.
+the limits below. It is a maintainer exception, not a qualification.
 
 Each rule was compared with the current `execute-end-to-end` guidance in 12
 matched pairs on Azure `gpt-6-luna#high`. Two blinded `gpt-6.2-sol#high` graders
@@ -54,7 +54,7 @@ test.
 ## Cost
 
 At the highest published Azure rates the study cost at most $3.02 for Luna and
-$1.02 for Sol. All runs of the last two protocol versions, including practice,
+$1.02 for Sol, including a small capacity check before the first attempt. All runs of the last two protocol versions, including practice,
 cost at most $5.47. These are estimates, not invoices.
 
 ## Data

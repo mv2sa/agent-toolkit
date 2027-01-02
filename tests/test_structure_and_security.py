@@ -1791,6 +1791,7 @@ def test_check_delivery_state_counts_committed_tests_and_deletions(tmp_path, lin
     (tmp_path / "new.txt").write_bytes(b"untracked\n" * 300)
     index = tmp_path / ".git/index"
     before = index.read_bytes()
+    _git(tmp_path, "config", "diff.relative", "true")
     state = _delivery_cli(tmp_path / "tests", "--base-ref", "main")
     assert index.read_bytes() == before
     assert state["ok"] and state["errors"] == []
