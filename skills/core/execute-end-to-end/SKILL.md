@@ -30,6 +30,8 @@ Portable execution protocol for coding agents (OpenCode, Claude Code, Codex, Cop
 
 ## 4. Verification, Delivery & Safe Cleanup
 - Run focused checks while iterating, then run the repository's **full local verification gate** on the exact integrated candidate and inspect exact exit codes and outputs.
+- **Before pushing or opening a PR**, run `python3 scripts/check_delivery_state.py <repo> --base-ref <verified-target-ref-or-commit>` on the final commit. Match repository policy with `--warn-at`, `--split-limit` (`0` disables that limit) and repeatable `--exclude` (exact repo-relative file or directory ending in `/`). Count tests unless policy excludes them. Check the reported target and HEAD; reconcile pending files separately. An unavailable comparison is unverified. Recheck after changes.
+- At 3,000+ counted lines reconsider the planned boundaries. Above the 4,000-line soft limit, split into independently verifiable PRs within authorization or document why a safe split is infeasible in the PR description. Repository limits take precedence. A size warning alone never requires refusal, approval or rewriting shared history.
 - Update relevant documentation (`CHANGELOG.md`, `README.md`, trackers/briefs) and link relevant issues/PRs where the host supports it.
 - After validation and merge, deploy authorized slices, verify revision/health, and retain rollback evidence.
 - Clean up **only** scratch files, branches, and worktrees created during this execution, confirming zero secrets/raw transcripts are staged or published.

@@ -169,7 +169,8 @@
         ],
         "limits": [
           "Qualified on a 3-turn synthetic delivery task and the trigger evaluation; long multi-milestone delivery and live product repositories are unmeasured.",
-          "Global core skill; replaces manual prompt copy-paste and contributes standing prompt tokens disclosed in the ledger."
+          "Global core skill; replaces manual prompt copy-paste and contributes standing prompt tokens disclosed in the ledger.",
+          "Maintainer exception, 2027-01-01: the rule to measure the diff before a pull request is not part of this qualification. It shipped by owner decision after 12 matched pairs on azure/gpt-6-luna#high (0/12 -> 12/12) in benchmarks/reports/delivery-readiness/report.md. Requests named the skill. Unprompted use, small changes, other models and agent use of the size script are unmeasured."
         ],
         "reassessment_conditions": [
           "Re-run the matched benchmark and trigger evaluation if the skill body, trigger frontmatter, target models or harness changes."

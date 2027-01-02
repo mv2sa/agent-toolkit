@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "skills/core/execute-end-to-end/scripts"))
@@ -1750,6 +1752,491 @@ def _init_disposable_repo(repo: Path) -> None:
     (repo / "rename_src.txt").write_text("base rename\n", encoding="utf-8")
     _git(repo, "add", "unstaged.txt", "both.txt", "rename_src.txt")
     _git(repo, "commit", "-m", "initial commit")
+
+
+def _without_the_lazy_fetch_switch(monkeypatch):
+    """Act like Git before 2.45, which does not know it."""
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda *args, env=None, **options: real(
+        *args, env=env and {key: value for key, value in env.items() if key != "GIT_NO_LAZY_FETCH"}, **options))
+
+
+def _delivery_cli(repo: Path, *args: str, expected=0, env=None, cwd=None) -> dict:
+    proc = subprocess.run(
+        [sys.executable, check_delivery_state.__file__, str(repo), *args],
+        capture_output=True, text=True, env={**_clean_git_env(), **(env or {})}, cwd=cwd,
+    )
+    assert proc.returncode == expected, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.parametrize(("lines", "advice"), [
+    (2999, "within_limits"), (3000, "consider_split"),
+    (4000, "consider_split"), (4001, "split_or_justify"),
+])
+def test_check_delivery_state_counts_committed_tests_and_deletions(tmp_path, lines, advice):
+    _init_disposable_repo(tmp_path)
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "-b", "topic")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/example.py").write_bytes(b"pass\n" * (lines - 1))
+    (tmp_path / "both.txt").unlink()
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "topic")
+    head = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "main")
+    (tmp_path / "upstream.txt").write_bytes(b"unrelated\n" * 6000)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "advance target")
+    target = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "topic")
+
+    staged = tmp_path / "unstaged.txt"
+    staged.write_bytes(b"staged\n" * 100)
+    _git(tmp_path, "add", staged.name)
+    staged.write_bytes(b"unstaged\n" * 200)
+    (tmp_path / "new.txt").write_bytes(b"untracked\n" * 300)
+    index = tmp_path / ".git/index"
+    before = index.read_bytes()
+    _git(tmp_path, "config", "diff.relative", "true")
+    state = _delivery_cli(tmp_path / "tests", "--base-ref", "main")
+    assert index.read_bytes() == before
+    assert state["ok"] and state["errors"] == []
+    assert state["changed_files"] == [staged.name]
+    assert state["untracked_files"] == ["new.txt"]
+    assert state["split_advisory"] == {
+        "target": target, "merge_base": base, "head": head,
+        "additions": lines - 1, "deletions": 1, "counted_lines": lines,
+        "binary_files": 0, "excluded_lines": 0, "exclusions": [],
+        "warn_at": 3000, "split_limit": 4000, "recommendation": advice,
+    }
+
+
+def test_check_delivery_state_size_policy_and_rename_destination(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "old").write_bytes(b"same\n" * 30)
+    _git(tmp_path, "add", "old")
+    _git(tmp_path, "commit", "-m", "before rename")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "out").mkdir()
+    name = "out/renamed file" if os.name == "nt" else "out/renamed\tfile\n"
+    (tmp_path / "old").rename(tmp_path / name)
+    (tmp_path / name).write_bytes(b"same\n" * 30 + b"extra\n")
+    (tmp_path / "out/data").write_bytes(b"generated\n" * 100)
+    (tmp_path / "outlier").write_bytes(b"keep\n" * 5)
+    (tmp_path / "deps.lock").write_bytes(b"generated\n" * 50)
+    (tmp_path / "deps.lock.txt").write_bytes(b"keep\n")
+    (tmp_path / "binary").write_bytes(b"\0x\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "mixed changes")
+    args = ("--base-ref", base, "--exclude", "out/", "--exclude", "deps.lock")
+    size = _delivery_cli(tmp_path, *args, "--warn-at", "6", "--split-limit", "6")["split_advisory"]
+    assert size["counted_lines"] == 6 and size["excluded_lines"] == 151
+    assert size["binary_files"] == 1 and size["recommendation"] == "consider_split"
+    assert _delivery_cli(tmp_path, *args, "--split-limit", "5")["split_advisory"]["recommendation"] == "split_or_justify"
+    assert _delivery_cli(tmp_path, *args, "--split-limit", "0")["split_advisory"]["recommendation"] == "within_limits"
+    assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]["counted_lines"] == 157
+
+
+@pytest.mark.parametrize("attributes", [".gitattributes", ".git/info/attributes"])
+def test_check_delivery_state_ignores_local_replacements_and_attributes(tmp_path, attributes):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "before.txt").write_bytes(b"same\n" * 30)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "before rename")
+    _git(tmp_path, "checkout", "-b", "topic")
+    (tmp_path / "before.txt").rename(tmp_path / "after.txt")
+    (tmp_path / "after.txt").write_bytes(b"same\n" * 29 + b"+new\n-new\n")
+    name = "odd [name].txt"
+    (tmp_path / name).write_bytes(b"line\n" * 5000)
+    (tmp_path / "image.txt").write_bytes(b"\0\n" * 50)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "large change")
+    (tmp_path / attributes).parent.mkdir(exist_ok=True)
+    (tmp_path / attributes).write_text("*.txt -diff\n", encoding="utf-8")
+    smaller = _git(tmp_path, "commit-tree", "-p", "main", "-m", "smaller", "main^{tree}").stdout.strip()
+    _git(tmp_path, "replace", "HEAD", smaller)
+    size = _delivery_cli(tmp_path, "--base-ref", "main")["split_advisory"]
+    assert (size["additions"], size["deletions"], size["binary_files"]) == (5002, 1, 1)
+    assert size["recommendation"] == "split_or_justify"
+    size = _delivery_cli(tmp_path, "--base-ref", "main", "--exclude", name)["split_advisory"]
+    assert (size["counted_lines"], size["excluded_lines"]) == (3, 5000)
+
+
+def test_check_delivery_state_counts_a_hidden_file_replaced_by_a_directory(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / ".gitattributes").write_text("* -diff\n", encoding="utf-8")
+    (tmp_path / "report.txt").write_bytes(b"line\n" * 5000)
+    (tmp_path / "notes.txt").write_bytes(b"one\ntwo\n@@ three")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "hidden text")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "report.txt").unlink()
+    (tmp_path / "report.txt").mkdir()
+    (tmp_path / "report.txt/data.bin").write_bytes(b"\0\n" * 50)
+    (tmp_path / "notes.txt").write_bytes(b"one\n2\n@@ three\n@@ four\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "update-index", "--add", "--cacheinfo", f"160000,{base},module")
+    _git(tmp_path, "commit", "-m", "file to directory")
+    _git(tmp_path, "config", "color.ui", "always")
+    index = (tmp_path / ".git/index").read_bytes()
+    size = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (size["additions"], size["deletions"], size["binary_files"]) == (4, 5002, 1)
+    assert size["recommendation"] == "split_or_justify"
+    assert (tmp_path / ".git/index").read_bytes() == index
+
+
+def test_check_delivery_state_counts_text_that_becomes_binary_and_the_reverse(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "a.txt").write_bytes(b"line\n" * 5000)
+    (tmp_path / "b.txt").write_bytes(b"\0\n" * 50)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "before")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "a.txt").write_bytes(b"\0\n" * 50)
+    (tmp_path / "b.txt").write_bytes(b"line\n" * 70)
+    _git(tmp_path, "commit", "-am", "swap")
+    size = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (size["additions"], size["deletions"], size["binary_files"]) == (70, 5000, 0)
+
+
+def test_check_delivery_state_ignores_attributes_that_call_binary_text(tmp_path):
+    _init_disposable_repo(tmp_path)
+    (tmp_path / "moved.bin").write_bytes(b"\0same\n" * 50)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "before")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "moved.bin").rename(tmp_path / "renamed.bin")
+    (tmp_path / "image.bin").write_bytes(b"\0\n" * 5000)
+    (tmp_path / "late.bin").write_bytes(b"line\n" * 2000 + b"\0")  # Git reads this as text without attributes too.
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "binary only")
+    plain = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (plain["counted_lines"], plain["binary_files"], plain["recommendation"]) == (2001, 2, "within_limits")
+    for attribute in ("diff", "-diff"):
+        (tmp_path / ".git/info/attributes").write_text(f"*.bin {attribute}\n", encoding="utf-8")
+        assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"] == plain
+
+
+def test_check_delivery_state_ignores_local_diff_settings(tmp_path):
+    _init_disposable_repo(tmp_path)
+    for name in "abc":
+        (tmp_path / name).write_text("".join(f"{name}{line}\n" for line in range(50)), encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "before")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    for name in "abc":
+        (tmp_path / f"{name}-moved").write_text((tmp_path / name).read_text() + "new\n", encoding="utf-8")
+        (tmp_path / name).unlink()
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "update-index", "--add", "--cacheinfo", f"160000,{base},module")
+    _git(tmp_path, "commit", "-m", "renames and a submodule")
+    plain = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert plain["counted_lines"] == 4
+    _git(tmp_path, "config", "diff.renameLimit", "1")
+    (tmp_path / ".gitmodules").write_text('[submodule "module"]\n\tpath = module\n\tignore = all\n', encoding="utf-8")
+    assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"] == plain
+
+
+def test_check_delivery_state_ignores_grafts(tmp_path):
+    _init_disposable_repo(tmp_path)
+    first = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / "large.txt").write_bytes(b"line\n" * 5000)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "already delivered")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    _git(tmp_path, "checkout", "-b", "topic")
+    _git(tmp_path, "commit", "--allow-empty", "-m", "topic")
+    head = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+    (tmp_path / ".git/info/grafts").write_text(f"{head} {first}\n", encoding="utf-8")
+    assert _git(tmp_path, "merge-base", "main", "topic").stdout.strip() == first
+    state = _delivery_cli(tmp_path, "--base-ref", "main", expected=2)
+    assert "grafts is deprecated" in state["errors"][0] and "split_advisory" not in state
+    _git(tmp_path, "config", "advice.graftFileDeprecated", "false")  # Older Git never warns.
+    size = _delivery_cli(tmp_path, "--base-ref", "main")["split_advisory"]
+    assert (size["merge_base"], size["counted_lines"]) == (base, 0)
+
+
+def test_check_delivery_state_pairs_renames_the_same_way_whatever_the_attributes(tmp_path):
+    _init_disposable_repo(tmp_path)
+    for name, lines, ending in (("old.txt", 1500, "\r\n"), ("new.txt", 1500, "\n")):
+        changed = "".join(f"line {line} of the part that changes{ending}" for line in range(lines))
+        kept = "".join(f"kept {line}\n" for line in range(1000))
+        (tmp_path / "old.txt").unlink(missing_ok=True)
+        (tmp_path / name).write_bytes((changed + kept).encode())
+        _git(tmp_path, "-c", "core.autocrlf=false", "add", "-A")
+        _git(tmp_path, "commit", "-m", name)
+    base = _git(tmp_path, "rev-parse", "HEAD~1").stdout.strip()
+    plain = _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]
+    assert (plain["counted_lines"], plain["recommendation"]) == (3000, "consider_split")
+    for where in (".git/info/attributes", ".gitattributes", "elsewhere"):
+        (tmp_path / where).write_text("*.txt -diff\n", encoding="utf-8")
+        _git(tmp_path, "config", "core.attributesFile", str(tmp_path / "elsewhere"))
+        assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"] == plain
+        (tmp_path / where).unlink()
+
+
+def test_check_delivery_state_ignores_user_settings_and_git_variables(tmp_path):
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    _init_disposable_repo(repo)
+    (repo / "old.txt").write_bytes(b"line\r\n" * 30 + b"kept\n" * 20)
+    _git(repo, "-c", "core.autocrlf=false", "add", "-A")
+    _git(repo, "commit", "-m", "before")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / "old.txt").unlink()
+    (repo / "new.txt").write_bytes(b"line\n" * 30 + b"kept\n" * 20)
+    _git(repo, "-c", "core.autocrlf=false", "add", "-A")
+    _git(repo, "commit", "-m", "after")
+    plain = _delivery_cli(repo, "--base-ref", base)["split_advisory"]
+    assert plain["counted_lines"] == 60
+    attributes = tmp_path / "attributes"
+    attributes.write_text("*.txt -diff\n", encoding="utf-8")
+    (home / "git").mkdir(parents=True)
+    (home / "git/attributes").write_text("*.txt -diff\n", encoding="utf-8")
+    (home / ".gitconfig").write_text(f'[core]\n\tattributesFile = "{attributes.as_posix()}"\n', encoding="utf-8")
+    for env in (
+        {"HOME": str(home)},
+        {"XDG_CONFIG_HOME": str(home)},
+        {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.attributesFile", "GIT_CONFIG_VALUE_0": str(attributes)},
+        {"GIT_CONFIG_GLOBAL": str(home / ".gitconfig")},
+    ):
+        assert _delivery_cli(repo, "--base-ref", base, env=env)["split_advisory"] == plain, env
+
+
+@pytest.mark.parametrize("hashing", ["sha1", "sha256"])
+def test_check_delivery_state_finds_the_objects_of_any_repository_layout(tmp_path, hashing):
+    source = tmp_path / "source"
+    source.mkdir()
+    made = subprocess.run(["git", "init", "-q", "-b", "main", f"--object-format={hashing}", str(source)], env=_clean_git_env())
+    if made.returncode:
+        pytest.skip("this Git cannot create such a repository")
+    _git(source, "config", "user.name", "Test User")
+    _git(source, "config", "user.email", "test@example.com")
+    (source / "base.txt").write_text("base\n", encoding="utf-8")
+    _git(source, "add", ".")
+    _git(source, "commit", "-m", "base")
+    _git(source, "tag", "-a", "v1", "-m", "v1")
+    (source / "both.txt").write_text("one\ntwo\n", encoding="utf-8")
+    _git(source, "add", ".")
+    _git(source, "commit", "-m", "second")
+    _git(source, "worktree", "add", "-b", "other", "../linked")
+    _git(tmp_path, "clone", "--shared", "source", "shared")
+    plain = _delivery_cli(source, "--base-ref", "v1")["split_advisory"]
+    assert plain["counted_lines"] == 2 and plain["target"] == _git(source, "rev-parse", "v1^{commit}").stdout.strip()
+    for folder in ("linked", "shared"):
+        assert _delivery_cli(tmp_path / folder, "--base-ref", "v1")["split_advisory"] == plain
+        assert _delivery_cli(Path(folder), "--base-ref", "v1", cwd=tmp_path)["split_advisory"] == plain
+
+
+def test_check_delivery_state_follows_relative_object_paths(tmp_path):
+    repo, store = tmp_path / "repo", tmp_path / "store"
+    _init_disposable_repo(repo)
+    _git(repo, "branch", "base")
+    (repo / "folder").mkdir()
+    (repo / "folder/new.txt").write_text("one\ntwo\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "second")
+    plain = _delivery_cli(repo, "--base-ref", "base")["split_advisory"]
+    assert plain["counted_lines"] == 2
+    if os.name != "nt":
+        (tmp_path / "link").symlink_to(repo / "folder")
+        assert _delivery_cli(tmp_path / "link" / "..", "--base-ref", "base")["split_advisory"] == plain
+        assert _delivery_cli(Path("link/.."), "--base-ref", "base", cwd=tmp_path)["split_advisory"] == plain
+    (repo / ".git/objects").rename(store)
+    (repo / ".git/objects").mkdir()
+    extra = "GIT_ALTERNATE_OBJECT_DIRECTORIES"  # Git reads it from the top folder, wherever it starts.
+    for folder, variable in ((repo, "GIT_OBJECT_DIRECTORY"), (repo, extra), (repo / "folder", extra)):
+        state = _delivery_cli(folder, "--base-ref", "base", env={variable: "../store"})
+        assert state["split_advisory"] == plain, (folder, variable)
+
+
+def test_check_delivery_state_follows_relative_repository_paths(tmp_path):
+    checkout = tmp_path / "checkout"
+    _init_disposable_repo(checkout)
+    _git(checkout, "branch", "base")
+    (checkout / "folder").mkdir()
+    (checkout / "folder/new.txt").write_text("one\ntwo\n", encoding="utf-8")
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "-m", "second")
+    plain = _delivery_cli(checkout, "--base-ref", "base")["split_advisory"]
+    assert plain["counted_lines"] == 2
+    (checkout / ".git").rename(tmp_path / "meta")
+    for start, git_dir, worktree in ((".", "meta", "checkout"), ("checkout", "../meta", "."), ("checkout/folder", "../../meta", "..")):
+        env = {"GIT_DIR": git_dir, "GIT_WORK_TREE": worktree}
+        for where, cwd in ((Path("."), tmp_path / start), (Path(start), tmp_path)):
+            assert _delivery_cli(where, "--base-ref", "base", env=env, cwd=cwd)["split_advisory"] == plain, (start, where)
+    (checkout / ".git").write_text("gitdir: ../meta\n", encoding="utf-8")
+    for folder in (checkout, checkout / "folder"):
+        assert _delivery_cli(folder, "--base-ref", "base")["split_advisory"] == plain
+    outer = tmp_path / "outer"
+    _init_disposable_repo(outer)
+    (checkout / ".git").unlink()
+    (tmp_path / "meta").rename(checkout / ".git")
+    _git(outer, "-c", "protocol.file.allow=always", "submodule", "add", checkout.as_uri(), "module")
+    assert _delivery_cli(outer / "module", "--base-ref", "origin/base")["split_advisory"] == plain
+
+
+@pytest.mark.parametrize("name", ["edited.txt", "renamed.txt", "added.bin"])
+def test_check_delivery_state_refuses_large_files_before_reading_them(tmp_path, monkeypatch, capsys, name):
+    _init_disposable_repo(tmp_path)
+    lines = "".join(f"line {number}\n" for number in range(5000))
+    for old in ("edited.txt", "old.txt"):
+        (tmp_path / old).write_text(lines, encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "before")
+    _git(tmp_path, "branch", "base")
+    if name == "renamed.txt":
+        (tmp_path / "old.txt").unlink()
+    (tmp_path / name).write_bytes(b"\0" * 60_000 if name == "added.bin" else (lines + "one more\n").encode())
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "after")
+    _git(tmp_path, "gc", "--quiet")  # Packed files can be stored as differences that Git must rebuild in memory.
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    actual, commands = check_delivery_state._run_git, []
+
+    def recorded(repo, args, env=None, data=None):
+        commands.append(args)
+        return actual(repo, args, env, data)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", recorded)
+    size = (tmp_path / name).stat().st_size
+    monkeypatch.setattr(check_delivery_state, "MAX_COMPARED_BYTES", size)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 0
+    assert any("--numstat" in args for args in commands) and "split_advisory" in json.loads(capsys.readouterr().out)
+    commands.clear()
+    monkeypatch.setattr(check_delivery_state, "MAX_COMPARED_BYTES", size - 1)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert f"too large to compare: {_git(tmp_path, 'rev-parse', f'HEAD:{name}').stdout.strip()}" in state["errors"][0]
+    assert "split_advisory" not in state
+    assert not any(option in args for args in commands for option in ("-M", "--numstat", "blob"))
+
+
+def _two_versions(repo: Path, before: bytes, after: bytes) -> None:
+    _init_disposable_repo(repo)
+    (repo / "data.txt").write_bytes(before)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "before")
+    _git(repo, "branch", "base")
+    (repo / "data.txt").write_bytes(after)
+    _git(repo, "commit", "-am", "after")
+    _git(repo, "gc", "--quiet")
+
+
+def test_check_delivery_state_refuses_files_with_too_many_lines(tmp_path):
+    _two_versions(tmp_path, b"a\n" * 10_000_000, b"a\nb\n" * 5_000_000)
+    state = _delivery_cli(tmp_path, "--base-ref", "base", expected=2)
+    assert "too many lines to compare" in state["errors"][0] and "split_advisory" not in state
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces this limit")
+def test_check_delivery_state_reports_when_git_needs_too_much_memory(tmp_path, monkeypatch, capsys):
+    lines = [f"{number:x} some ordinary text\n".encode() for number in range(300_000)]
+    _two_versions(tmp_path, b"".join(lines), b"".join(reversed(lines)))
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 0
+    assert json.loads(capsys.readouterr().out)["split_advisory"]["recommendation"] == "split_or_justify"
+    monkeypatch.setattr(check_delivery_state, "MAX_GIT_MEMORY", 32 * 1024 * 1024)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert "git diff-tree exited with code 128" in state["errors"][0] and "split_advisory" not in state
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in transport is a shell script")
+def test_check_delivery_state_starts_no_transport_on_older_git(tmp_path, monkeypatch):
+    source, clone, started = tmp_path / "source", tmp_path / "clone", tmp_path / "started"
+    _init_disposable_repo(source)
+    _git(source, "config", "uploadpack.allowFilter", "true")
+    _git(tmp_path, "clone", "--no-checkout", "--filter=blob:none", source.as_uri(), "clone")
+    helper = tmp_path / "bin/git-remote-none"
+    helper.parent.mkdir()
+    helper.write_text(f"#!/bin/sh\ntouch '{started}'\n", encoding="utf-8")
+    helper.chmod(0o755)
+    _git(clone, "config", "remote.origin.url", "none::anywhere")
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PATH", f"{helper.parent}{os.pathsep}{os.environ['PATH']}")
+    missing = _git(source, "rev-parse", "HEAD:both.txt").stdout.strip()
+    _without_the_lazy_fetch_switch(monkeypatch)
+    proc, error = check_delivery_state._run_git(clone, ["cat-file", "blob", missing])
+    assert error and proc.returncode and not started.exists()
+
+
+@pytest.mark.parametrize("old_git", [False, True])
+def test_check_delivery_state_never_fetches_for_a_partial_clone(tmp_path, monkeypatch, capsys, old_git):
+    source, clone = tmp_path / "source", tmp_path / "clone"
+    _init_disposable_repo(source)
+    _git(source, "config", "uploadpack.allowFilter", "true")
+    _git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+    base = _git(source, "rev-parse", "HEAD").stdout.strip()
+    (source / "both.txt").write_text("changed\n", encoding="utf-8")
+    _git(source, "commit", "-am", "second")
+    _git(tmp_path, "clone", "--filter=blob:none", source.as_uri(), "clone")
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    if old_git:
+        _without_the_lazy_fetch_switch(monkeypatch)
+    stored = lambda: sorted(path for path in (clone / ".git").rglob("*") if path.is_file())
+    before = stored()
+    assert check_delivery_state.main([str(clone), "--base-ref", base]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert "not available locally" in state["errors"][0] and "split_advisory" not in state
+    assert stored() == before
+
+
+def test_check_delivery_state_refuses_shallow_history(tmp_path):
+    source = tmp_path / "source"
+    _init_disposable_repo(source)
+    _git(source, "commit", "--allow-empty", "-m", "second")
+    _git(tmp_path, "clone", "--depth", "1", source.as_uri(), "shallow")
+    state = _delivery_cli(tmp_path / "shallow", "--base-ref", "HEAD", expected=2)
+    assert "history is shallow" in state["errors"][0] and "split_advisory" not in state
+
+
+def test_check_delivery_state_base_errors_and_secret_scan(tmp_path):
+    _init_disposable_repo(tmp_path)
+    assert "split_advisory" not in _delivery_cli(tmp_path)
+    for ref in ("missing", "--help", "HEAD:both.txt", "HEAD..main", ""):
+        state = _delivery_cli(tmp_path, f"--base-ref={ref}", expected=2)
+        assert not state["ok"] and "split_advisory" not in state
+        assert "advisory unavailable" in state["errors"][0]
+    _git(tmp_path, "checkout", "--orphan", "unrelated")
+    _git(tmp_path, "commit", "-m", "disjoint history")
+    state = _delivery_cli(tmp_path, "--base-ref", "main", expected=2)
+    assert "merge-base" in state["errors"][0] and "split_advisory" not in state
+    (tmp_path / "new.txt").write_text("sk-" + "X" * 30, encoding="utf-8")
+    state = _delivery_cli(tmp_path, "--base-ref", "HEAD", "--exclude", "new.txt", expected=2)
+    assert not state["ok"] and state["secret_hits"] == ["new.txt"]
+    assert state["split_advisory"]["counted_lines"] == 0
+
+
+def test_check_delivery_state_invalid_policy_and_incomplete_comparison(tmp_path, monkeypatch, capsys):
+    for args in (["--warn-at", "0"], ["--split-limit", "-1"], ["--exclude", "../dir/"]):
+        with pytest.raises(SystemExit, match="2"):
+            check_delivery_state.main(["--base-ref", "main", *args])
+    with pytest.raises(SystemExit, match="2"):
+        check_delivery_state.main(["--exclude", "data/"])
+    for output in (b"1\t2\tlost", b"1\t1\t\0old\0", b"-\t1\tname\0"):
+        with pytest.raises(ValueError):
+            check_delivery_state._count_numstat(output, [])
+
+    _init_disposable_repo(tmp_path)
+    for key in _GIT_ENV_STRIP:
+        monkeypatch.delenv(key, raising=False)
+    actual = check_delivery_state._run_git
+
+    def incomplete(repo, args, env=None, data=None):
+        if args[0] == "diff-tree":
+            return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"warning: incomplete"), None
+        return actual(repo, args, env, data)
+
+    monkeypatch.setattr(check_delivery_state, "_run_git", incomplete)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "main"]) == 2
+    state = json.loads(capsys.readouterr().out)
+    assert not state["ok"] and "split_advisory" not in state
+    assert "warning: incomplete" in state["errors"][0]
 
 
 def test_check_delivery_state_fails_closed_on_git_errors_and_non_repo(
