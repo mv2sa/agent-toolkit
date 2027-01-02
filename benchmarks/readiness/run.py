@@ -17,6 +17,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT.parent / "runs"
 QUALIFIER = ROOT / "grader"
+# The grader that passed qualification: 24 of 24 known cases and 12 of 12 stop checks (see grader/README.md).
+# A settings change or a new seal cannot approve another one. Replace this only with a new qualification.
+QUALIFIED_GRADER = "d96af246ce8a1f0915b42071d6b42252d985edf65abc15ba708a801719945992"
 MANIFEST = "SHA256SUMS"
 # Practice runs the qualification slots on the real model before review. It never counts.
 MODES = ("practice", "qualification", "study")
@@ -57,8 +60,18 @@ def verify_tree(root, pin):
     return len(listed)
 
 
+def require_qualified_grader():
+    """Every grader file except its README must be the one that passed. Runs no code from it."""
+    files = sorted(path for path in QUALIFIER.rglob("*")
+                   if path.is_file() and path.suffix != ".pyc" and path != QUALIFIER / "README.md")
+    listing = "".join(f"{sha256(path.read_bytes()).hexdigest()}  {path.relative_to(QUALIFIER).as_posix()}\n" for path in files)
+    if sha256(listing.encode("utf-8")).hexdigest() != QUALIFIED_GRADER:
+        raise ValueError("the grader is not the one that passed qualification")
+
+
 def verify(pin):
     count = verify_tree(ROOT, pin)
+    require_qualified_grader()
     sys.path[:0] = [str(ROOT), str(ROOT / "runtime"), str(QUALIFIER), str(QUALIFIER / "coordinator")]
     qualified = runpy.run_path(str(QUALIFIER / "run_qualification.py"))
     qualified["GRADER_MODEL"] = runpy.run_path(str(QUALIFIER / "azure_preflight.py"))["DEPLOYMENT"]

@@ -68,7 +68,7 @@ def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, see
     from azure_custody import unpack_provider_response
     from azure_exchange import _absolute_timeout, _azure_url, _opener, read_deployments
     from azure_gate import (AGENT_RESPONSE_SECONDS, EFFORT, MAX_OUTPUT_TOKENS, MODEL,
-                            SERVING_MODELS, Ledger, exchange, guarded_call)
+                            Ledger, exchange, guarded_call)
 
     endpoint = _azure_url(name, key) + "/v1/responses"
     ledger = Ledger(stage, cap)
@@ -77,7 +77,7 @@ def check_capacity(stage, pin, qualified, choose_deployment, name, key, cap, see
     observer = None
     try:
         metadata = unpack_provider_response(read_deployments(name, key, time.monotonic() + 25))
-        alias = choose_deployment(metadata, MODEL, SERVING_MODELS)
+        alias = choose_deployment(metadata, MODEL)
         qualified["check_deployment"](metadata, qualified["GRADER_MODEL"])
         observer = RateObserver(_opener())
 

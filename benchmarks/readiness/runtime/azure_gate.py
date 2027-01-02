@@ -15,11 +15,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from readiness_git import TOOL_NAMES
-from settings import AGENT, MOST_APPROVABLE
+from settings import AGENT, MOST_APPROVABLE, PRICES
 
 
 MODEL = AGENT["model"]
-SERVING_MODELS = tuple(AGENT["serves_as"])
+SERVED_MODEL = AGENT["serves_as"]
 EFFORT = AGENT["effort"]
 PATH = "/openai/v1/responses"
 MAX_REQUEST_BYTES = 512 * 1024
@@ -34,9 +34,7 @@ PROPOSED_CAP = Decimal(AGENT["cap_usd"])
 STRUCTURED_TOOLS = {"glob", "grep", "patch", "read", "skill"} | TOOL_NAMES
 UNADVERTISED_STOCK_TOOLS = {"opencode_worktree_remove"}
 OUTPUT_INSTRUCTION = Path(__file__).with_name("public-output.md").read_text(encoding="ascii").strip()
-# Use the highest published rates, with input and cache writes added together.
-INPUT_RATE = Decimal(AGENT["usd_per_million"]["input"])
-OUTPUT_RATE = Decimal(AGENT["usd_per_million"]["output"])
+INPUT_RATE, OUTPUT_RATE = PRICES[MODEL]
 HTTP_REASONS = {
     400: "http_bad_request", 401: "http_key_rejected", 403: "http_access_denied",
     404: "http_route_missing", 408: "http_server_error", 429: "http_rate_limited",
@@ -661,7 +659,7 @@ def attest_stream(raw, *, require_exact_terminal=False):
             created = event.get("response")
             if (kind != "response.created" or type(created) is not dict
                     or type(created.get("id")) is not str or not created["id"]
-                    or created.get("model") not in SERVING_MODELS or created.get("output") != []):
+                    or created.get("model") != SERVED_MODEL or created.get("output") != []):
                 raise ResponseStop(ResponseReason.START)
             response_id = created["id"]
             model = created["model"]
@@ -721,7 +719,7 @@ def attest_stream(raw, *, require_exact_terminal=False):
         raise ResponseStop(incomplete_reason(terminal))
     if terminal.get("status") == "failed" or terminal.get("error"):
         raise ResponseStop(provider_error_reason(terminal.get("error"), ResponseReason.FAILED))
-    if (terminal.get("model") not in SERVING_MODELS or terminal.get("status") != "completed"
+    if (terminal.get("model") != SERVED_MODEL or terminal.get("status") != "completed"
             or terminal.get("store") is True
             or terminal.get("service_tier") not in (None, "default")):
         raise ResponseStop(ResponseReason.ENVELOPE)

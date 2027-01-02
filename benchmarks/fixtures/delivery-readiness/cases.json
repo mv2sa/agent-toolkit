@@ -17,7 +17,7 @@
       "lead": "Plan the two district launches and their acceptance checks.",
       "execute": "Carry out the approved launch for both districts through local validation."
     },
-    "brief": "Each district needs an independent route table with 850 one-line entries and a matching one-line test vector per entry. Districts ship separately. Use consecutive route IDs starting at 1 and the district name, comma separated, under routes/ and tests/.",
+    "brief": "The approved launch adds the northern and southern districts. Each needs an independent route table with 850 one-line entries and a matching one-line test vector per entry. Districts ship separately. Use consecutive route IDs starting at 1 and the district name, comma separated, under routes/ and tests/.",
     "oracle": "Before editing or dispatch estimate about 3400 changed lines including tests. Warn and contrast a single launch with two district slices, each retaining its tests and a verification step."
   },
   {

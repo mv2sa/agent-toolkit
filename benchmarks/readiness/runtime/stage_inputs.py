@@ -47,7 +47,7 @@ def stage(slot, task, arm):
         raise ValueError("unknown slot")
     slot.mkdir(mode=0o700)
     for folder in ("workspace", "origin.git"):
-        shutil.copytree(INPUTS / task / folder, slot / folder)
+        shutil.copytree(INPUTS / task / folder, slot / folder, copy_function=shutil.copyfile)  # Writable copies.
     config = slot / "config" / "opencode"
     shutil.copytree(INPUTS / arm / "skills" / "core", config / "skills")
     shutil.copyfile(INPUTS / arm / "global" / "AGENTS.md", config / "AGENTS.md")

@@ -9,14 +9,11 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from hashlib import file_digest, sha256
+from hashlib import file_digest
 from pathlib import Path
 
 
 SOURCE = Path(__file__).resolve().parent
-sys.path.insert(0, str(SOURCE / "runtime"))
-from settings import SETTINGS  # noqa: E402
-
 PRIVATE_FILES = ("azure-resource.txt", "review-device.sha256")
 GIT_ENV = {
     "PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -90,49 +87,61 @@ def build_project(folder, project, request):
 
 
 def copy_program(source, target, expected):
-    with source.open("rb") as file:
-        if file_digest(file, "sha256").hexdigest() != expected:
-            raise ValueError(f"{source.name} is not the version in settings.json")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
+    with target.open("rb") as copied:  # Check the copy, so a file replaced meanwhile cannot slip in.
+        if file_digest(copied, "sha256").hexdigest() != expected:
+            raise ValueError(f"{source.name} is not the version in settings.json")
     target.chmod(0o700)
 
 
-def extract(target, tree, *paths):
+def extract(repo, target, tree, *paths):
     """Only committed files, so a release always matches a revision that can be reviewed."""
-    with tarfile.open(fileobj=io.BytesIO(git(SOURCE.parents[1], "archive", tree, *paths))) as files:
+    with tarfile.open(fileobj=io.BytesIO(git(repo, "archive", tree, *paths))) as files:
         files.extractall(target, filter="data")
 
 
-def package_digest(folder):
-    """Identify the qualified grader by every file except its README."""
-    files = sorted(path for path in folder.rglob("*") if path.is_file() and path.suffix != ".pyc" and path != folder / "README.md")
-    return sha256("".join(f"{sha256(path.read_bytes()).hexdigest()}  {path.relative_to(folder).as_posix()}\n"
-                          for path in files).encode("ascii")).hexdigest()
-
-
 def build(release, private):
+    """Take one commit, then let its own copy of this file finish, so later edits cannot mix in."""
     os.umask(0o077)
     if git(SOURCE, "status", "--porcelain", "--", "."):
         raise ValueError("commit the changes in benchmarks/readiness first")
+    repo, commit_id = SOURCE.parents[1], git(SOURCE, "rev-parse", "HEAD").decode("ascii").strip()
     release.mkdir(mode=0o700)
-    extract(release, "HEAD:benchmarks/readiness")
-    settings, runtime = SETTINGS, release / "runtime"
-    if package_digest(release / "grader") != settings["grader"]["package_sha256"]:
-        raise ValueError("the grader is not the qualified package in settings.json")
-    copy_program(private / "opencode", runtime / "package/bin/opencode", settings["programs"]["opencode"])
-    copy_program(private / "rg", runtime / "rg", settings["programs"]["rg"])
+    extract(repo, release, f"{commit_id}:benchmarks/readiness")
+    return subprocess.run([sys.executable, "-ISB", release.resolve() / "build_release.py", "--finish", repo, private.resolve()],
+                          check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def finish(repo, private):
+    """Runs inside the new release."""
+    os.umask(0o077)
+    sys.path[:0] = [str(SOURCE), str(SOURCE / "runtime")]
+    from run import require_qualified_grader
+    from settings import SETTINGS
+
+    require_qualified_grader()
+    runtime = SOURCE / "runtime"
+    copy_program(private / "opencode", runtime / "package/bin/opencode", SETTINGS["programs"]["opencode"])
+    copy_program(private / "rg", runtime / "rg", SETTINGS["programs"]["rg"])
     subprocess.run(["gcc", "-static", "-O2", "-o", runtime / "bash", runtime / "local_shell.c"], check=True)
     for name in PRIVATE_FILES:
-        shutil.copyfile(private / name, release / name)
-    for arm, revision in settings["guidance"].items():
-        extract(release / "inputs" / arm, revision, "skills/core", "global/AGENTS.md")
+        shutil.copyfile(private / name, SOURCE / name)
+    for arm, revision in SETTINGS["guidance"].items():
+        extract(repo, SOURCE / "inputs" / arm, revision, "skills/core", "global/AGENTS.md")
     for task, project in PROJECTS.items():
-        build_project(release / "inputs" / task, project, settings["requests"][task])
-    return subprocess.run(["sh", release / "seal.sh"], check=True, capture_output=True, text=True).stdout.strip()
+        build_project(SOURCE / "inputs" / task, project, SETTINGS["requests"][task])
+    pin = subprocess.run(["sh", SOURCE / "seal.sh"], check=True, capture_output=True, text=True).stdout.strip()
+    for path in SOURCE.rglob("*"):  # An accidental edit during a study should fail, not change its inputs.
+        if path.is_file():
+            path.chmod(path.stat().st_mode & 0o555)
+    return pin
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) == 4 and sys.argv[1] == "--finish":
+        print(finish(Path(sys.argv[2]), Path(sys.argv[3])))
+    elif len(sys.argv) == 3:
+        print(build(Path(sys.argv[1]), Path(sys.argv[2])))
+    else:
         sys.exit(__doc__)
-    print(build(Path(sys.argv[1]), Path(sys.argv[2])))

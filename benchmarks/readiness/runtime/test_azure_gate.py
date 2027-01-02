@@ -16,6 +16,8 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import azure_gate as gate
 
+OTHER_EFFORT = "low" if gate.EFFORT != "low" else "medium"
+
 
 def encode(value):
     return json.dumps(value).encode()
@@ -24,7 +26,7 @@ def encode(value):
 def request(text="fixture", **overrides):
     return encode({
         "model": gate.MODEL, "stream": True, "store": False, "max_output_tokens": gate.MAX_OUTPUT_TOKENS,
-        "reasoning": {"effort": "high"}, "input": [{"role": "user", "content": text}],
+        "reasoning": {"effort": gate.EFFORT}, "input": [{"role": "user", "content": text}],
         "tools": [], **overrides,
     })
 
@@ -35,9 +37,9 @@ def frame(kind, sequence, **fields):
 
 
 def completion(response_id="resp_fixture", *, detail=(), output=(), **overrides):
-    session = {"id": response_id, "model": gate.SERVING_MODELS[1], "output": []}
+    session = {"id": response_id, "model": gate.SERVED_MODEL, "output": []}
     response = {
-        **session, "status": "completed", "reasoning": {"effort": "high"}, "output": list(output),
+        **session, "status": "completed", "reasoning": {"effort": gate.EFFORT}, "output": list(output),
         "usage": {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40}, **overrides,
     }
     return (frame("response.created", 0, response=session) + b"".join(detail)
@@ -178,7 +180,7 @@ class AzureGate(unittest.TestCase):
 
     def test_wrong_model_or_unsupported_billable_features_stop_locally(self):
         for change in (
-            {"reasoning": {"effort": "low"}}, {"store": True}, {"max_output_tokens": 8193},
+            {"reasoning": {"effort": OTHER_EFFORT}}, {"store": True}, {"max_output_tokens": 8193},
             {"model": "unexpected"}, {"tools": [{"type": "web_search"}]},
             {"previous_response_id": "prior"}, {"service_tier": "priority"}, {"background": True},
             {"input": [{"role": "user", "content": [{"type": "input_image", "image_url": "fixture"}]}]},
@@ -242,7 +244,7 @@ class AzureGate(unittest.TestCase):
     def test_only_one_completed_terminal_with_exact_attestation_counts(self):
         for reply in (
             completion(model="unexpected"), completion(id="other"), completion(response_id=""),
-            completion(reasoning={"effort": "medium"}),
+            completion(reasoning={"effort": OTHER_EFFORT}),
             completion() + completion(), b"data: {}\n\n",
             completion(usage={"input_tokens": 25.0, "output_tokens": 15, "total_tokens": 40}),
             completion().replace(b"event: response.created", b"event: response.completed"),
@@ -517,7 +519,7 @@ class AzureGate(unittest.TestCase):
 
     def test_charge_above_reservation_is_recorded_and_withheld(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", Decimal("0.02"))
+            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
             ledger.start_slot()
             usage = {"input_tokens": 90_000, "output_tokens": 15, "total_tokens": 90_015}
             with self.assertRaises(ValueError):
@@ -532,11 +534,11 @@ class AzureGate(unittest.TestCase):
         def reject(_):
             raise ValueError("fixture announcement")
 
-        start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []})
+        start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []})
         for tokens in (25, 90_000):
             usage = {"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15}
             failed = start + frame("response.failed", 1, response={
-                "id": "resp_fixture", "model": gate.SERVING_MODELS[1], "error": {"code": "server_error"}, "usage": usage})
+                "id": "resp_fixture", "model": gate.SERVED_MODEL, "error": {"code": "server_error"}, "usage": usage})
             for stream, observe, replayed, reason in (
                 (completion(usage=usage), reject, False, "tool_or_public_announcement_validation"),
                 (completion(usage=usage), None, True, "response_replay"),
@@ -611,7 +613,7 @@ class AzureGate(unittest.TestCase):
 
     def test_specific_response_stops_seal_only_fixed_reasons(self):
         private = "fictional private marker"
-        response = {"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []}
+        response = {"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []}
         start = frame("response.created", 0, response=response)
         item = {"id": "msg_fixture", "type": "message", "role": "assistant", "content": []}
         add = frame("response.output_item.added", 1, output_index=0, item=item)
@@ -705,7 +707,7 @@ class AzureGate(unittest.TestCase):
 
     def test_provider_failures_report_only_known_categories(self):
         marker = "fictional private provider detail"
-        response = {"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []}
+        response = {"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []}
         start = frame("response.created", 0, response=response)
         cases = (
             (start + frame("response.failed", 1, response={

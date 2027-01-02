@@ -27,16 +27,17 @@ do blinded graders see it.
 
 ## Run the next study
 
-Model, effort, prices, limits, guidance versions, requests and run order are all in
-[`settings.json`](settings.json). Changing them needs no code.
+Model, effort, limits, guidance versions, requests and run order are all in
+[`settings.json`](settings.json). Changing them needs no code, as long as the model has
+a price in [`runtime/settings.py`](runtime/settings.py).
 
 1. **Fill a private folder once.** It holds the `opencode` and `rg` programs named
    in `settings.json`, `azure-resource.txt` with the Azure resource name, and
    `review-device.sha256` with the identity of the approval device. Never commit it.
 2. **Edit `settings.json` and commit it.** Releases are built only from committed
-   files. Give `protocol` a new name, set the two guidance commits
-   and the requests, and use the highest published prices. Write down the
-   question and the success rule before any counted run.
+   files. Give `protocol` a new name and set the two guidance commits and the requests.
+   `serves_as` is the exact name Azure answers with. Write down the question and the
+   success rule before any counted run.
 3. **Build and rehearse.** This takes about three minutes and calls no provider:
 
    ```bash
@@ -54,18 +55,21 @@ The published settings rebuild the #46 study exactly: same guidance, requests, f
 and commit IDs. Its new guidance is on a pull request branch, so fetch it first with
 `git fetch origin pull/51/head`.
 
-**What still needs code:** a new kind of task needs its project in
-`build_release.py`, its outcome rules in `outcomes.py` and a grader qualified for it.
-The current [grader](grader/README.md) only knows warnings before a build and splits
-before a pull request.
-The agent must be a GPT model served by Azure: OpenCode gives other models different
-editing tools, which the request broker refuses.
+**What needs a reviewed code change:**
+
+- **A new kind of task:** its project in `build_release.py`, its outcome rules in
+  `outcomes.py` and a grader qualified for it. The current [grader](grader/README.md)
+  only knows warnings before a build and splits before a pull request.
+- **Another grader:** `run.py` names the one that passed. No setting can replace it.
+- **A model without a price:** add its highest published rates to the list, because every
+  limit relies on them. It must be a GPT model on Azure. OpenCode gives other models
+  different editing tools, which the request broker refuses.
 
 **Spending:** no limit can go above $10 for the agent or the grader, even by approval
 during a run. The budget holds the most each request could cost, counting one token per
 byte sent, so a costly model stops well before it has spent its limit. The rehearsal
-runs a whole fictional study at your prices. If it stops with `request_budget`, the real
-study would too: 48 sessions fit easily on Luna, but not at the price of Sol.
+ends by saying what a study of its size would use. 48 sessions fit easily on Luna, but
+not at the price of Sol.
 
 ## Checks
 

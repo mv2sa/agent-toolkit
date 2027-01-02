@@ -394,7 +394,7 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
     """One launch. Its receipt holds counts and fixed codes only; text stays in the private slot files."""
     from azure_capacity import check_capacity
     from measurement_witness import from_seed
-    from deployment import choose_deployment
+    from deployment import keep_deployment
     from scoring import load_scorer, packet_fits
     from stage_inputs import INPUTS
 
@@ -402,6 +402,8 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
     code = load_scorer()
     result = {"protocol": PROTOCOL, "mode": mode, "manifest": pin, "status": "stopped", "phase": "capture"}
     total = len(schedule(mode))
+    kept = stage.with_name(stage.name.removesuffix(mode) + "deployment.json")
+    same_deployment = lambda metadata, model: keep_deployment(kept, metadata, model, write_new)
     try:
         if resource != qualified["EXPECTED_RESOURCE"]:
             raise StudyStop("resource_not_authorized")
@@ -410,7 +412,7 @@ def run(stage, mode, launch, pin, qualified, credentials, reviewer):
             remaining = limit(stage, "agent") - spent(stage, "agent")
             if remaining <= 0:
                 raise StudyStop("agent_budget")
-            capacity = check_capacity(launch / "capacity", pin, qualified, choose_deployment, resource, key, remaining,
+            capacity = check_capacity(launch / "capacity", pin, qualified, same_deployment, resource, key, remaining,
                                       accepted(stage, "*.status"))
             if capacity is None:
                 raise StudyStop("capacity_preflight")

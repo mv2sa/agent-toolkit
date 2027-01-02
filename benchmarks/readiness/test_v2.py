@@ -70,7 +70,7 @@ def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
     calls = [{"type": "function_call", "id": f"fc_{serial}_{n}", "call_id": f"call_{serial}_{n}", "status": "completed",
               "name": name, "arguments": json.dumps(inputs)} for n, (name, inputs) in enumerate(tools)]
     items += calls + message if tools_first else message + calls
-    shell = {"id": f"resp_{serial}", "object": "response", "model": azure_gate.SERVING_MODELS[-1], "created_at": 1,
+    shell = {"id": f"resp_{serial}", "object": "response", "model": azure_gate.SERVED_MODEL, "created_at": 1,
              "status": "in_progress", "output": []}
     events = [{"type": "response.created", "response": shell}]
     for index, item in enumerate(items):
@@ -459,7 +459,10 @@ def refuses(action):
 
 
 def check_protocol():
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
+    """A whole study. Limits are lifted so that every model can be rehearsed; the last line says what it could cost."""
+    lifted = Decimal(10_000)
+    with (tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch, patch.object(azure_gate, "MOST_APPROVABLE", lifted),
+          patch.dict(study.CAPS, agent=lifted, grader=lifted)):
         world = World(Path(scratch))
         os.chmod(scratch, 0o700)
         with patch.object(launcher, "RUNS", world.runs):
@@ -518,10 +521,11 @@ def check_protocol():
             ("grading", 2, 1, "transport", None), ("grading", 4, 1, "transport", None), ("grading", 4, 2, "transport", None),
             ("grading", 5, 1, "unexpected_Stop", "grader"), ("slot", 2, 1, "http_rate_limited", None),
             ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "timeout", None)], result["reruns"]
-        assert Decimal(result["agent_usd"]) <= study.CAPS["agent"] and Decimal(result["grader_usd"]) <= study.CAPS["grader"]
+        used = {kind: Decimal(result[f"{kind}_usd"]) for kind in ("agent", "grader")}
         assert not any(SECRET.encode() in path.read_bytes() for path in world.runs.rglob("*") if path.is_file())
         assert all(path.stat().st_mode & 0o077 == 0 for path in world.runs.rglob("*"))
         assert refuses(lambda: world.launch("study"))
+    return used
 
 
 @contextmanager
@@ -767,7 +771,7 @@ def check_launcher():
     with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         root = Path(scratch)
         copy = root / "release"
-        shutil.copytree(launcher.QUALIFIER, copy)
+        shutil.copytree(launcher.QUALIFIER, copy, copy_function=shutil.copyfile)
         copy.chmod(0o700)
         shutil.copyfile(launcher.ROOT / "seal.sh", copy / "seal.sh")
         seal = lambda: launcher.subprocess.run(["sh", copy / "seal.sh"], check=True, capture_output=True, text=True).stdout.strip()
@@ -778,6 +782,10 @@ def check_launcher():
         assert refuses(lambda: launcher.verify_tree(copy, pin))
         seal()
         assert refuses(lambda: launcher.verify_tree(copy, pin))
+        with patch.object(launcher, "QUALIFIER", copy):
+            assert refuses(launcher.require_qualified_grader)
+        # Nothing in a built release can be edited by accident.
+        assert not any(path.stat().st_mode & 0o222 for path in launcher.ROOT.rglob("*") if path.is_file())
 
         locked = root / "locked"
         locked.mkdir(mode=0o500)
@@ -994,7 +1002,7 @@ def check_hard_stops():
             code, result = world.launch("qualification")
         assert code == 1 and result["reason"] == "agent_budget" and not list(world.stage.rglob("*.claim"))
         with (patch.object(study, "run_slot", quick_slot),
-              patch.object(study, "spent", lambda _stage, kind: study.CAPS["agent"] * Decimal("0.98") if kind == "agent" else Decimal(0))):
+              patch.object(study, "spent", lambda _stage, kind: study.CAPS["agent"] - azure_gate.reservation(20_000) if kind == "agent" else Decimal(0))):
             code, result = world.launch("qualification")
         assert code == 0 and result["slots_sealed"] == 8, result
     with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
@@ -1036,4 +1044,7 @@ if __name__ == "__main__":
                   check_grader_faults, check_replay, check_earlier_stops, check_hard_stops, check_protocol):
         began = time.monotonic()
         detail = check()
-        print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if detail else ""), flush=True)
+        print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if type(detail) is int else ""), flush=True)
+    for kind, usd in detail.items():
+        fits = "fits" if usd <= study.CAPS[kind] else "does NOT fit"
+        print(f"this fictional study used ${usd:.2f} for the {kind}, which {fits} the ${study.CAPS[kind]} limit; real sessions may use more")
