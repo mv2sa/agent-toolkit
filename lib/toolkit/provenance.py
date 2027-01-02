@@ -38,6 +38,7 @@ from .provenance_adapters import (
     merge_collected_telemetry,
     parse_external_session_spec,
 )
+from .provenance_codex import collect_codex_receipt
 from .provenance_runtime import collect_opencode_receipt
 from .telemetry import default_opencode_db
 
@@ -2076,7 +2077,13 @@ def collect_pr_provenance(
         parse_external_session_spec(s, adapters=external_adapters) for s in (external_sessions or [])
     ]
     auto_env = not explicit_sessions and not explicit_external
-    revision_bound = auto_env and bool(os.environ.get("OPENCODE_SESSION_ID"))
+    receipt_client = None
+    if auto_env:
+        if os.environ.get("OPENCODE_SESSION_ID"):
+            receipt_client = "opencode"
+        elif os.environ.get("CODEX_THREAD_ID"):
+            receipt_client = "codex"
+    revision_bound = receipt_client is not None
 
     if manual_only and explicit_external:
         raise ValueError("--manual-only cannot be combined with --external-session")
@@ -2337,11 +2344,11 @@ def collect_pr_provenance(
     if declared_dev_entries and not explicit_sessions and not explicit_external:
         return _build_declared_result(status="manual_declared", reason=None)
 
-    # Automatic OpenCode attribution requires a revision receipt; the SQLite reader is explicit-only.
+    # Clients with revision receipts never fall back to a session-level store.
     parts: list[dict[str, Any]] = []
     if revision_bound:
         registry = EXTERNAL_TELEMETRY_ADAPTERS if external_adapters is None else external_adapters
-        if any(adapter.env_roots(os.environ) for adapter in registry.values()):
+        if any(name != receipt_client and adapter.env_roots(os.environ) for name, adapter in registry.items()):
             return _build_missing_result("telemetry_unavailable")
         checkout = _git_output(repo.resolve(), ["rev-parse", "--show-toplevel", "HEAD"])
         if not checkout or len(checkout.splitlines()) != 2:
@@ -2349,7 +2356,8 @@ def collect_pr_provenance(
         worktree, current_head = checkout.splitlines()
         if current_head != shas["head_sha"] or explicit_review_head not in (None, current_head):
             return _build_missing_result("telemetry_unavailable")
-        parts.append(collect_opencode_receipt(
+        collector = collect_codex_receipt if receipt_client == "codex" else collect_opencode_receipt
+        parts.append(collector(
             os.environ,
             worktree=Path(worktree),
             head_sha=current_head,
