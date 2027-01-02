@@ -8,7 +8,6 @@ import os
 import re
 import subprocess
 import sys
-import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -2077,51 +2076,41 @@ def test_check_delivery_state_follows_relative_repository_paths(tmp_path):
     assert _delivery_cli(outer / "module", "--base-ref", "origin/base")["split_advisory"] == plain
 
 
-def test_check_delivery_state_reads_large_files_in_parts(tmp_path):
+@pytest.mark.parametrize("name", ["edited.txt", "renamed.txt", "added.bin"])
+def test_check_delivery_state_refuses_large_files_before_reading_them(tmp_path, monkeypatch, capsys, name):
     _init_disposable_repo(tmp_path)
-    (tmp_path / "large.txt").write_bytes(b"a line of text\n" * 2_000_000 + b"end")
-    (tmp_path / "large.bin").write_bytes(b"\0" * 30_000_000)
+    lines = "".join(f"line {number}\n" for number in range(5000))
+    for old in ("edited.txt", "old.txt"):
+        (tmp_path / old).write_text(lines, encoding="utf-8")
     _git(tmp_path, "add", ".")
-    found = {name: _git(tmp_path, "rev-parse", f":{name}").stdout.strip() for name in ("large.txt", "large.bin")}
-    tracemalloc.start()
-    try:
-        for name, lines in (("large.txt", 2_000_001), ("large.bin", None)):
-            assert check_delivery_state._recorded_lines(tmp_path, _clean_git_env(), "100644", found[name]) == lines
-        assert tracemalloc.get_traced_memory()[1] < 1_000_000
-    finally:
-        tracemalloc.stop()
-    with pytest.raises(ValueError, match="could not read"):
-        check_delivery_state._recorded_lines(tmp_path, _clean_git_env(), "100644", "1" * 40)
-
-
-def test_check_delivery_state_does_not_guess_for_a_text_file_git_will_not_compare(tmp_path, monkeypatch, capsys):
-    _init_disposable_repo(tmp_path)
-    (tmp_path / "large.txt").write_bytes(b"line\n" * 1000)
-    _git(tmp_path, "add", ".")
-    _git(tmp_path, "commit", "-m", "large")
-    _git(tmp_path, "branch", "large")
-    (tmp_path / "large.txt").write_bytes(b"line\n" * 999 + b"edit\n")
-    _git(tmp_path, "commit", "-am", "one line")
+    _git(tmp_path, "commit", "-m", "before")
+    _git(tmp_path, "branch", "base")
+    if name == "renamed.txt":
+        (tmp_path / "old.txt").unlink()
+    (tmp_path / name).write_bytes(b"\0" * 60_000 if name == "added.bin" else (lines + "one more\n").encode())
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "after")
+    _git(tmp_path, "gc", "--quiet")  # Packed files can be stored as differences that Git must rebuild in memory.
     for key in _GIT_ENV_STRIP:
         monkeypatch.delenv(key, raising=False)
-    isolated = check_delivery_state._isolated_env
+    actual, commands = check_delivery_state._run_git, []
 
-    def with_a_low_limit(repo, folder, oid):  # Git's own limit is 512 MiB.
-        env = isolated(repo, folder, oid)
-        with (folder / "config").open("a", encoding="ascii") as config:
-            config.write("[core]\n\tbigFileThreshold = 1k\n")
-        return env
+    def recorded(repo, args, env=None, data=None):
+        commands.append(args)
+        return actual(repo, args, env, data)
 
-    assert check_delivery_state.main([str(tmp_path), "--base-ref", "large"]) == 0
-    assert json.loads(capsys.readouterr().out)["split_advisory"]["counted_lines"] == 2
-    monkeypatch.setattr(check_delivery_state, "_isolated_env", with_a_low_limit)
-    assert check_delivery_state.main([str(tmp_path), "--base-ref", "large"]) == 2
+    monkeypatch.setattr(check_delivery_state, "_run_git", recorded)
+    size = (tmp_path / name).stat().st_size
+    monkeypatch.setattr(check_delivery_state, "MAX_COMPARED_BYTES", size)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 0
+    assert any("--numstat" in args for args in commands) and "split_advisory" in json.loads(capsys.readouterr().out)
+    commands.clear()
+    monkeypatch.setattr(check_delivery_state, "MAX_COMPARED_BYTES", size - 1)
+    assert check_delivery_state.main([str(tmp_path), "--base-ref", "base"]) == 2
     state = json.loads(capsys.readouterr().out)
-    assert "cannot compare a text file of this size: large.txt" in state["errors"][0] and "split_advisory" not in state
-    capsys.readouterr()
-    _git(tmp_path, "branch", "-f", "large", "large~1")  # A large new file still counts in full.
-    assert check_delivery_state.main([str(tmp_path), "--base-ref", "large"]) == 0
-    assert json.loads(capsys.readouterr().out)["split_advisory"]["counted_lines"] == 1000
+    assert f"too large to compare: {_git(tmp_path, 'rev-parse', f'HEAD:{name}').stdout.strip()}" in state["errors"][0]
+    assert "split_advisory" not in state
+    assert not any(option in args for args in commands for option in ("-M", "--numstat", "blob"))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in transport is a shell script")
@@ -2162,7 +2151,7 @@ def test_check_delivery_state_never_fetches_for_a_partial_clone(tmp_path, monkey
     before = stored()
     assert check_delivery_state.main([str(clone), "--base-ref", base]) == 2
     state = json.loads(capsys.readouterr().out)
-    assert "git diff-tree exited" in state["errors"][0] and "split_advisory" not in state
+    assert "not available locally" in state["errors"][0] and "split_advisory" not in state
     assert stored() == before
 
 
@@ -2207,10 +2196,10 @@ def test_check_delivery_state_invalid_policy_and_incomplete_comparison(tmp_path,
         monkeypatch.delenv(key, raising=False)
     actual = check_delivery_state._run_git
 
-    def incomplete(repo, args, env=None):
+    def incomplete(repo, args, env=None, data=None):
         if args[0] == "diff-tree":
             return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"warning: incomplete"), None
-        return actual(repo, args, env)
+        return actual(repo, args, env, data)
 
     monkeypatch.setattr(check_delivery_state, "_run_git", incomplete)
     assert check_delivery_state.main([str(tmp_path), "--base-ref", "main"]) == 2
