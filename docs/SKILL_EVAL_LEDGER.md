@@ -66,6 +66,17 @@ Three advertised core skills measured `+296` standing tokens. The fourth is avai
 
 ## Evaluated instruction bundles
 
+- [Issue #46: delivery readiness](../benchmarks/reports/delivery-readiness/report.md):
+  **Ship the rule for opening a pull request. Rework the rule for planning a
+  build.** In 12 matched pairs on Luna High, the new pull request guidance raised
+  workable splits from 0 to 12 of 12. Under the existing guidance 11 of 12 agents
+  measured the change, but none proposed a split. Before building, 0 of 12 agents
+  in both versions warned about the size and proposed a split, though 4 of 12 with
+  the new text did state the size. Both requests named the skill. Unprompted use, small changes and other
+  models were not measured. This is not a qualification; the rule ships separately
+  in [#91](https://github.com/mv2sa/agent-toolkit/pull/91). The attempt data is kept
+  for later study.
+
 - [UI clarity: guarded vs ordinary copy edit](../benchmarks/reports/ui-clarity/copy-pass-study/report.md):
   **Try a reviewed copy-only pass on existing screens; retain the opt-in exception.**
   In 16 held-out pairs on Luna High, the guarded workflow won once and tied 15

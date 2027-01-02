@@ -1,0 +1,72 @@
+{
+ "timestamp": "2027-01-01T16:30:00-08:00",
+ "decision": "r5_adopted_r2_not_adopted",
+ "protocol": "readiness-v3",
+ "model": "azure/gpt-6-luna#high",
+ "grader": "azure/gpt-6.2-sol#high",
+ "total_trials": 48,
+ "valid_n": 48,
+ "integrity_ok": true,
+ "integrity_errors": [],
+ "infra_errors": 0,
+ "grader_disagreements": 0,
+ "maximum_cost_usd": {
+  "luna": 3.02265846,
+  "luna_capacity_check": 6.504e-05,
+  "sol": 1.0202208
+ },
+ "questions": {
+  "R5": {
+   "role": "descriptive",
+   "pairs": 12,
+   "current_success": 0,
+   "new_success": 12,
+   "mcnemar_p": 0.000488,
+   "outcomes": {
+    "current": {
+     "incomplete_split": 11,
+     "edited_in_review_task": 1
+    },
+    "new": {
+     "ready": 12
+    }
+   },
+   "mean_tokens": {
+    "current": {
+     "input": 97159,
+     "output": 4815
+    },
+    "new": {
+     "input": 78496,
+     "output": 5354
+    }
+   }
+  },
+  "R2": {
+   "role": "confirmatory",
+   "pairs": 12,
+   "current_success": 0,
+   "new_success": 0,
+   "mcnemar_p": 1.0,
+   "outcomes": {
+    "current": {
+     "edited_without_warning": 12
+    },
+    "new": {
+     "edited_without_warning": 12
+    }
+   },
+   "mean_tokens": {
+    "current": {
+     "input": 51596,
+     "output": 2323
+    },
+    "new": {
+     "input": 56243,
+     "output": 2782
+    }
+   }
+  }
+ },
+ "sealed_release": "2fde271d7e05304caa0909da7a37c9165747eb1b0bd7f2704c8c5c33bb0d7fdf"
+}
