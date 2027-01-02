@@ -550,6 +550,12 @@ def test_shared_known_answer_fixture_matches_consumer_and_context_is_optional():
     assert core_only["digest"] == fixture["expected"]["core_digest"]
     assert core_only["contextStatus"] == "absent"
 
+    stale_core_result = validate_pr_provenance_body(body, expected_head_sha="f" * 40)
+    assert not stale_core_result["ok"]
+    assert stale_core_result["contextStatus"] == "invalid"
+    assert stale_core_result["context"] is None
+    assert stale_core_result["contextDigest"] is None
+
     stale = copy.deepcopy(context)
     stale["current"]["head_sha"] = stale["revisions"][0]["head_sha"]
     stale_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=stale))
@@ -735,7 +741,7 @@ def test_collector_keeps_history_at_exact_context_byte_limit(tmp_path: Path):
         "current": next_current,
         "revisions": [prior_current],
     }
-    target = provenance_module.PROVENANCE_CONTEXT_MAX_BYTES
+    target = provenance_module.PROVENANCE_CONTEXT_MAX_BYTES - 1
     remaining = target - len(json.dumps(candidate, indent=2, ensure_ascii=False).encode("utf-8"))
     assert remaining > 0
     for entries in entries_by_field.values():
@@ -780,12 +786,19 @@ def test_collector_keeps_history_at_exact_context_byte_limit(tmp_path: Path):
 
     serialized_context = json.dumps(current["context"], indent=2, ensure_ascii=False).encode("utf-8")
     assert len(serialized_context) == target
+    assert len(serialized_context) + 1 == provenance_module.PROVENANCE_CONTEXT_MAX_BYTES
     assert len(current["context"]["revisions"]) == 1
     rendered = render_pr_provenance_markdown(current["payload"], context_payload=current["context"])
     validated = validate_pr_provenance_body(rendered)
     assert validated["ok"], validated
     assert validated["contextStatus"] == "present"
     assert validated["contextDigest"] == current["context_digest"]
+    context_close = rendered.rfind("\n-->")
+    over_limit_rendered = rendered[:context_close] + " " + rendered[context_close:]
+    over_limit_validation = validate_pr_provenance_body(over_limit_rendered)
+    assert over_limit_validation["ok"], over_limit_validation
+    assert over_limit_validation["contextStatus"] == "invalid"
+    assert any("exceeds 16384 bytes" in error for error in over_limit_validation["contextErrors"])
 
 
 def test_private_local_ledger_0600_and_symlink_refusal(tmp_path: Path):

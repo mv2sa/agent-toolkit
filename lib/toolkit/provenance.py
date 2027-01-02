@@ -1216,16 +1216,17 @@ def validate_pr_provenance_body(
         context_errors.append(f"multiple un-fenced {PROVENANCE_CONTEXT_MARKER} blocks found")
     elif len(context_blocks) == 1:
         raw_context = context_blocks[0]
-        context_json = raw_context.strip()
-        if len(context_json.encode("utf-8")) > PROVENANCE_CONTEXT_MAX_BYTES:
+        # Match hosted intake's byte count, including the newline before the closing marker.
+        if len(raw_context.encode("utf-8")) > PROVENANCE_CONTEXT_MAX_BYTES:
             context_errors.append(f"{PROVENANCE_CONTEXT_MARKER} payload exceeds {PROVENANCE_CONTEXT_MAX_BYTES} bytes")
-        elif (
+        context_json = raw_context.strip()
+        if not context_errors and (
             SECRET_RE.search(context_json)
             or PATH_RE.search(context_json)
             or SESSION_ID_RE.search(context_json)
         ):
             context_errors.append(f"{PROVENANCE_CONTEXT_MARKER} payload contains sensitive local data")
-        else:
+        elif not context_errors:
             try:
                 parsed_context = json.loads(context_json)
             except (TypeError, ValueError, RecursionError):
@@ -1263,7 +1264,7 @@ def validate_pr_provenance_body(
             "present": True,
             "errors": errors,
             "contextErrors": context_errors,
-            "contextStatus": "invalid" if context_errors else ("present" if context_present else "absent"),
+            "contextStatus": "invalid" if context_errors or context_present else "absent",
             "digest": None,
             "payload": None,
             "context": None,
@@ -1352,9 +1353,10 @@ def _build_provenance_context(
         "current": current,
         "revisions": revisions[-64:],
     }
+    # The rendered block adds one newline before its closing marker, which hosted intake counts.
     while context["revisions"] and len(
         json.dumps(context, indent=2, ensure_ascii=False).encode("utf-8")
-    ) > PROVENANCE_CONTEXT_MAX_BYTES:
+    ) + 1 > PROVENANCE_CONTEXT_MAX_BYTES:
         context["revisions"].pop(0)
     context_errors = validate_provenance_context(
         context,
