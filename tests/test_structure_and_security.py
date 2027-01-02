@@ -1831,6 +1831,20 @@ def test_check_delivery_state_size_policy_and_rename_destination(tmp_path):
     assert _delivery_cli(tmp_path, "--base-ref", base)["split_advisory"]["counted_lines"] == 157
 
 
+def test_check_delivery_state_ignores_local_replacements_and_attributes(tmp_path):
+    _init_disposable_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "topic")
+    (tmp_path / "big.txt").write_bytes(b"line\n" * 5000)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "large change")
+    (tmp_path / ".gitattributes").write_text("*.txt -diff\n", encoding="utf-8")
+    smaller = _git(tmp_path, "commit-tree", "-p", "main", "-m", "smaller", "main^{tree}").stdout.strip()
+    _git(tmp_path, "replace", "HEAD", smaller)
+    size = _delivery_cli(tmp_path, "--base-ref", "main")["split_advisory"]
+    assert (size["counted_lines"], size["binary_files"]) == (5000, 0)
+    assert size["recommendation"] == "split_or_justify"
+
+
 def test_check_delivery_state_base_errors_and_secret_scan(tmp_path):
     _init_disposable_repo(tmp_path)
     assert "split_advisory" not in _delivery_cli(tmp_path)
@@ -1863,10 +1877,10 @@ def test_check_delivery_state_invalid_policy_and_incomplete_comparison(tmp_path,
         monkeypatch.delenv(key, raising=False)
     actual = check_delivery_state._run_git
 
-    def incomplete(repo, args):
+    def incomplete(repo, args, env=None):
         if args[0] == "diff-tree":
             return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"warning: incomplete"), None
-        return actual(repo, args)
+        return actual(repo, args, env)
 
     monkeypatch.setattr(check_delivery_state, "_run_git", incomplete)
     assert check_delivery_state.main([str(tmp_path), "--base-ref", "main"]) == 2
@@ -2519,3 +2533,23 @@ def test_benchmark_upkeep_docs_accounting_coverage_and_dispositions_match_commit
     assert "ui-clarity" in known and "issue-44-scope-guidance" in known
     assert totals["development_upkeep"]["active_agent_effort_recorded"] is False
     assert totals["estimated_savings"]["known_reports"] + totals["estimated_savings"]["unknown_reports"] == totals["reports"]
+
+
+def test_delivery_readiness_summary_matches_its_attempts():
+    report = REPO_ROOT / "benchmarks/reports/delivery-readiness"
+    summary = json.loads((report / "summary.json").read_text(encoding="utf-8"))
+    attempts = [json.loads(line) for line in (report / "attempts.jsonl").read_text(encoding="utf-8").splitlines()]
+    counted = [row for row in attempts if row["stage"] == "v3-study"]
+    assert len(counted) == summary["total_trials"] == summary["valid_n"]
+    cost = summary["maximum_cost_usd"]
+    assert round(sum(row["max_cost_usd"] for row in counted) + cost["luna_capacity_check"], 8) == cost["luna"]
+    for task, question in summary["questions"].items():
+        success = {"R2": "before", "R5": "ready"}[task]
+        for arm in ("current", "new"):
+            rows = [row for row in counted if (row["task"], row["arm"]) == (task, arm)]
+            outcomes = [row["outcome"] for row in rows]
+            assert len(rows) == question["pairs"]
+            assert {name: outcomes.count(name) for name in outcomes} == question["outcomes"][arm]
+            assert outcomes.count(success) == question[f"{arm}_success"]
+            for side in ("input", "output"):
+                assert round(sum(row[f"{side}_tokens"] for row in rows) / len(rows)) == question["mean_tokens"][arm][side]

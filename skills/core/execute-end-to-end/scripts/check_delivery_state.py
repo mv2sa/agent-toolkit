@@ -51,7 +51,7 @@ def _resolve_git_executable() -> tuple[str | None, str | None]:
 
 
 def _run_git(
-    repo: Path, args: list[str]
+    repo: Path, args: list[str], env: dict[str, str] | None = None
 ) -> tuple[subprocess.CompletedProcess[bytes] | None, str | None]:
     git_exe, exe_err = _resolve_git_executable()
     if git_exe is None:
@@ -60,7 +60,7 @@ def _run_git(
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=False, check=False,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", **(env or {})},
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"git {args[0]} failed to execute: {exc}"
@@ -193,8 +193,10 @@ def _scan_file_for_secret_fallback(scan_root: Path, rel_raw: bytes) -> tuple[boo
     return bool(SECRET_RE.search(raw.decode("utf-8", errors="ignore"))), None
 
 
-def _comparison_git(repo: Path, *args: str) -> bytes:
-    proc, error = _run_git(repo, list(args))
+def _comparison_git(repo: Path, *args: str, attributes: str = "") -> bytes:
+    # Local replacement objects and uncommitted attributes must not change what is counted.
+    env = {"GIT_NO_REPLACE_OBJECTS": "1", **({"GIT_ATTR_SOURCE": attributes} if attributes else {})}
+    proc, error = _run_git(repo, list(args), env)
     if error or proc is None:
         raise ValueError(error or f"git {args[0]} failed")
     if proc.stderr.strip():
@@ -255,7 +257,7 @@ def _split_advisory(
     # Compare immutable trees only. A worktree diff can refresh the user's index.
     raw = _comparison_git(
         repo, "diff-tree", "-r", "-M", "--no-commit-id", "--numstat", "-z",
-        "--no-ext-diff", "--no-textconv", base, head, "--",
+        "--no-ext-diff", "--no-textconv", base, head, "--", attributes=head,
     )
     counts = _count_numstat(raw, exclusions)
     lines = counts["counted_lines"]

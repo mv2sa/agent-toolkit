@@ -12,6 +12,7 @@
  "grader_disagreements": 0,
  "maximum_cost_usd": {
   "luna": 3.02265846,
+  "luna_capacity_check": 6.504e-05,
   "sol": 1.0202208
  },
  "questions": {

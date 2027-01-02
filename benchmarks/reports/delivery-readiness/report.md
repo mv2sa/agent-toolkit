@@ -43,7 +43,8 @@ test.
   were not tested.
 - **The bundled size script was not run by agents.** They had no shell and used a
   read-only tool that returned the same kind of counts. The script has its own
-  tests.
+  tests. After the study it gained protection against local Git settings that could
+  hide lines.
 - **The tested version had all the readiness text**, including the R2 lines and a
   matching paragraph in `lead-end-to-end`. Only the two R5 lines and the script
   ship. They are unchanged from the tested text, but that smaller combination was
