@@ -68,8 +68,8 @@ and commit IDs. Its new guidance is on a pull request branch, so fetch it first 
 **Spending:** no limit can go above $10 for the agent or the grader, even by approval
 during a run. The budget holds the most each request could cost, counting one token per
 byte sent, so a costly model stops well before it has spent its limit. The rehearsal
-ends by saying what a study of its size would use. 48 sessions fit easily on Luna, but
-not at the price of Sol.
+ends by saying what its fictional study used and the limit it needed. 48 sessions fit
+easily on Luna, but not at the price of Sol.
 
 ## Checks
 

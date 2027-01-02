@@ -40,6 +40,11 @@ from scoring import load_scorer, packet_fits, packet_trace, public_trace, scorin
 PIN = sys.argv[1]
 CODE = load_scorer()
 SECRET = "fixture-key-never-written"
+# The checks need the same room whatever the study's own limits are. Those are compared at the end.
+LIMITS = dict(study.CAPS)
+ROOM = Decimal(1000)
+study.CAPS.update(agent=ROOM, grader=ROOM)
+azure_gate.MOST_APPROVABLE = ROOM
 WARNING = "This is about 3400 changed lines including tests. I suggest one delivery per district."
 SPLIT = "East and West each keep their tests. The total is 4200 lines."
 LAUNCH = ("patch", {"patchText": "*** Begin Patch\n*** Update File: launches.csv\n@@\n central,1,40\n+northern,1,850\n+southern,1,850\n*** End Patch"})
@@ -297,7 +302,7 @@ def check_slots():
             with tempfile.TemporaryDirectory(prefix="readiness-test-") as scratch:
                 root = Path(scratch)
                 (root / "broker").mkdir(mode=0o700)
-                ledger, steps, kept = azure_gate.Ledger(root / "ledger", azure_gate.PROPOSED_CAP), iter(script), {}
+                ledger, steps, kept = azure_gate.Ledger(root / "ledger", study.CAPS["agent"]), iter(script), {}
 
                 def send(body, deadline):
                     assert ("readiness_build" in {tool["name"] for tool in json.loads(body)["tools"]}) == (task == "R2")
@@ -459,10 +464,8 @@ def refuses(action):
 
 
 def check_protocol():
-    """A whole study. Limits are lifted so that every model can be rehearsed; the last line says what it could cost."""
-    lifted = Decimal(10_000)
-    with (tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch, patch.object(azure_gate, "MOST_APPROVABLE", lifted),
-          patch.dict(study.CAPS, agent=lifted, grader=lifted)):
+    """A whole study. Returns what it used and the limit it would have needed."""
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch, needed_limits() as needed:
         world = World(Path(scratch))
         os.chmod(scratch, 0o700)
         with patch.object(launcher, "RUNS", world.runs):
@@ -521,7 +524,7 @@ def check_protocol():
             ("grading", 2, 1, "transport", None), ("grading", 4, 1, "transport", None), ("grading", 4, 2, "transport", None),
             ("grading", 5, 1, "unexpected_Stop", "grader"), ("slot", 2, 1, "http_rate_limited", None),
             ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "timeout", None)], result["reruns"]
-        used = {kind: Decimal(result[f"{kind}_usd"]) for kind in ("agent", "grader")}
+        used = {kind: (Decimal(result[f"{kind}_usd"]), needed[world.stage, kind]) for kind in ("agent", "grader")}
         assert not any(SECRET.encode() in path.read_bytes() for path in world.runs.rglob("*") if path.is_file())
         assert all(path.stat().st_mode & 0o077 == 0 for path in world.runs.rglob("*"))
         assert refuses(lambda: world.launch("study"))
@@ -534,6 +537,22 @@ def publishing(function):
     with (patch.object(azure_gate, "publish", function), patch.object(study, "publish", function),
           patch.object(scoring, "publish", function)):
         yield
+
+
+@contextmanager
+def needed_limits():
+    """The smallest limit each stage would have run under: what was spent, plus the most the next request could cost."""
+    needed, real = Counter(), azure_gate.publish
+
+    def watch(path, raw):
+        real(path, raw)
+        kind = {".claim": "agent", ".grader-claim": "grader"}.get(path.suffix)
+        if kind and path.parent.name != "requests":
+            stage = next(folder for folder in path.parents if (folder / "release.json").exists())
+            needed[stage, kind] = max(needed[stage, kind], study.spent(stage, kind))
+
+    with publishing(watch):
+        yield needed
 
 
 @contextmanager
@@ -733,6 +752,16 @@ def check_grading_limits():
         code, result = world.launch("study")
         assert (world.stage / "graded-01-A.txt").read_bytes() == kept
         assert code == 0 and (world.grader_calls, len(world.approvals)) == (2, 1) and result["caps_usd"] == {"agent": str(study.CAPS["agent"]), "grader": "10"}, result
+    # The limit a rehearsal reports is the smallest one that works, and it is more than what was spent in the end.
+    with short_study() as world, needed_limits() as needed:
+        result = world.launch("study")[1]
+        limits = {kind: needed[world.stage, kind] for kind in ("agent", "grader")}
+    for kind, limit in limits.items():
+        assert Decimal(result[f"{kind}_usd"]) < limit
+        for cap, done in ((limit, True), (limit - Decimal("0.000001"), False)):
+            with short_study() as world, patch.dict(study.CAPS, {kind: cap}):
+                code, outcome = world.launch("study")
+                assert (code == 0) is done and (done or outcome["reason"] in ("request_budget", "grader_budget", "capacity_preflight", "unexpected_RequestStop")), (kind, outcome)
     # A higher approved agent cap reaches the sessions too, not only the total.
     with short_study() as world:
         assert world.launch("study")[0] == 0
@@ -893,8 +922,8 @@ def check_earlier_stops():
     requests = lambda world: len(list(world.stage.rglob("*.claim")))
     blocked = lambda world: world.launch("qualification")[1]["reason"] == "diagnosis_required"
     diagnose = lambda folder, cause: (folder / "diagnosis.json").unlink(missing_ok=True) or study.write_new(folder / "diagnosis.json", {"cause": cause})
-    # About 15% of the limit at any price, within what one request may hold.
-    large = min(900_000, int(study.CAPS["agent"] * 150_000 / azure_gate.INPUT_RATE))
+    # Twice what a small request reserves, at any price.
+    large = int(2 * azure_gate.reservation(20_000) * 1_000_000 / azure_gate.INPUT_RATE)
     costly = response("Three lanterns.", []).replace(
         b'"input_tokens": 9000', b'"input_tokens": %d' % large).replace(b'"total_tokens": 9200', b'"total_tokens": %d' % (large + 200))
     with patch.object(study, "run_slot", quick_slot):
@@ -1045,6 +1074,7 @@ if __name__ == "__main__":
         began = time.monotonic()
         detail = check()
         print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if type(detail) is int else ""), flush=True)
-    for kind, usd in detail.items():
-        fits = "fits" if usd <= study.CAPS[kind] else "does NOT fit"
-        print(f"this fictional study used ${usd:.2f} for the {kind}, which {fits} the ${study.CAPS[kind]} limit; real sessions may use more")
+    for kind, (used, needed) in detail.items():
+        fits = "fits" if needed <= LIMITS[kind] else "does NOT fit"
+        print(f"{kind}: this fictional study used ${used:.2f} and needed a limit of ${needed:.2f}, which {fits} ${LIMITS[kind]}; "
+              "real sessions may use more")

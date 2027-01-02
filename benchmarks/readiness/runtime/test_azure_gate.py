@@ -16,6 +16,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import azure_gate as gate
 
+BUDGET = gate.MOST_APPROVABLE  # Enough for these requests at any price, whatever limit the study has.
 OTHER_EFFORT = "low" if gate.EFFORT != "low" else "medium"
 
 
@@ -132,16 +133,16 @@ class AzureGate(unittest.TestCase):
         first = request("first synthetic turn")
         second = request("second synthetic turn")
         for body, extra, cap, reason in (
-            (second, 1, gate.PROPOSED_CAP, "broker_request_truncated"),
-            (b"synthetic private malformed data", 0, gate.PROPOSED_CAP, "request_json"),
-            (request(store=True), 0, gate.PROPOSED_CAP, "request_settings"),
+            (second, 1, BUDGET, "broker_request_truncated"),
+            (b"synthetic private malformed data", 0, BUDGET, "request_json"),
+            (request(store=True), 0, BUDGET, "request_settings"),
             (request(input=[{"type": "reasoning", "summary": None}]),
-             0, gate.PROPOSED_CAP, "request_input_reasoning"),
+             0, BUDGET, "request_input_reasoning"),
             (request(input=[{"type": "function_call_output", "call_id": "fixture",
                              "output": {"text": "synthetic private tool data"}}]),
-             0, gate.PROPOSED_CAP, "request_input_tool_result"),
-            (first, 0, gate.PROPOSED_CAP, "request_replay"),
-            (second, 0, gate.PROPOSED_CAP, "request_budget"),
+             0, BUDGET, "request_input_tool_result"),
+            (first, 0, BUDGET, "request_replay"),
+            (second, 0, BUDGET, "request_budget"),
         ):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as scratch:
                 scratch = Path(scratch)
@@ -316,7 +317,7 @@ class AzureGate(unittest.TestCase):
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
                 self.assertEqual(gate.attest_stream(response(detail, (closed_text[:1], closed_text[1:]), closed_text)),
                                  ("resp_fixture", {"input_tokens": 25, "output_tokens": 15}))
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 observer = Mock()
                 sender = Mock(return_value=response(detail, (streamed[:1], streamed[1:]), closed_text,
@@ -367,7 +368,7 @@ class AzureGate(unittest.TestCase):
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
                 observer = Mock()
                 sender = Mock(return_value=stream)
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
@@ -424,7 +425,7 @@ class AzureGate(unittest.TestCase):
 
         stream = multi_item_stream(change_opaque)
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             observer = Mock()
             result = gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observer)
@@ -455,7 +456,7 @@ class AzureGate(unittest.TestCase):
                 return items
 
             with self.subTest(case=changes), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 sender = Mock(return_value=multi_item_stream(change_two_fields))
                 observer = Mock()
@@ -470,7 +471,7 @@ class AzureGate(unittest.TestCase):
 
     def test_reused_receipt_across_slots_keeps_full_reservation_and_stops(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
             ledger.start_slot()
@@ -484,7 +485,7 @@ class AzureGate(unittest.TestCase):
 
     def test_slot_count_and_replay_limit(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             calls = []
 
@@ -507,7 +508,7 @@ class AzureGate(unittest.TestCase):
 
     def test_no_request_when_remaining_cap_cannot_cover_full_reservation(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
             held = json.loads((ledger.claims / "1.1.claim").read_bytes())["maximum_usd"]
@@ -519,7 +520,7 @@ class AzureGate(unittest.TestCase):
 
     def test_charge_above_reservation_is_recorded_and_withheld(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             usage = {"input_tokens": 90_000, "output_tokens": 15, "total_tokens": 90_015}
             with self.assertRaises(ValueError):
@@ -545,7 +546,7 @@ class AzureGate(unittest.TestCase):
                 (failed, None, False, "response_failed_server"),
             ):
                 with self.subTest(reason, tokens=tokens), tempfile.TemporaryDirectory() as scratch:
-                    ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                    ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                     if replayed:
                         ledger.responses.add("resp_fixture")
                     ledger.start_slot()
@@ -566,7 +567,7 @@ class AzureGate(unittest.TestCase):
             raise TimeoutError("fixture private text")
 
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                 gate.guarded_call(request(), "fixture-luna", ledger, fail)
@@ -595,7 +596,7 @@ class AzureGate(unittest.TestCase):
             (lambda _: completion(), reject_observation, "tool_or_public_announcement_validation"),
         ):
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, send, observe)
@@ -669,7 +670,7 @@ class AzureGate(unittest.TestCase):
         )
         for stream, expected in cases:
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 observer = Mock()
                 sender = Mock(return_value=stream)
@@ -696,7 +697,7 @@ class AzureGate(unittest.TestCase):
                 tempfile.TemporaryDirectory() as scratch,
                 patch.object(gate, "attest_stream", side_effect=error),
             ):
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
@@ -730,7 +731,7 @@ class AzureGate(unittest.TestCase):
         )
         for stream, expected in cases:
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 observer = Mock()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):

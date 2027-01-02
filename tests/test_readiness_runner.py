@@ -285,11 +285,11 @@ def test_a_sealed_release_supplies_every_grader_name_the_runner_reads(tmp_path):
     assert result.returncode and "not the one that passed qualification" in result.stderr and "ran" not in result.stdout
 
 
-@pytest.mark.parametrize("model, effort", [("gpt-6.2-sol", "medium"), ("gpt-6-luna", "low")])
-def test_request_broker_suite_follows_the_settings(tmp_path, model, effort):
+@pytest.mark.parametrize("model, effort, limit", [("gpt-6.2-sol", "medium", "0.25"), ("gpt-6-luna", "low", "0.01")])
+def test_request_broker_suite_follows_the_settings(tmp_path, model, effort, limit):
     shutil.copytree(RUNNER / "runtime", tmp_path / "runtime", ignore=shutil.ignore_patterns("__pycache__"))
     settings = json.loads((RUNNER / "settings.json").read_text())
-    settings["agent"].update(model=model, serves_as=model, effort=effort)
+    settings["agent"].update(model=model, serves_as=model, effort=effort, cap_usd=limit)
     (tmp_path / "settings.json").write_text(json.dumps(settings))
     result = subprocess.run([sys.executable, "-B", "test_azure_gate.py"], cwd=tmp_path / "runtime",
                             capture_output=True, text=True, timeout=120)
