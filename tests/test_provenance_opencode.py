@@ -53,6 +53,14 @@ def checkout(tmp_path, monkeypatch):
     return repo, base, head, receipt
 
 
+def advance_head(repo):
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "next"],
+        cwd=repo, check=True,
+    )
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+
 def test_automatic_opencode_cli_uses_bound_metadata_once(checkout, monkeypatch):
     repo, base, head, receipt = checkout
     failed = step(1, finish="error")
@@ -159,11 +167,7 @@ def test_opencode_reviewer_only_receipt_cannot_prove_freshness(checkout, monkeyp
     monkeypatch.setenv(RECEIPT_ENV, json.dumps(receipt))
     before = provenance.collect_pr_provenance(repo=repo, base_ref="main")
     prior_body = provenance.render_pr_provenance_markdown(before["payload"], context_payload=before["context"])
-    subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "next"],
-        cwd=repo, check=True,
-    )
-    receipt["head_sha"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    receipt["head_sha"] = advance_head(repo)
     receipt["attempts"] = [step(2, agent="reviewer", session=session, turn=2)]
     monkeypatch.setenv(RECEIPT_ENV, json.dumps(receipt))
     payload = provenance.collect_pr_provenance(repo=repo, base_ref="main", prior_body=prior_body)["payload"]
@@ -229,11 +233,7 @@ def test_opencode_next_head_fits_prior_history_without_losing_declarations(check
     prior_check = provenance.validate_pr_provenance_body(prior.read_text(encoding="utf-8"))
     assert prior_check["ok"] and prior_check["contextStatus"] == "present"
 
-    subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "next"],
-        cwd=repo, check=True,
-    )
-    next_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    next_head = advance_head(repo)
     args = [
         sys.executable, str(REPO_ROOT / "bin/toolkit"), "provenance", "collect",
         "--base", "main", "--prior-body", str(prior), "--format", "markdown",
@@ -258,3 +258,65 @@ def test_opencode_next_head_fits_prior_history_without_losing_declarations(check
         review = checked["payload"]["current"]["internal_review"]
         assert review["strategy"] == "unknown"
         assert [p["succeeded"]["model"] for p in review["passes"]] == ["declared-code", "declared-security"]
+
+
+@pytest.mark.parametrize("case", ["manual_bytes", "declared_human_bytes", "manual_count"])
+def test_manual_provenance_fits_history_without_hiding_prior_ai(checkout, tmp_path, case):
+    repo, base, head, _ = checkout
+    count_limit = case == "manual_count"
+    reviews = ["human:independent_human:full_diff:LGTM=human"] * 10
+    manual = provenance.collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, review_pass_declarations=reviews)
+    ai = provenance.collect_pr_provenance(
+        repo=repo, base_ref="main",
+        dev_declarations=["human_manual=human"] if count_limit else ["example/earlier-ai"],
+        review_pass_declarations=["security_reviewer=example/earlier-ai"] if count_limit else None,
+    )
+    payload, context = manual["payload"], manual["context"]
+    ai_summary = provenance._archive_prior_revision(ai["payload"], "f" * 40)[0]
+    human_summary = provenance._archive_prior_revision(payload, "f" * 40)[0]
+    ai_head = "1" * 40
+    history = payload["revisions"]
+    history.append({**ai_summary, "head_sha": ai_head})
+    for i in range(2, 51):
+        summary = {**human_summary, "head_sha": f"{i:040x}"}
+        if count_limit:
+            summary.update(internal_review_mode="none", internal_review_succeeded=[])
+        history.append(summary)
+        if len(provenance.canonical_json(payload).encode("utf-8")) + 1 > provenance.PROV_MAX_BYTES:
+            history.pop()
+            break
+    assert (len(history) == 50) == count_limit
+    context["revisions"] = [
+        {**context["current"], "head_sha": r["head_sha"], "recorded_at": r["recorded_at"]}
+        for r in (history[0], history[-1])
+    ]
+    prior_body = provenance.render_pr_provenance_markdown(payload, context_payload=context)
+    prior_check = provenance.validate_pr_provenance_body(prior_body)
+    assert prior_check["ok"] and prior_check["contextStatus"] == "present"
+    prior = tmp_path / "manual-prior.md"
+    prior.write_text(prior_body, encoding="utf-8")
+
+    next_head = advance_head(repo)
+    cli = [sys.executable, str(REPO_ROOT / "bin/toolkit"), "--home", str(tmp_path / "toolkit-home"), "provenance"]
+    args = ["--base", "main", "--prior-body", str(prior)]
+    args.extend(["--dev", "human_manual=human"] if case == "declared_human_bytes" else ["--manual-only"])
+    for review in reviews:
+        args.extend(["--review-pass", review])
+    result = subprocess.check_output([*cli, "collect", "--format", "markdown", *args], cwd=repo, text=True)
+    checked = provenance.validate_pr_provenance_body(result, expected_head_sha=next_head, expected_merge_base_sha=base)
+    assert checked["ok"] and checked["contextStatus"] == "present"
+    raw_core = provenance._extract_blocks_and_visible(result)[0][0]
+    assert len(raw_core.encode("utf-8")) <= provenance.PROV_MAX_BYTES
+    observed = checked["payload"]
+    assert observed["telemetry_status"] == "manual_declared"
+    assert observed["current"]["development"] == payload["current"]["development"]
+    kept_reviews = observed["current"]["internal_review"]["passes"]
+    assert len(kept_reviews) == len(reviews) and all(p["independence"] == "independent_human" for p in kept_reviews)
+    kept = [r["head_sha"] for r in observed["revisions"]]
+    assert len(kept) <= len(history) and kept[0] == ai_head and kept[-1] == head
+    assert [r["head_sha"] for r in checked["context"]["revisions"]] == [ai_head, history[-1]["head_sha"], head]
+    assert "earlier revisions used AI models" in provenance.render_plain_disclosure(observed)
+    assert "example/earlier-ai" in provenance.render_upstream_models_markdown(observed)
+    if case == "manual_bytes":
+        recorded = subprocess.check_output([*cli, "record", "--pr-ref", "example/repo#1", *args], cwd=repo, text=True)
+        assert json.loads(recorded)["ok"]

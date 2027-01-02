@@ -1789,6 +1789,23 @@ def _collapse_consecutive_attempts(
     return collapsed, False
 
 
+def _prior_revision_has_ai(revision: dict[str, Any]) -> bool:
+    return bool(revision.get("dev_succeeded")) or _prior_revision_ai_review_exists([revision])
+
+
+def _drop_oldest_revision(revisions: list[dict[str, Any]]) -> bool:
+    """Evict the oldest summary without losing the last record of earlier AI use."""
+    if not revisions:
+        return False
+    keep_oldest = _prior_revision_has_ai(revisions[0]) and not any(
+        _prior_revision_has_ai(revision) for revision in revisions[1:]
+    )
+    if keep_oldest and len(revisions) == 1:
+        return False
+    revisions.pop(1 if keep_oldest else 0)
+    return True
+
+
 def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: str) -> list[dict[str, Any]]:
     if not isinstance(prior_payload, dict):
         return []
@@ -1864,7 +1881,9 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                     "coarse_tokens": prior_cur.get("coarse_tokens"),
                 }
             )
-    return revs[-50:]
+    while len(revs) > 50:
+        _drop_oldest_revision(revs)
+    return revs
 
 
 def _load_validated_prior_payload(prior_body: str | None) -> dict[str, Any] | None:
@@ -2000,15 +2019,14 @@ def _fit_collected_core(
         if payload["telemetry_status"] == "auto_collected":
             payload["telemetry_status"] = "partial"
             payload["missing_reason"] = "telemetry_unavailable"
-        if payload["revisions"]:
-            payload["revisions"].pop(0)
+        if _drop_oldest_revision(payload["revisions"]):
             continue
         if auto_development and len(current["development"]) > 1:
             current["development"].pop(0)
             auto_development -= 1
             continue
         if not removable_reviews:
-            raise ValueError("Current provenance exceeds the v1 byte budget with declarations preserved")
+            raise ValueError("Provenance exceeds the v1 byte budget even after trimming optional evidence")
         passes.remove(removable_reviews.pop(0))
         for number, review_pass in enumerate(passes, 1):
             review_pass["pass"] = number
@@ -2052,11 +2070,10 @@ def collect_pr_provenance(
 
     def _finish(result: dict[str, Any], *, auto_development: int = 0, auto_reviews: int = 0) -> dict[str, Any]:
         payload = result["payload"]
-        if payload["authorship_mode"] == "ai_assisted":
-            _fit_collected_core(
-                payload, auto_development=auto_development, auto_reviews=auto_reviews,
-                review_mode=review_mode, review_strategy=review_strategy, self_reviewed=self_reviewed,
-            )
+        _fit_collected_core(
+            payload, auto_development=auto_development, auto_reviews=auto_reviews,
+            review_mode=review_mode, review_strategy=review_strategy, self_reviewed=self_reviewed,
+        )
         result["digest"] = compute_digest12(payload)
         telemetry_sources = result.get("local_metrics", {}).get("telemetry_sources")
         context = _build_provenance_context(
@@ -3028,11 +3045,7 @@ def render_plain_disclosure(payload: dict[str, Any]) -> str:
     head_short = cur["head_sha"][:7]
     if payload["authorship_mode"] == "manual_only":
         revs = payload.get("revisions") or []
-        prior_ai = any(
-            bool(r.get("dev_succeeded"))
-            for r in revs
-            if isinstance(r, dict)
-        ) or _prior_revision_ai_review_exists(revs)
+        prior_ai = any(_prior_revision_has_ai(revision) for revision in revs if isinstance(revision, dict))
         if prior_ai:
             return f"Authorship: manual only at HEAD {head_short}; earlier revisions used AI models (see Provenance revisions)."
         return f"Authorship: manual only (no AI models used; HEAD {head_short})."

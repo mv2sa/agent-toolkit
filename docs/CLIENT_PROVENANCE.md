@@ -36,9 +36,10 @@ by their matching assistant message ID. Pass `requested_model` only if observed
 at that attempt. The input is limited to 64 KiB and 128 attempts. Repeated steps
 are counted once; conflicting records and mismatched checkout, head or client
 context are rejected. If compact JSON still exceeds the v1 budget, collection
-drops older revision summaries first, then whole groups of automatically
-collected attempts as needed. Current declarations are preserved; reduced
-automatic telemetry is marked partial and missing telemetry stays missing.
+drops older revision summaries first, keeping a record of earlier AI use if
+present. Whole groups of automatically collected attempts may then be dropped.
+Current declarations are preserved; reduced automatic telemetry is marked
+partial and missing telemetry stays missing.
 Never pass prompts, text, tool inputs or results, native
 provider payloads, credentials, or billing details in the receipt.
 
