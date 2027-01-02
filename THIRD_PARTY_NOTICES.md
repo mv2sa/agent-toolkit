@@ -13,6 +13,12 @@ This repository (`mv2sa/agent-toolkit`, MIT License) distills concepts from sele
    - License: MIT License
    - Usage: TDD skill-authoring concepts distilled into `skills/core/skill-creator/SKILL.md`; fresh-evidence verification rule consolidated into `global/AGENTS.md`.
 
-3. **Evaluated & Removed Upstreams (NOT vendored)**
+3. **OpenCode (`anomalyco/opencode` — `packages/ai/test/fixtures/recordings`)**
+   - Copyright (c) 2025 opencode
+   - Pinned commit: `3809c867fe88a22d8589b3d2a755f7f470db6f64`
+   - License: MIT License
+   - Usage: seven recorded provider replies in `benchmarks/readiness/runtime/recorded_replies.json`, shortened, replayed by offline tests.
+
+4. **Evaluated & Removed Upstreams (NOT vendored)**
    - `mattpocock/skills` (`diagnosing-bugs`, `handoff`, MIT) and `K-Dense-AI/scientific-agent-skills` (`scientific-critical-thinking`, `statistical-analysis`, `statistical-power`, `peer-review`, MIT) were evaluated in Phase 4 2×2 benchmarks and removed after failing to beat no-skill control (see `docs/SKILL_EVAL_LEDGER.md` and `manifests/skill-decisions.json`).
    - `mksglu/context-mode` (Elastic-2.0) and `Tarquinen/opencode-dynamic-context-pruning` (AGPL-3.0) are referenced solely as optional external npm packages in `benchmarks/configs/arms.json` for isolated scoped-key evaluation; zero code from either project is vendored here.

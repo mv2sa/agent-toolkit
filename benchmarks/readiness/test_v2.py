@@ -1135,6 +1135,6 @@ if __name__ == "__main__":
         detail = check()
         print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if type(detail) is int else ""), flush=True)
     for kind, (used, needed) in detail.items():
-        fits = "fits" if needed <= LIMITS[kind] else "does NOT fit"
+        fits = "fits" if in_cents(needed) <= LIMITS[kind] else "does NOT fit"
         print(f"{kind}: this fictional study used ${used:.2f} and needed a limit of ${in_cents(needed)}, which {fits} ${LIMITS[kind]}; "
               "real sessions may use more")
