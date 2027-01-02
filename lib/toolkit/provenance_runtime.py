@@ -9,7 +9,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .provenance_adapters import finalize_external_collection, make_external_row, sanitize_external_model_ref
+from .provenance_adapters import (
+    EXTERNAL_UUID_RE,
+    finalize_external_collection,
+    make_external_row,
+    sanitize_external_model_ref,
+)
 
 RECEIPT_ENV = "TOOLKIT_PROVENANCE_RECEIPT"
 _MAX_BYTES = 64 * 1024
@@ -19,6 +24,14 @@ _MESSAGE = re.compile(r"msg_[A-Za-z0-9]{8,64}")
 _TOKEN_FIELDS = ("input", "output", "reasoning", "cache_read", "cache_write")
 _AGENTS = frozenset({"build", "plan", "reviewer", "security-reviewer", "architect", "explorer", "artist"})
 _MAX_TIME_MS = 253402300799000
+
+
+def active_receipt_client(env: Mapping[str, str]) -> str | None:
+    if env.get("OPENCODE_SESSION_ID"):
+        return "opencode"
+    if env.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") or env.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "antigravity"
+    return None
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -62,9 +75,22 @@ def _metadata_only(value: Any, fields: tuple[str, ...]) -> None:
         raise ValueError("Unexpected receipt metadata field")
 
 
+def _time_window(value: Any) -> tuple[int, int]:
+    created = value.get("created") if isinstance(value, dict) else None
+    done = value.get("completed") if isinstance(value, dict) else None
+    if type(created) is not int or type(done) is not int or not 0 < created <= done <= _MAX_TIME_MS:
+        raise ValueError("Receipt step has no valid terminal time")
+    return created, done
+
+
+def _counter(value: Any) -> int | None:
+    # Totals and coarse rounding must stay within the consumer's safe integer range.
+    return value if type(value) is int and 0 <= value < 2**40 else None
+
+
 def _opencode_attempt(
     attempt: Any, root: str, parse_ref: Callable[[dict[str, Any]], dict[str, str] | None]
-) -> tuple[dict[str, Any], str | None]:
+) -> tuple[str, dict[str, Any], str | None]:
     if not isinstance(attempt, dict):
         raise ValueError("Invalid OpenCode receipt attempt")
     sid, parent = attempt.get("session_id"), attempt.get("parent_id")
@@ -81,10 +107,7 @@ def _opencode_attempt(
     ):
         raise ValueError("Unbound OpenCode session or assistant step")
     timing = message.get("time")
-    created = timing.get("created") if isinstance(timing, dict) else None
-    done = timing.get("completed") if isinstance(timing, dict) else None
-    if type(created) is not int or type(done) is not int or not 0 < created <= done <= _MAX_TIME_MS:
-        raise ValueError("OpenCode receipt step has no valid terminal time")
+    created, done = _time_window(timing)
     error = message.get("error")
     error_type = error.get("type") if isinstance(error, dict) else None
     finish = message.get("finish")
@@ -120,8 +143,7 @@ def _opencode_attempt(
     tokens = None
     if isinstance(cache, dict):
         values = [usage.get("input"), usage.get("output"), usage.get("reasoning"), cache.get("read"), cache.get("write")]
-        # Totals and coarse rounding must stay within the consumer's safe integer range.
-        if all(type(value) is int and 0 <= value < 2**40 for value in values):
+        if all(_counter(value) is not None for value in values):
             tokens = dict(zip(_TOKEN_FIELDS, values))
     agent = message.get("agent")
     row = make_external_row(
@@ -143,32 +165,117 @@ def _opencode_attempt(
         external=None,
         error_type=error_type if isinstance(error_type, str) and outcome != "succeeded" else row["error_type"],
     )
-    return row, parent
+    return message["id"], row, parent
 
 
-def collect_opencode_receipt(
+def _agy_attempt(
+    attempt: Any, root: str, parse_ref: Callable[[dict[str, Any]], dict[str, str] | None]
+) -> tuple[str, dict[str, Any], str | None] | None:
+    if not isinstance(attempt, dict):
+        raise ValueError("Invalid agy receipt attempt")
+    step = attempt.get("step_update")
+    if not isinstance(step, dict):
+        raise ValueError("Missing agy step metadata")
+    sid, parent = step.get("conversation_id"), attempt.get("parent_id")
+    index, turn = step.get("step_index"), attempt.get("turn_index")
+    if (
+        not _match(sid, EXTERNAL_UUID_RE)
+        or "parent_id" not in attempt
+        or (sid == root and parent is not None)
+        or (sid != root and parent != root)
+        or type(index) is not int
+        or type(turn) is not int
+        or not 0 <= turn < index < 2**32
+    ):
+        raise ValueError("Unbound agy conversation or step")
+    # The CLI's result usage is conversation-wide. Only a terminal agent-response
+    # step contributes; partial updates, tool steps and checkpoints never do.
+    if step.get("step_type") != "agent_response" or step.get("state") == "ACTIVE":
+        return None
+    if step.get("state") != "DONE":
+        raise ValueError("Unknown agy agent-response outcome")
+    timing = attempt.get("time")
+    created, done = _time_window(timing)
+    usage = step.get("usage")
+    for value, fields in (
+        (attempt, ("parent_id", "turn_index", "time", "requested_model", "invocation_model", "agent", "step_update")),
+        (step, ("conversation_id", "step_index", "step_type", "state", "usage")),
+        (timing, ("created", "completed")),
+        (usage, ("input_tokens", "output_tokens", "cache_read_tokens", "thinking_tokens", "total_tokens")),
+        (attempt.get("requested_model"), ("id", "effort")),
+    ):
+        _metadata_only(value, fields)
+    tokens = None
+    if isinstance(usage, dict):
+        reasoning = _counter(usage.get("thinking_tokens"))
+        counts = {
+            "input": _counter(usage.get("input_tokens")),
+            "cache_read": _counter(usage.get("cache_read_tokens")),
+            "cache_write": None,
+            # The stream does not specify how much of nonzero thinking is included in output.
+            "output": _counter(usage.get("output_tokens")) if reasoning == 0 else None,
+            "reasoning": reasoning,
+        }
+        if any(value is not None for value in counts.values()):
+            tokens = counts
+    agent = attempt.get("agent")
+    row = make_external_row(
+        client="antigravity",
+        session_key=sid,
+        turn_key=str(index),
+        agent=agent if isinstance(agent, str) and agent in _AGENTS else "unknown",
+        ref=sanitize_external_model_ref("unknown", attempt.get("invocation_model"), None, parse_ref=parse_ref),
+        outcome="succeeded",
+        failure_category=None,
+        created_ms=created,
+        done_ms=done,
+        tokens=tokens,
+    )
+    model = attempt.get("requested_model")
+    row.update(
+        turn_key=str(turn),
+        requested=sanitize_external_model_ref("unknown", model.get("id"), model.get("effort"), parse_ref=parse_ref)
+        if isinstance(model, dict) else None,
+    )
+    return row["id"], row, parent
+
+
+def collect_runtime_receipt(
     env: Mapping[str, str],
     *,
+    client: str,
     worktree: Path,
     head_sha: str,
     since_ms: int | None,
     parse_ref: Callable[[dict[str, Any]], dict[str, str] | None],
 ) -> dict[str, Any]:
-    """Accept only the active OpenCode root and direct children in an exact revision receipt."""
-    root = env.get("OPENCODE_SESSION_ID")
-    if not _match(root, _SESSION):
+    """Accept only the active root and direct children in an exact revision receipt."""
+    if client == "opencode":
+        root = env.get("OPENCODE_SESSION_ID")
+        valid = _match(root, _SESSION)
+        parse_attempt = _opencode_attempt
+    elif client == "antigravity":
+        current = env.get("ANTIGRAVITY_CONVERSATION_ID")
+        root = env.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") or current
+        valid = _match(root, EXTERNAL_UUID_RE) and current in (None, "", root)
+        parse_attempt = _agy_attempt
+    else:
+        return {"found": False, "reason": "telemetry_unavailable"}
+    if not valid:
         return {"found": False, "reason": "telemetry_unavailable"}
     sessions: dict[str, dict[str, Any]] = {root: {"parent_id": None}}
     rows: dict[str, dict[str, Any]] = {}
     claims: dict[str, str] = {}
     try:
-        for attempt in _receipt(env, client="opencode", root=root, worktree=worktree, head_sha=head_sha):
-            row, parent = _opencode_attempt(attempt, root, parse_ref)
-            message_id = attempt["message"]["id"]
+        for attempt in _receipt(env, client=client, root=root, worktree=worktree, head_sha=head_sha):
+            parsed = parse_attempt(attempt, root, parse_ref)
+            if parsed is None:
+                continue
+            message_id, row, parent = parsed
             # A different terminal reason or raw counter can normalize to the same row.
             claim = json.dumps(attempt, sort_keys=True, separators=(",", ":"))
             if message_id in claims and claims[message_id] != claim:
-                raise ValueError("Conflicting OpenCode receipt attempts")
+                raise ValueError("Conflicting provenance receipt attempts")
             claims[message_id] = claim
             rows[message_id] = row
             sessions[row["session_id"]] = {"parent_id": parent}

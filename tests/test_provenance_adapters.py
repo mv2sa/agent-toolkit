@@ -1108,15 +1108,15 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     finally:
         writer.close()
 
-    # 3. Env walk-up from child ID, explicit child parentage preservation, and explicit dev-role override.
-    cli_auto = subprocess.run(
-        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
+    # 3. The explicit CLI still reads a legacy store; parentage and role overrides still work.
+    cli_legacy = subprocess.run(
+        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json", "--external-session", f"antigravity:{ids['root']}"],
         capture_output=True,
         text=True,
-        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(app_data), ANTIGRAVITY_CONVERSATION_ID=ids["res"]),
+        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(app_data)),
         check=True,
     )
-    assert json.loads(cli_auto.stdout)["provenance"]["current"]["internal_review"]["mode"] == "independent_subagent"
+    assert json.loads(cli_legacy.stdout)["provenance"]["current"]["internal_review"]["mode"] == "independent_subagent"
 
     res_child = collect_pr_provenance(
         repo=repo,
@@ -1213,7 +1213,7 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     assert "tmp/private/weights" not in path_md
     assert validate_pr_provenance_body(path_md, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base)["ok"]
 
-    # 7. Nested grandchild reviewer under preloaded env seed, orphaned child with missing parent, exact-cap (not truncated),
+    # 7. Nested grandchild reviewer under preloaded legacy seed, orphaned child with missing parent, exact-cap (not truncated),
     #    and TMPDIR pointing inside client store still preserves zero-write on live WAL.
     nest_dir = tmp_path / "nest_agy"
     n_root = "84164faa-6728-4f80-a252-4d46dbf30101"
@@ -1233,7 +1233,7 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     nc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'security-reviewer')", (n_grand, n_mid))
     nc.commit()
     nc.close()
-    # Exact cap (3 nodes == _EXTERNAL_MAX_LINEAGE_NODES) MUST NOT falsely report truncated; env walk-up from n_mid STILL expands n_grand!
+    # Exact cap (3 nodes == _EXTERNAL_MAX_LINEAGE_NODES) MUST NOT falsely report truncated.
     monkeypatch.setattr(adapters_mod, "_EXTERNAL_MAX_LINEAGE_NODES", 3)
     res_exact_cap = collect_pr_provenance(
         repo=repo, base_ref="main", external_sessions=[f"antigravity:{n_root}"], external_stores={"antigravity": nest_dir}
@@ -1241,29 +1241,17 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     assert res_exact_cap["payload"]["telemetry_status"] == "auto_collected"
     assert res_exact_cap["payload"]["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
     monkeypatch.undo()
-    cli_nest = subprocess.run(
-        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
-        capture_output=True,
-        text=True,
-        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(nest_dir), ANTIGRAVITY_CONVERSATION_ID=n_mid),
-        check=True,
-    )
-    nest_prov = json.loads(cli_nest.stdout)["provenance"]
-    assert nest_prov["telemetry_status"] == "auto_collected"
-    assert nest_prov["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+    adapter = AntigravityTranscriptAdapter()
+    nested = adapter.collect_raw(nest_dir, [(n_mid, None)], walk_to_root=True, parse_ref=parse_model_ref)
+    assert nested["roots"] == [adapter.key(n_root)] and not nested["truncated"]
+    assert any(row["agent"] == "security-reviewer" for row in nested["rows"])
 
     # Orphan child (corrupt/empty parent transcript) returns partial with readable child preserved instead of missing.
     (nest_dir / "brain" / n_root / ".system_generated" / "logs" / "transcript.jsonl").write_text("{corrupt\n", encoding="utf-8")
-    cli_orph = subprocess.run(
-        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
-        capture_output=True,
-        text=True,
-        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(nest_dir), ANTIGRAVITY_CONVERSATION_ID=n_mid),
-        check=True,
-    )
-    orph_prov = json.loads(cli_orph.stdout)["provenance"]
-    assert orph_prov["telemetry_status"] == "partial"
-    assert orph_prov["current"]["internal_review"]["passes"][0]["role"] == "security_reviewer"
+    orphan = adapter.collect_raw(nest_dir, [(n_mid, None)], walk_to_root=True, parse_ref=parse_model_ref)
+    assert orphan["found"] and orphan["incomplete_tokens"]
+    assert adapter.key(n_root) in orphan["missing_roots"]
+    assert any(row["agent"] == "security-reviewer" for row in orphan["rows"])
 
     # Hostile TMPDIR pointing inside a 0555 client store (with cold tempfile cache) never probes/writes inside nest_dir.
     nc_live = sqlite3.connect(str(ndb))
@@ -1487,8 +1475,7 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
             except Exception:
                 pass
 
-    # 14. Both ANTIGRAVITY_ROOT_CONVERSATION_ID and ANTIGRAVITY_CONVERSATION_ID set without conversation_summaries.db
-    #     preserves both distinct transcripts (and preserves child even if root transcript is missing).
+    # 14. Explicitly selected legacy sessions still support two transcripts without a lineage database.
     both_dir = tmp_path / "both_env_agy"
     b_root = "84164faa-6728-4f80-a252-4d46dbf30230"
     b_cur = "84164faa-6728-4f80-a252-4d46dbf30231"
@@ -1500,14 +1487,10 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
         both_dir / "brain" / b_cur / ".system_generated" / "logs" / "transcript.jsonl",
         [{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-28T12:00:10Z", "model": "gemini-4-neon-high", "input_tokens": 500, "output_tokens": 100}],
     )
-    cli_both = subprocess.run(
-        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
-        capture_output=True,
-        text=True,
-        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(both_dir), ANTIGRAVITY_ROOT_CONVERSATION_ID=b_root, ANTIGRAVITY_CONVERSATION_ID=b_cur),
-        check=True,
-    )
-    both_prov = json.loads(cli_both.stdout)["provenance"]
+    both_prov = collect_pr_provenance(
+        repo=repo, base_ref="main", external_sessions=[f"antigravity:{b_root}", f"antigravity:{b_cur}"],
+        external_stores={"antigravity": both_dir},
+    )["payload"]
     assert both_prov["telemetry_status"] == "auto_collected"
     both_models = {m["model"] for d in both_prov["current"]["development"] for m in d["succeeded"]}
     assert both_models == {"claude-opus-5-5", "gemini-4-neon"}
@@ -1574,7 +1557,7 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     assert adapters_mod.AntigravityTranscriptAdapter._SKIP_RE.search(b'{"step_index":2,"type":"GENERIC","content":"x"}')
     assert not adapters_mod.AntigravityTranscriptAdapter._SKIP_RE.search(b'{"tool_calls":[{"type":"GENERIC"}],"type":"PLANNER_RESPONSE"}')
 
-    # 18. Missing parent rejected during env walk-up suppresses child-only totals (incomplete_tokens=True).
+    # 18. Missing parent rejected during legacy walk-up suppresses child-only totals.
     mp_dir = tmp_path / "mp_agy"
     mp_parent = "84164faa-6728-4f80-a252-4d46dbf30260"
     mp_child = "84164faa-6728-4f80-a252-4d46dbf30261"
@@ -1589,16 +1572,9 @@ def test_antigravity_adapter_lineage_active_wal_tokens_overflow_and_symlinks(tmp
     mpc.execute("INSERT INTO conversation_summaries VALUES (?, '', '', ?, 'research')", (mp_child, mp_parent))
     mpc.commit()
     mpc.close()
-    cli_mp = subprocess.run(
-        [sys.executable, str(toolkit_bin), "--home", str(fake_home), "provenance", "collect", "--repo", str(repo), "--base", "main", "--format", "json"],
-        capture_output=True,
-        text=True,
-        env=_clean_env(ANTIGRAVITY_APP_DATA_DIR=str(mp_dir), ANTIGRAVITY_CONVERSATION_ID=mp_child),
-        check=True,
-    )
-    mp_prov = json.loads(cli_mp.stdout)["provenance"]
-    assert mp_prov["telemetry_status"] == "partial"
-    assert mp_prov["current"]["coarse_tokens"] is None
+    mp_raw = adapter.collect_raw(mp_dir, [(mp_child, None)], walk_to_root=True, parse_ref=parse_model_ref)
+    assert mp_raw["found"] and mp_raw["incomplete_tokens"]
+    assert adapter.key(mp_parent) in mp_raw["missing_roots"]
 
     # 19. Mixed OpenCode + wholly malformed Antigravity (found=False) suppresses aggregate exact/coarse totals.
     d0_child_tr.write_bytes(b"{corrupt-only\n")

@@ -16,6 +16,7 @@ import re
 import sqlite3
 import subprocess
 from collections import defaultdict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,7 @@ from .provenance_adapters import (
     merge_collected_telemetry,
     parse_external_session_spec,
 )
-from .provenance_runtime import collect_opencode_receipt
+from .provenance_runtime import active_receipt_client, collect_runtime_receipt
 from .telemetry import default_opencode_db
 
 PROVENANCE_SCHEMA_VERSION = 1
@@ -175,7 +176,7 @@ def round_coarse_1k(value: int | None) -> int | None:
     return max(1000, ((n + 500) // 1000) * 1000)
 
 
-def make_coarse_tokens(totals: dict[str, int] | None) -> dict[str, Any] | None:
+def make_coarse_tokens(totals: Mapping[str, int | None] | None) -> dict[str, Any] | None:
     if not totals:
         return None
     return {
@@ -2076,7 +2077,8 @@ def collect_pr_provenance(
         parse_external_session_spec(s, adapters=external_adapters) for s in (external_sessions or [])
     ]
     auto_env = not explicit_sessions and not explicit_external
-    revision_bound = auto_env and bool(os.environ.get("OPENCODE_SESSION_ID"))
+    receipt_client = active_receipt_client(os.environ) if auto_env else None
+    revision_bound = receipt_client is not None
 
     if manual_only and explicit_external:
         raise ValueError("--manual-only cannot be combined with --external-session")
@@ -2337,11 +2339,11 @@ def collect_pr_provenance(
     if declared_dev_entries and not explicit_sessions and not explicit_external:
         return _build_declared_result(status="manual_declared", reason=None)
 
-    # Automatic OpenCode attribution requires a revision receipt; the SQLite reader is explicit-only.
+    # Clients with revision receipts never fall back to a session-level store.
     parts: list[dict[str, Any]] = []
-    if revision_bound:
+    if receipt_client is not None:
         registry = EXTERNAL_TELEMETRY_ADAPTERS if external_adapters is None else external_adapters
-        if any(adapter.env_roots(os.environ) for adapter in registry.values()):
+        if any(name != receipt_client and adapter.env_roots(os.environ) for name, adapter in registry.items()):
             return _build_missing_result("telemetry_unavailable")
         checkout = _git_output(repo.resolve(), ["rev-parse", "--show-toplevel", "HEAD"])
         if not checkout or len(checkout.splitlines()) != 2:
@@ -2349,8 +2351,9 @@ def collect_pr_provenance(
         worktree, current_head = checkout.splitlines()
         if current_head != shas["head_sha"] or explicit_review_head not in (None, current_head):
             return _build_missing_result("telemetry_unavailable")
-        parts.append(collect_opencode_receipt(
+        parts.append(collect_runtime_receipt(
             os.environ,
+            client=receipt_client,
             worktree=Path(worktree),
             head_sha=current_head,
             since_ms=since_ms,
@@ -2394,6 +2397,7 @@ def collect_pr_provenance(
     requested_by_role: dict[str, list[dict[str, str] | None]] = defaultdict(list)
     contributing_sources: set[str] = set()
     all_rows_have_tokens = not bool(collected.get("incomplete_tokens"))
+    unknown_token_fields: set[str] = set()
     dev_message_times_ms: list[int] = []
     # Segment reviewer sessions by user-turn boundaries so continued subagent passes stay distinct.
     review_pass_buckets: dict[tuple[str, int | str], dict[str, Any]] = {}
@@ -2457,11 +2461,14 @@ def collect_pr_provenance(
         if row.get("has_tokens") is False:
             all_rows_have_tokens = False
 
-        exact_tokens["input"] += int(row["tok_in"] or 0)
-        exact_tokens["output"] += int(row["tok_out"] or 0)
-        exact_tokens["reasoning"] += int(row["tok_reas"] or 0)
-        exact_tokens["cache_read"] += int(row["tok_cread"] or 0)
-        exact_tokens["cache_write"] += int(row["tok_cwrite"] or 0)
+        for field, column in (
+            ("input", "tok_in"), ("output", "tok_out"), ("reasoning", "tok_reas"),
+            ("cache_read", "tok_cread"), ("cache_write", "tok_cwrite"),
+        ):
+            count = row[column]
+            if revision_bound and count is None:
+                unknown_token_fields.add(field)
+            exact_tokens[field] += int(count or 0)
         try:
             exact_cost_usd += float(row["cost_usd"] or 0.0)
         except (TypeError, ValueError):
@@ -2687,6 +2694,9 @@ def collect_pr_provenance(
     recorded_sec = max(now_ms // 1000, (max_included_done_ms + 999) // 1000)
     recorded_at_iso = datetime.datetime.fromtimestamp(recorded_sec, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    totals = None
+    if all_rows_have_tokens and len(unknown_token_fields) < len(exact_tokens):
+        totals = {field: None if field in unknown_token_fields else value for field, value in exact_tokens.items()}
     payload = {
         "schema_version": PROVENANCE_SCHEMA_VERSION,
         "trust": "author_claimed",
@@ -2706,7 +2716,7 @@ def collect_pr_provenance(
                 "strategy": final_strategy,
                 "passes": review_passes,
             },
-            "coarse_tokens": make_coarse_tokens(exact_tokens) if all_rows_have_tokens else None,
+            "coarse_tokens": make_coarse_tokens(totals),
         },
         "revisions": revisions,
     }
@@ -2723,7 +2733,7 @@ def collect_pr_provenance(
         "payload": payload,
         "digest": compute_digest12(payload),
         "local_metrics": {
-            "exact_tokens": exact_tokens if all_rows_have_tokens else None,
+            "exact_tokens": totals,
             "exact_cost_usd": None if revision_bound or (contributing_sources - {"opencode"}) else round(exact_cost_usd, 6),
             "watermark_done_ms": max_included_done_ms,
             "included_msg_hashes": recorded_msg_hashes,

@@ -426,7 +426,7 @@ def make_external_row(
     failure_category: str | None,
     created_ms: int,
     done_ms: int,
-    tokens: dict[str, int] | None,
+    tokens: dict[str, int | None] | None,
 ) -> dict[str, Any]:
     finish = {"succeeded": "stop", "aborted": "aborted", "failed": "error"}.get(outcome)
     tok = tokens or {}
