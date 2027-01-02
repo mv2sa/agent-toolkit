@@ -62,7 +62,7 @@ body:
     id: benchmark_targets
     attributes:
       label: Concrete Benchmark Targets (Matched Ablation)
-      description: Specify the exact tasks and runner, the model(s) and why they fit the task and budget, control vs treatment arms (`path-a-direct` / current `path-a-delegated` vs `path-a-delegated + @<agent>`), and ship/reject thresholds.
+      description: Specify the exact tasks, a runner with strict validation (see CONTRIBUTING.md), the model(s) and why they fit the task and budget, control vs treatment arms (`path-a-direct` / current `path-a-delegated` vs `path-a-delegated + @<agent>`), and ship/reject thresholds.
       placeholder: |
         - **Target task(s) & repeats:** `<task-ids>` (k>=2–3 matched interleaved repeats)
         - **Primary gate:** Higher pass rate than `path-a-delegated` (and `path-a-direct`) OR meaningfully lower `all_attempts_cost_per_pass_usd` / wall-clock latency at equal pass rate

@@ -63,7 +63,7 @@ Independent review and existing CI, safety and approval gates apply to all three
 
 ### Choose the evidence tier by exposure
 
-- **Global:** Capability changes to `global/AGENTS.md`, core skills or default agents require a matched, no-hint control and treatment (`k>=2`), run with Harbor `--strict` or another reviewed runner with equally strict validation, on [models chosen for the task](#choose-the-models). Require objective lift or lower cost per pass or latency without a pass-rate regression. Check non-nudged activation and false positives for routing changes.
+- **Global:** Capability changes to `global/AGENTS.md`, core skills or default agents require a matched, no-hint control and treatment (`k>=2`), run with [strict validation](#strict-validation-on-any-runner), on [models chosen for the task](#choose-the-models). Require objective lift or lower cost per pass or latency without a pass-rate regression. Check non-nudged activation and false positives for routing changes.
 - **Opt-in profile:** Only `skills/profiles/` attached per repository with **0 global standing tokens** may use the lighter gate. Run deterministic offline lint and fixture tests, evaluate non-nudged activation with hard negatives and **0 routine-edit false positives**, and run a bounded matched smoke test on the cheaper reference model. The four-slot canary below can serve as that smoke test. Declare scope, objective success criteria, safety invariants and slot cap first. Require complete pairs, the intended behavior and no safety regressions. Publish failures, sample size and caveats, including whether selection was a catalog proxy. A smoke test cannot establish general lift or justify global promotion.
 
 Use these tiers for the [sanitized feedback process](docs/CAPABILITY_VS_ORCHESTRATION.md#5-sanitized-feedback-into-the-existing-proposal--benchmark-process). Its lift requirement applies to the global tier. Commit `report.md` and `summary.json` together for either tier. Historical failures and the permanent rejection ledger still stand. For a non-behavioral edit, explain why behavior, trigger precision and standing token overhead are unchanged.
@@ -74,6 +74,16 @@ Use the least expensive model that can do the task and answer the question. One 
 
 - **Add a model only for a named reason:** the change targets that model, earlier results differed between models, or the claim covers more than one.
 - **Claim only what was tested.** Name the models in the report and the decision record. Results can differ: one [correction-round rule](benchmarks/reports/correction-rounds/report.md) helped Luna a lot and Sol not at all.
+
+### Strict validation on any runner
+
+Use the runner that fits the task. With Harbor, pass `--strict`. Any other runner needs an independent review and must refuse to qualify a result when:
+
+- a planned trial is missing, duplicated or unpaired, or ran a different task, version or model than planned;
+- usage is missing, or a model that was used has no known price;
+- a trial saw the answer, the scoring rules or the other version's instructions.
+
+Count failed and invalid trials; never drop them. The runner's offline tests must include a missing trial and usage without a price, and both must be refused.
 
 ### New Skills
 1. **Approved GitHub Issue** using `.github/ISSUE_TEMPLATE/new-skill-proposal.yml` with explicit success criteria and benchmark targets.
@@ -87,7 +97,7 @@ Use the least expensive model that can do the task and answer the question. One 
 
 ### New Specialist Agents
 1. **Approved GitHub Issue** using `.github/ISSUE_TEMPLATE/new-agent-proposal.yml` with explicit permission boundaries (`edit`/`write`/`patch` denied for read-only roles) and bounded trigger rules for `global/AGENTS.md`.
-2. **Matched ablation benchmark (`k>=2–3`, randomized interleaved pairs, strict validation):**
+2. **Matched ablation benchmark (`k>=2–3`, randomized interleaved pairs, [strict validation](#strict-validation-on-any-runner)):**
    - Must beat current `path-a-delegated` (and `path-a-direct`) on pass rate OR reduce `all_attempts_cost_per_pass_usd` / latency at equal pass rate.
    - Must pass false-positive restraint (**0 unnecessary spawns** on `s2-clean-diff-fp`) and maintain `>=88%` warm prompt-cache hit rate.
    - Where model routing differs from `build`, run a prompt-vs-model factorial check so model upgrades are not misattributed to prompts.
