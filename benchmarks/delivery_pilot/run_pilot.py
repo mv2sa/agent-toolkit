@@ -1,15 +1,16 @@
-#!/usr/bin/env python3
-"""One-use Azure runner for the 6.4 configuration delivery pilot."""
+"""Verified worker for the 6.4 configuration delivery pilot."""
 
-import argparse
-import os
-import stat
+import re
 import sys
 import time
 from decimal import Decimal
 from hashlib import sha256
+from http.client import HTTPException
 from pathlib import Path
 from urllib.request import Request
+
+if __name__ == "__main__":
+    raise SystemExit("Use the trusted launch_pilot.py entry point.")
 
 HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent
@@ -25,37 +26,20 @@ from azure_exchange import _azure_url, _json_body, _opener, read_deployments
 from benchmark_preflight import check_scratch
 from deployment import choose_deployment
 from gate import TEMPLATE_TOKENS, Ledger, publish, quote, reservation
-from wire import EFFORT, MAX_OUTPUT_TOKENS, MODEL, RequestStop
+from settings import same_model
+from wire import EFFORT, FAILURE_REASONS, MAX_OUTPUT_TOKENS, MODEL, RequestReason, RequestStop
 
 
 CAP = Decimal("0.60")
 MAX_BODY = 32 * 1024
 ROUTE = "azure/gpt-6-luna#high"
 TURN_SECONDS = 40
-SOURCES = (
-    HERE / "PROTOCOL.md", HERE / "practice.json", HERE / "heldout.json",
-    BENCH / "scripts/benchmark_preflight.py", READINESS / "settings.json",
-    READINESS / "runtime/public-output.md", READINESS / "runtime/settings.py",
-    READINESS / "runtime/gate.py", READINESS / "runtime/responses_format.py",
-    READINESS / "runtime/wire.py", READINESS / "runtime/readiness_git.py",
-    READINESS / "azure_capacity.py", READINESS / "deployment.py",
-    READINESS / "grader/azure_custody.py", READINESS / "grader/azure_exchange.py",
-    READINESS / "grader/azure_preflight.py", READINESS / "grader/coordinator/custody.py",
-    READINESS / "grader/coordinator/rehearse.py", READINESS / "grader/coordinator/roles.py",
-    READINESS / "grader/coordinator/candidate/blind.py", HERE / "run_pilot.py", HERE / "suite.py",
-)
-
-
-def manifest(root):
-    info = root.stat()
-    if (root != root.resolve() or root.is_relative_to(BENCH.parent)
-            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700 or not root.is_dir()):
-        raise suite.Invalid("private_scratch_required")
-    if (f"azure/{MODEL}#{EFFORT}" != ROUTE or MAX_OUTPUT_TOKENS != 16_384 or TEMPLATE_TOKENS != 4_096
-            or reservation(MAX_BODY) * 12 != Decimal("0.54853632") or reservation(MAX_BODY) * 12 > CAP):
-        raise suite.Invalid("route_or_cap_changed")
-    return {"directory": [info.st_dev, info.st_ino], "python": sys.version, "route": ROUTE,
-            "sources": {str(path.relative_to(BENCH)): sha256(path.read_bytes()).hexdigest() for path in SOURCES}}
+STOP_REASONS = {reason.value for reason in RequestReason} | {
+    "route_preflight", "standard_pricing_unverified", "request_size", "provider_transport", "provider_receipt",
+    "provider_usage_above_bound", "provider_charge_above_bound", "output_size", "output_utf8", "output_json",
+    "output_schema", "oracle_leak", "checkpoint_binding", "practice_premature_clearance", "practice_false_clearance",
+    "rate_headroom_insufficient", "rate_headers_unavailable", "interrupted", "execution_or_storage",
+}
 
 
 def plan():
@@ -96,7 +80,7 @@ def call(ledger, body, model, send):
     started = time.monotonic()
     try:
         raw = send(body)
-    except (ValueError, OSError):
+    except (ValueError, OSError, HTTPException):
         ledger.finish(None, reason="transport")
         raise suite.Invalid("provider_transport") from None
     try:
@@ -127,7 +111,8 @@ def checkpoint(folder, prefix, body, markers, stage):
     status = read(folder / f"{prefix}.status")
     if (status["status"] != "received" or reply["response_id"] != status["response_id"]
             or reply["request_sha256"] != sha256(body).hexdigest()
-            or reply["output_sha256"] != sha256(reply["text"].encode("utf-8")).hexdigest()):
+            or reply["output_sha256"] != sha256(reply["text"].encode("utf-8")).hexdigest()
+            or type(reply["elapsed_ms"]) is not int or reply["elapsed_ms"] < 0):
         raise suite.Invalid("checkpoint_binding")
     return suite.validate(stage, reply["text"], markers)
 
@@ -165,19 +150,75 @@ def run(root, frozen, route):
         stop = error.reason.value
     except KeyboardInterrupt:
         stop = "interrupted"
-    except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
+    except (ValueError, OSError, HTTPException, TypeError, KeyError, AttributeError, RecursionError):
         stop = "route_preflight" if slot == 0 else "execution_or_storage"
     finally:
         ledger.record("end.json", {"slot": slot, "stage": stage, "stop": stop})
+
+
+def amount(record):
+    try:
+        value = Decimal(record["maximum_usd"]) if type(record["maximum_usd"]) is str else Decimal("NaN")
+    except (ArithmeticError, KeyError, TypeError):
+        raise suite.Invalid("charge_binding") from None
+    if not value.is_finite() or value <= 0:
+        raise suite.Invalid("charge_binding")
+    return value
+
+
+def audit_receipt(claim, receipt, body_size, seen):
+    reserved = reservation(body_size)
+    if type(claim) is not dict or claim.keys() != {"maximum_usd"} or amount(claim) != reserved:
+        raise suite.Invalid("charge_binding")
+    if receipt is None:
+        return {"usage": None, "charge_or_reservation_usd": str(reserved), "reason": None}
+    cost = amount(receipt)
+    identity = receipt.get("response_id")
+    if identity is not None:
+        if type(identity) is not str or not re.fullmatch(r"[a-f0-9]{64}", identity) or identity in seen:
+            raise suite.Invalid("receipt_order_or_identity")
+        seen.add(identity)
+    if receipt.get("status") == "unreconciled":
+        reason = receipt.get("reason")
+        if cost < reserved:
+            raise suite.Invalid("charge_binding")
+        if (receipt.keys() - {"status", "maximum_usd", "reason", "response_id"}
+                or type(reason) is not str or reason not in FAILURE_REASONS | {"charge_above_reservation"}):
+            raise suite.Invalid("receipt_schema")
+        return {"usage": None, "charge_or_reservation_usd": str(cost), "reason": reason}
+    if (receipt.get("status") != "received" or identity is None
+            or receipt.keys() != {"status", "maximum_usd", "usage", "response_id"}):
+        raise suite.Invalid("receipt_schema")
+    usage = receipt["usage"]
+    keys = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
+    if type(usage) is not dict or usage.keys() != set(keys) or any(type(usage[key]) is not int for key in keys):
+        raise suite.Invalid("receipt_usage")
+    input_tokens, output_tokens, cached, reasoning = (usage[key] for key in keys)
+    if not (0 < input_tokens <= body_size + TEMPLATE_TOKENS and 0 < output_tokens <= MAX_OUTPUT_TOKENS
+            and 0 <= cached <= input_tokens and 0 <= reasoning < output_tokens):
+        raise suite.Invalid("receipt_usage")
+    if cost != quote(input_tokens, output_tokens):
+        raise suite.Invalid("charge_binding")
+    return {"usage": usage, "charge_or_reservation_usd": str(cost), "reason": None}
 
 
 def audit(root, frozen):
     schedule, markers = plan()
     folder = root / "claims"
     route = read(folder / "route.json") if (folder / "route.json").exists() else None
+    if route is not None and (type(route) is not dict or route.keys() != {"alias", "model", "pin"}
+                              or route["pin"] != frozen or not same_model(route["model"], MODEL)
+                              or type(route["alias"]) is not str
+                              or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", route["alias"])):
+        raise suite.Invalid("route_binding")
     end = {"stop": "interrupted" if folder.exists() else "not_started"}
     if (folder / "end.json").exists():
         end = read(folder / "end.json")
+        if (type(end) is not dict or end.keys() != {"slot", "stage", "stop"}
+                or type(end["slot"]) is not int or not 0 <= end["slot"] <= len(schedule)
+                or type(end["stage"]) is not int or not 0 <= end["stage"] < len(suite.STAGES)
+                or (end["stop"] is not None and (type(end["stop"]) is not str or end["stop"] not in STOP_REASONS))):
+            raise suite.Invalid("stop_record_schema")
     rows, seen, known = [], set(), set()
     for slot, (partition, case) in enumerate(schedule, 1):
         answers, attempts = [], []
@@ -191,28 +232,23 @@ def audit(root, frozen):
                 if status.exists() or reply.exists():
                     raise suite.Invalid("missing_attempt")
                 continue
-            if (route is None or route["pin"] != frozen or stage != len(attempts)
-                    or any(prior["status"] != "valid" for prior in rows[:-1])):
+            if route is None or stage != len(answers) or any(prior["status"] != "valid" for prior in rows[:-1]):
                 raise suite.Invalid("attempt_order")
             known.add(claim.name)
-            receipt = read(status) if status.exists() else {}
-            priced = receipt.get("status") == "received"
-            item = {"stage": name, "usage": receipt.get("usage") if priced else None,
-                    "charge_or_reservation_usd": receipt.get("maximum_usd", read(claim)["maximum_usd"]),
-                    "reason": receipt.get("reason"), "validated": False}
+            body = request_body(route["alias"], case, answers, markers)
+            receipt = None
+            if status.exists():
+                receipt = read(status)
+                if type(receipt) is not dict:
+                    raise suite.Invalid("receipt_schema")
+            item = {"stage": name, **audit_receipt(read(claim), receipt, len(body), seen), "validated": False}
             attempts.append(item)
             row["status"] = "invalid"
             if not reply.exists():
                 continue
-            if stage != len(answers) or not priced or receipt["response_id"] in seen:
+            if item["usage"] is None:
                 raise suite.Invalid("receipt_order_or_identity")
-            body = request_body(route["alias"], case, answers, markers)
-            usage = item["usage"]
-            if (Decimal(read(claim)["maximum_usd"]) != reservation(len(body))
-                    or Decimal(item["charge_or_reservation_usd"]) != quote(usage["input_tokens"], usage["output_tokens"])):
-                raise suite.Invalid("charge_binding")
             answers.append(checkpoint(folder, prefix, body, markers, stage))
-            seen.add(receipt["response_id"])
             item.update(validated=True, elapsed_ms=read(reply)["elapsed_ms"])
             row["status"] = "censored"
         if len(answers) == len(suite.STAGES):
@@ -235,35 +271,23 @@ def audit(root, frozen):
             "charge_or_reservation_usd": str(total), "slots": rows}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("freeze", "live", "audit"))
-    parser.add_argument("directory", type=Path)
-    parser.add_argument("pin", nargs="?")
-    args = parser.parse_args()
-    root = args.directory.absolute()
+def execute(action, root, record, frozen, credentials):
     try:
-        record = manifest(root)
-        frozen = suite.digest(record)
-        if args.action == "freeze":
+        if (f"azure/{MODEL}#{EFFORT}" != ROUTE or MAX_OUTPUT_TOKENS != 16_384 or TEMPLATE_TOKENS != 4_096
+                or reservation(MAX_BODY) * 12 != Decimal("0.54853632") or reservation(MAX_BODY) * 12 > CAP):
+            raise suite.Invalid("route_or_cap_changed")
+        if action == "freeze":
             plan()
             check_scratch(root, required_mib=1024)
-            publish(root / "freeze.json", suite.encode(record))
+            publish(root / "freeze.json", record)
             print(frozen)
             return 0
-        if args.pin != frozen or read(root / "freeze.json") != record:
-            raise suite.Invalid("freeze_mismatch")
-        if args.action == "live":
+        if action == "live":
             check_scratch(root, required_mib=1024)
-            resource, key = os.environ.pop("AZURE_RESOURCE_NAME"), os.environ.pop("AZURE_API_KEY")
-            run(root, frozen, lambda: live_route(resource, key))
+            run(root, frozen, lambda: live_route(*credentials))
         summary = audit(root, frozen)
         print(suite.encode(summary).decode("ascii"))
         return 0 if summary["complete"] else 1
     except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, ArithmeticError) as error:
         print(str(error) if isinstance(error, suite.Invalid) else "pilot_preflight_or_custody", file=sys.stderr)
         return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

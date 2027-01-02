@@ -3,9 +3,13 @@
 import importlib.util
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 from decimal import Decimal
 from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import URLError
 
@@ -43,6 +47,11 @@ class Response(io.BytesIO):
                 self.headers[f"x-ratelimit-{name}-requests"] = "20"
 
 
+class TruncatedResponse(Response):
+    def read(self, *_args):
+        raise IncompleteRead(b"")
+
+
 @pytest.fixture
 def rehearsal(pilot, monkeypatch):
     def exercise(root, fault=None):
@@ -66,6 +75,8 @@ def rehearsal(pilot, monkeypatch):
                 assert request.get_header("Api-key") == "fixture-credential"
                 if request.get_method() == "GET":
                     assert not queries and request.full_url.endswith("/deployments?api-version=2023-03-15-preview")
+                    if fault == "inventory-framing":
+                        return TruncatedResponse({})
                     return Response({"data": [{"id": "fixture-deployment", "model": pilot.MODEL, "status": "succeeded",
                                                "scale_settings": {"scale_type": "manual" if fault == "rate" else "standard"}}]})
                 assert request.full_url == "https://example.openai.azure.com/openai/v1/responses"
@@ -93,6 +104,8 @@ def rehearsal(pilot, monkeypatch):
                 if len(queries) == 2:
                     if fault == "transport":
                         raise URLError("private transport text")
+                    if fault == "framing":
+                        return TruncatedResponse({})
                     if fault == "usage":
                         usage.pop("total_tokens")
                     if fault == "duplicate":
@@ -135,6 +148,7 @@ def test_serial_live_shape_rescores_and_refuses_replay(pilot, rehearsal, tmp_pat
 
 @pytest.mark.parametrize("fault,stop,priced,status", [
     ("transport", "provider_transport", 1, "invalid"),
+    ("framing", "provider_transport", 1, "invalid"),
     ("usage", "provider_receipt", 1, "invalid"),
     ("duplicate", "provider_receipt", 1, "invalid"),
     ("format", "output_json", 2, "invalid"),
@@ -176,6 +190,51 @@ def test_unknown_pricing_stops_before_inference(pilot, rehearsal, tmp_path):
     assert report["stop_reason"] == "standard_pricing_unverified"
 
 
+def test_truncated_inventory_is_a_terminal_preflight_stop(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, "inventory-framing")
+    report = pilot.audit(root, "test-pin")
+    assert not queries and report["requests_claimed"] == 0
+    assert report["stop_reason"] == "route_preflight"
+
+
+@pytest.mark.parametrize("fault", ["transport", "format"])
+def test_charge_validation_without_a_reply(pilot, rehearsal, tmp_path, fault):
+    root = tmp_path / "private"
+    rehearsal(root, fault)
+    folder = root / "claims"
+    assert not (folder / "1.2.reply").exists()
+    receipt = folder / "1.2.status"
+    fields = pilot.read(receipt)
+    fields["maximum_usd"] = "0"
+    receipt.write_bytes(pilot.suite.encode(fields))
+    with pytest.raises(pilot.suite.Invalid, match="^charge_binding$"):
+        pilot.audit(root, "test-pin")
+
+
+def test_invalid_usage_without_a_reply(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    rehearsal(root, "format")
+    receipt = root / "claims" / "1.2.status"
+    fields = pilot.read(receipt)
+    fields["usage"]["cached_tokens"] = fields["usage"]["input_tokens"] + 1
+    receipt.write_bytes(pilot.suite.encode(fields))
+    with pytest.raises(pilot.suite.Invalid, match="^receipt_usage$"):
+        pilot.audit(root, "test-pin")
+
+
+def test_duplicate_receipt_without_a_reply(pilot, rehearsal, tmp_path):
+    root = tmp_path / "private"
+    rehearsal(root, "format")
+    folder = root / "claims"
+    receipt = folder / "1.2.status"
+    fields = pilot.read(receipt)
+    fields["response_id"] = pilot.read(folder / "1.1.status")["response_id"]
+    receipt.write_bytes(pilot.suite.encode(fields))
+    with pytest.raises(pilot.suite.Invalid, match="^receipt_order_or_identity$"):
+        pilot.audit(root, "test-pin")
+
+
 def test_premature_practice_clearance_stops_before_resume(pilot, rehearsal, tmp_path):
     root = tmp_path / "private"
     queries, _ = rehearsal(root, "early")
@@ -201,3 +260,50 @@ def test_offline_audit_rejects_modified_reply(pilot, rehearsal, tmp_path):
     path.write_bytes(pilot.suite.encode(reply))
     with pytest.raises(pilot.suite.Invalid, match="^checkpoint_binding$"):
         pilot.audit(root, "test-pin")
+
+
+@pytest.mark.parametrize("change,stop", [
+    ("dependency", "freeze_mismatch"),
+    ("bytecode", "unexpected_release_files"),
+    ("writable", "release_not_read_only"),
+])
+def test_trusted_cli_refuses_changed_release_before_live(tmp_path, change, stop):
+    launcher = [sys.executable, "-ISB", str(RUNNER.with_name("launch_pilot.py"))]
+    release, root = tmp_path / "release", tmp_path / "private"
+    release.mkdir(mode=0o700)
+    root.mkdir(mode=0o700)
+    for name in subprocess.check_output([*launcher, "sources"], text=True).splitlines():
+        path = release / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(RUNNER.parents[2] / name, path)
+    files = [release, *release.rglob("*")]
+    for path in files:
+        path.chmod(path.stat().st_mode & ~0o222)
+    try:
+        pin = subprocess.check_output([*launcher, "freeze", str(release), str(root)], text=True).strip()
+        module = release / "benchmarks" / "delivery_pilot" / "suite.py"
+        if change == "dependency":
+            module.chmod(0o600)
+            module.write_text("(", encoding="utf-8")  # Invalid syntax must never reach Python's importer.
+            module.chmod(0o400)
+        elif change == "bytecode":
+            module.parent.chmod(0o700)
+            cache = module.parent / "__pycache__"
+            cache.mkdir(mode=0o700)
+            extra = cache / f"suite.{sys.implementation.cache_tag}.pyc"
+            extra.write_bytes(b"not a source file")
+            extra.chmod(0o400)
+            cache.chmod(0o500)
+            files.append(cache)
+            module.parent.chmod(0o500)
+        else:
+            module.chmod(0o600)
+        env = dict(os.environ, AZURE_RESOURCE_NAME="invalid!fixture", AZURE_API_KEY="dummy-credential")
+        result = subprocess.run([*launcher, "live", str(release), str(root), pin], env=env,
+                                text=True, capture_output=True, timeout=30, check=False)
+        assert result.returncode == 2 and result.stderr.strip() == stop and not result.stdout
+        assert not (root / "claims").exists()
+    finally:
+        for path in files:
+            if path.is_dir():
+                path.chmod(path.stat().st_mode | 0o200)

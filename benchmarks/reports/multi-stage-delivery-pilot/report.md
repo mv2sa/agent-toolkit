@@ -71,7 +71,8 @@ hypothesis is supported. Published cases can serve as fixed regressions.
   instructions](../../delivery_pilot/README.md) for the frozen build. Archive
   the recorded source commit for this run. The later broker module layout
   is covered by offline tests and was not used for this launch.
-- `python3 -IB "$runner" live "$RUN" "$PIN"`, via private credentials, exited
+- Using the historical worker at the recorded commit, `python3 -IB "$runner"
+  live "$RUN" "$PIN"`, via private credentials, exited
   1 with the reported stop. `python3 -IB "$runner" audit "$RUN" "$PIN"`,
   without credentials, reproduced it and exited 1. The claim is closed.
   The [summary](summary.json) contains the sanitized per-request accounting

@@ -9,29 +9,31 @@ uv run --offline --locked --project benchmarks pytest \
 ```
 
 Use a private directory on writable persistent storage. The launch needs a separately
-authorized run, current Azure Standard pricing, an idle deployment and the original
-reviewed sources. The setup command below makes a source snapshot from committed files:
+authorized run, current Azure Standard pricing, an idle deployment and a trusted launcher
+from the reviewed checkout. The setup below makes a read-only, source-only archive:
 
 ```sh
 umask 077
 root=$(mktemp -d /var/tmp/toolkit-delivery-pilot.XXXXXXXX)
 mkdir "$root/release" "$root/run"
-git archive HEAD benchmarks/delivery_pilot benchmarks/readiness \
-  benchmarks/scripts/benchmark_preflight.py | tar -x -C "$root/release"
-runner="$root/release/benchmarks/delivery_pilot/run_pilot.py"
-pin=$(python3 -IB "$runner" freeze "$root/run")
+launcher="$PWD/benchmarks/delivery_pilot/launch_pilot.py"
+git archive HEAD -- $(python3 -ISB "$launcher" sources) | tar -x -C "$root/release"
+chmod -R a-w "$root/release"
+pin=$(python3 -ISB "$launcher" freeze "$root/release" "$root/run")
 ```
 
 For the authorized launch, a private credential mechanism supplies `AZURE_RESOURCE_NAME`
-and `AZURE_API_KEY` to `python3 -IB "$runner" live "$root/run" "$pin"`. The read-only
-deployment inventory check precedes inference. Default-tier calls are serial and the
-next turn is only admitted with attested rate headroom. A missed dependency hold in
-practice is recorded and stops before the resume turn. There is one exclusive claim
-directory for the frozen run. Reopening it never retries a request.
+and `AZURE_API_KEY` to `python3 -ISB "$launcher" live "$root/release" "$root/run" "$pin"`.
+Use the reviewed checkout's launcher, not a script from the release. It verifies the
+pin and rejects extra files or writable inputs before loading release code. The
+read-only deployment inventory check precedes inference. Calls are serial; practice
+stops on a missed dependency hold before the resume turn. Reopening the exclusive
+claim directory never retries a request.
 
-Run `python3 -IB "$runner" audit "$root/run" "$pin"` to recover counts and score sealed
-checkpoints without credentials or network, including after an interruption. This does
-not reopen a partial run. Exit 0 means the evidence is complete, not that the task passed;
+Run `python3 -ISB "$launcher" audit "$root/release" "$root/run" "$pin"` to recover counts
+and score sealed checkpoints without credentials or network, including after an
+interruption. This does not reopen a partial run. Exit 0 means the evidence is complete,
+not that the task passed;
 exit 1 means the run stopped incomplete; exit 2 means setup or evidence custody failed.
 The private `.reply` files contain model text and must stay outside the repository. The
 audit prints only bounded outcomes, digests and accounting fields. Keep the aggregate
