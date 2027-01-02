@@ -21,14 +21,14 @@ do blinded graders see it.
 | `scoring.py`, `grader_request.py`, `blind_human_review.py` | Build blinded packets and settle judgments |
 | `outcomes.py` | Outcome labels, qualification gates and the paired analysis |
 | `browser_review.py`, `human_review.py`, `review_page.html` | One approval from a single private device |
+| [`grader/`](grader/README.md) | The qualified blinded grader: prompt, packet code and its own checks |
 | `runtime/` | Request broker, read-only Git tools and the R2 build and validation tools |
 
 ## Not included
 
 This is the reviewed source, not a runnable release. The sealed release also
 holds the agent binary, the official static ripgrep 16.0.0 build, the task
-inputs, both guidance versions, the qualified grader package and the identity of
-the approval device.
+inputs, both guidance versions and the identity of the approval device.
 `build_r2_fixture.py` recreates the R2 workspace.
 
 ## Checks

@@ -313,6 +313,9 @@ def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace, path
                     "present": vres["present"],
                     "digest": vres["digest"],
                     "errors": vres["errors"],
+                    "contextStatus": vres.get("contextStatus", "absent"),
+                    "contextDigest": vres.get("contextDigest"),
+                    "contextErrors": vres.get("contextErrors", []),
                 }
                 print(json.dumps(out, indent=2))
                 return 0 if vres["ok"] else 1
@@ -343,7 +346,10 @@ def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace, path
                     external_sessions=args.external_session,
                 )
                 # Self-validate generated output before returning or recording (fail closed).
-                rendered_md = render_pr_provenance_markdown(collected["payload"])
+                rendered_md = render_pr_provenance_markdown(
+                    collected["payload"],
+                    context_payload=collected.get("context"),
+                )
                 cur = collected["payload"]["current"]
                 self_check = validate_pr_provenance_body(
                     rendered_md,
@@ -386,6 +392,8 @@ def _run_command(parser: argparse.ArgumentParser, args: argparse.Namespace, path
                         "ok": True,
                         "digest": collected["digest"],
                         "provenance": collected["payload"],
+                        "context": collected.get("context"),
+                        "context_digest": collected.get("context_digest"),
                         "ledger": ledger_res,
                     }
             else:

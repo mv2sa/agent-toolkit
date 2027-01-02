@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import sqlite3
@@ -15,10 +16,14 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PARITY_FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "pr-provenance-parity-v1.json"
+PARITY_FIXTURE_SHA256 = "007a77312929c424da465211abe240944e004e1fe7ddc0df99d3518bfb63e82e"
 sys.path.insert(0, str(REPO_ROOT))
 
 from lib.toolkit.installer import ToolkitPaths  # noqa: E402
+import lib.toolkit.provenance as provenance_module  # noqa: E402
 from lib.toolkit.provenance import (  # noqa: E402
+    _build_provenance_context,
     append_local_provenance_ledger,
     collect_pr_provenance,
     compute_digest12,
@@ -66,6 +71,106 @@ def _init_git_repo(path: Path) -> tuple[str, str, str]:
     base_tip_sha = run("rev-parse", "HEAD")
     run("checkout", "feat/demo")
     return base_tip_sha, merge_base_sha, head_sha
+
+
+def _write_context_release(
+    paths: ToolkitPaths,
+    assets: dict[str, str],
+    *,
+    release_id: str = "context-fixture-release",
+    commit_sha: str | None = "a" * 40,
+) -> Path:
+    release_root = paths.releases_dir / release_id
+    release_root.mkdir(parents=True)
+    manifest_files: dict[str, str] = {}
+    for relative, content in assets.items():
+        target = release_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        manifest_files[relative] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    (release_root / "release-manifest.json").write_text(
+        json.dumps({"release_id": release_id, "commit_sha": commit_sha, "files": manifest_files}),
+        encoding="utf-8",
+    )
+    paths.state_file.parent.mkdir(parents=True, exist_ok=True)
+    paths.state_file.write_text(
+        json.dumps({"release_id": release_id, "release_dir": str(release_root)}),
+        encoding="utf-8",
+    )
+    paths.current_link.symlink_to(str(release_root))
+    return release_root
+
+
+def test_collection_does_not_invoke_configured_git_clean_filter(tmp_path: Path, monkeypatch):
+    source_repo = tmp_path / "toolkit-source"
+    _init_git_repo(source_repo)
+    source_module = source_repo / "lib" / "toolkit" / "provenance.py"
+    source_module.parent.mkdir(parents=True)
+    source_module.write_text("# synthetic running source\n", encoding="utf-8")
+    marker = tmp_path / "clean-filter-invoked"
+    clean_filter = tmp_path / "clean-filter.py"
+    clean_filter.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        "import sys\n"
+        f"Path({json.dumps(str(marker))}).touch()\n"
+        "sys.stdout.buffer.write(sys.stdin.buffer.read())\n",
+        encoding="utf-8",
+    )
+    clean_filter.chmod(0o755)
+    (source_repo / ".gitattributes").write_text("app.py filter=provenance-probe\n", encoding="utf-8")
+    (source_repo / "app.py").write_text("print('unchanged')\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    subprocess.run(
+        ["git", "-C", str(source_repo), "add", ".gitattributes", "app.py", "lib/toolkit/provenance.py"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "-C", str(source_repo), "commit", "-qm", "configure probe fixture"],
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "-C", str(source_repo), "config", "filter.provenance-probe.clean", str(clean_filter)],
+        check=True,
+    )
+    app_file = source_repo / "app.py"
+    stat_result = app_file.stat()
+    os.utime(app_file, ns=(stat_result.st_atime_ns, stat_result.st_mtime_ns + 5_000_000_000))
+    control_status = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(source_repo),
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+    )
+    assert control_status.returncode == 0
+    assert marker.exists(), "the fixture must prove its clean filter would run"
+    marker.unlink()
+
+    pr_repo = tmp_path / "pr-repo"
+    _init_git_repo(pr_repo)
+    monkeypatch.setattr(provenance_module, "__file__", str(source_module))
+    result = collect_pr_provenance(repo=pr_repo, base_ref="main", manual_only=True)
+
+    assert result["context"]["current"]["toolkit"]["commit_sha"] is None
+    assert not marker.exists()
 
 
 def _make_readonly_opencode_db(db_path: Path) -> str:
@@ -196,6 +301,11 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
         ),
         encoding="utf-8",
     )
+    _write_context_release(
+        paths,
+        {"agents/security-reviewer.md": "---\nname: security-reviewer\n---\nSanitized fixture.\n"},
+        commit_sha=head,
+    )
 
     try:
         res = collect_pr_provenance(
@@ -264,7 +374,14 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     assert res["local_metrics"]["exact_cost_usd"] == pytest.approx(0.2012, rel=1e-4)
 
     # Render & validate public markdown: zero secrets, paths, session IDs, prompts, or exact USD cost!
-    md = render_pr_provenance_markdown(payload)
+    assert res["context"]["current"]["head_sha"] == head
+    assert res["context"]["current"]["toolkit"]["version"] == "1.3.0"
+    assert res["context"]["current"]["runtimes"] == [{"name": "opencode", "version": None}]
+    assert res["context"]["current"]["specialists"] is None
+    assert res["context"]["current"]["skills"] is None
+    assert res["context"]["current"]["policies"] is None
+    assert res["context_digest"] == compute_digest12(res["context"])
+    md = render_pr_provenance_markdown(payload, context_payload=res["context"])
     for forbidden in (
         synth_secret,
         "PRIVATE_PROMPT_NEVER_EXPORT",
@@ -290,6 +407,247 @@ def test_collect_readonly_separates_configured_attempted_succeeded_and_redacts_s
     )
     assert val["ok"], val
     assert val["digest"] == res["digest"] == compute_digest12(payload)
+    assert val["contextStatus"] == "present"
+    assert val["contextDigest"] == res["context_digest"]
+
+
+def test_toolkit_version_comes_from_running_package_and_commit_stays_unknown(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    _write_context_release(
+        paths,
+        {"agents/build.md": "---\nname: build\n---\nOlder installed definition.\n"},
+        commit_sha="b" * 40,
+    )
+
+    result = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True, paths=paths)
+
+    assert result["context"]["current"]["toolkit"] == {
+        "version": "1.3.0",
+        "commit_sha": None,
+    }
+    assert result["context"]["current"]["specialists"] is None
+
+
+def test_context_specialists_stay_unknown_without_definition_load_evidence(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    _, merge_base, _ = _init_git_repo(repo)
+    paths = ToolkitPaths.from_env(tmp_path / "home")
+    _write_context_release(
+        paths,
+        {
+            "agents/build.md": "---\nname: build\n---\nBuild.\n",
+            "agents/security-reviewer.md": "---\nname: security-reviewer\n---\nReview.\n",
+            "agents/reviewer.md": "---\nname: reviewer\n---\nReview.\n",
+        },
+    )
+    root_id = "ses_ROOT00000001"
+    child_id = "ses_CHILD00000001"
+    now_ms = int(time.time() * 1000)
+    collected = {
+        "found": True,
+        "sessions": {
+            root_id: {
+                "id": root_id,
+                "parent_id": None,
+                "agent": "security-reviewer",
+                "time_created": now_ms,
+                "dev_role": None,
+            },
+            child_id: {
+                "id": child_id,
+                "parent_id": root_id,
+                "agent": "reviewer",
+                "time_created": now_ms + 1,
+                "dev_role": None,
+            },
+        },
+        "messages": [
+            {
+                "id": "msg_ASST00000001",
+                "session_id": root_id,
+                "agent": "build",
+                "error_type": None,
+                "error_status": None,
+                "finish": "stop",
+                "time_completed": now_ms + 2,
+                "time_created": now_ms,
+                "external": None,
+                "provider_id": "openai",
+                "model_id": "gpt-6-luna",
+                "variant": "high",
+                "tok_in": 1,
+                "tok_out": 1,
+                "tok_reas": 0,
+                "tok_cread": 0,
+                "tok_cwrite": 0,
+                "cost_usd": 0.0,
+                "has_tokens": True,
+            }
+        ],
+        "root_ids": [root_id],
+        "root_of": {root_id: root_id, child_id: root_id},
+        "roots_of": {root_id: [root_id], child_id: [root_id]},
+        "missing_roots": [],
+        "user_turns_by_session": {},
+        "dev_sessions": {root_id},
+        "incomplete_tokens": False,
+        "truncated": False,
+    }
+    monkeypatch.setattr(provenance_module, "_collect_sessions_readonly", lambda *args, **kwargs: collected)
+    monkeypatch.setattr(provenance_module, "merge_collected_telemetry", lambda parts: parts[0])
+    monkeypatch.setattr(provenance_module, "collect_external_telemetry", lambda *args, **kwargs: [])
+
+    result = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=[root_id],
+        db_path=tmp_path / "unused.db",
+        paths=paths,
+    )
+    assert result["context"]["current"]["specialists"] is None
+    assert result["payload"]["current"]["merge_base_sha"] == merge_base
+
+    collected["messages"][0]["external"] = "codex"
+    collected["messages"][0]["agent"] = "reviewer"
+    external_result = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        session_ids=[root_id],
+        db_path=tmp_path / "unused.db",
+        paths=paths,
+    )
+    assert external_result["context"]["current"]["specialists"] is None
+
+
+def test_shared_known_answer_fixture_matches_consumer_and_context_is_optional():
+    raw = PARITY_FIXTURE_PATH.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == PARITY_FIXTURE_SHA256
+    fixture = json.loads(raw)
+    payload = fixture["payload"]
+    context = fixture["context"]
+    body = render_pr_provenance_markdown(payload, context_payload=context)
+
+    result = validate_pr_provenance_body(
+        body,
+        expected_head_sha=payload["current"]["head_sha"],
+        expected_base_ref=payload["current"]["base_ref"],
+        expected_merge_base_sha=payload["current"]["merge_base_sha"],
+    )
+    assert result["ok"], result
+    assert result["digest"] == fixture["expected"]["core_digest"] == compute_digest12(payload)
+    assert result["contextStatus"] == "present"
+    assert result["contextDigest"] == fixture["expected"]["context_digest"] == compute_digest12(context)
+    assert result["payload"]["revisions"][0]["head_sha"] == context["revisions"][0]["head_sha"]
+    assert result["context"]["current"]["runtimes"][0]["version"] is None
+    assert result["context"]["current"]["skills"] is None
+    assert result["context"]["current"]["policies"] is None
+    assert result["context"]["revisions"][0]["toolkit"]["version"] == "1.2.1"
+
+    core_only = validate_pr_provenance_body(render_pr_provenance_markdown(payload))
+    assert core_only["ok"], core_only
+    assert core_only["digest"] == fixture["expected"]["core_digest"]
+    assert core_only["contextStatus"] == "absent"
+
+    stale_core_result = validate_pr_provenance_body(body, expected_head_sha="f" * 40)
+    assert not stale_core_result["ok"]
+    assert stale_core_result["contextStatus"] == "invalid"
+    assert stale_core_result["context"] is None
+    assert stale_core_result["contextDigest"] is None
+
+    stale = copy.deepcopy(context)
+    stale["current"]["head_sha"] = stale["revisions"][0]["head_sha"]
+    stale_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=stale))
+    assert stale_result["ok"], stale_result
+    assert stale_result["digest"] == fixture["expected"]["core_digest"]
+    assert stale_result["contextStatus"] == "invalid"
+    assert stale_result["contextDigest"] is None
+    assert any("does not match" in error for error in stale_result["contextErrors"])
+
+    private = copy.deepcopy(context)
+    private["current"]["toolkit"]["version"] = "C:/private/project"
+    private_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=private))
+    assert private_result["ok"], private_result
+    assert private_result["digest"] == fixture["expected"]["core_digest"]
+    assert private_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in private_result["contextErrors"])
+
+    private_prompt_key = "The user's prompt described a private project and its release plan"
+    unknown_key_context = copy.deepcopy(context)
+    unknown_key_context["current"]["toolkit"][private_prompt_key] = "extra"
+    unknown_key_result = validate_pr_provenance_body(
+        render_pr_provenance_markdown(payload, context_payload=unknown_key_context)
+    )
+    assert unknown_key_result["ok"], unknown_key_result
+    assert unknown_key_result["contextStatus"] == "invalid"
+    assert any("has unknown keys" in error for error in unknown_key_result["contextErrors"])
+    assert private_prompt_key not in json.dumps(unknown_key_result["contextErrors"])
+
+    escaped_context_json = json.dumps(context).replace('"1.3.0"', r'"\u0043:\u002fprivate/project"', 1)
+    escaped_body = render_pr_provenance_markdown(payload) + (
+        "\n<!-- pr-provenance-context:v1\n" + escaped_context_json + "\n-->\n"
+    )
+    escaped_result = validate_pr_provenance_body(escaped_body)
+    assert escaped_result["ok"], escaped_result
+    assert escaped_result["digest"] == fixture["expected"]["core_digest"]
+    assert escaped_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in escaped_result["contextErrors"])
+
+    session = copy.deepcopy(context)
+    session["current"]["toolkit"]["version"] = "ses_PRIVATE0000001"
+    session_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=session))
+    assert session_result["ok"], session_result
+    assert session_result["contextStatus"] == "invalid"
+
+    external_session_id = "01234567-89ab-cdef-0123-456789abcdef"
+    external_session = copy.deepcopy(context)
+    external_session["current"]["toolkit"]["version"] = external_session_id
+    raw_external_body = render_pr_provenance_markdown(payload, context_payload=external_session)
+    raw_external_result = validate_pr_provenance_body(raw_external_body)
+    assert raw_external_result["ok"], raw_external_result
+    assert raw_external_result["digest"] == fixture["expected"]["core_digest"]
+    assert raw_external_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in raw_external_result["contextErrors"])
+
+    escaped_session_id = "".join(f"\\u{ord(char):04x}" for char in external_session_id)
+    escaped_external_json = json.dumps(external_session).replace(external_session_id, escaped_session_id)
+    escaped_external_body = render_pr_provenance_markdown(payload) + (
+        f"\n<!-- {provenance_module.PROVENANCE_CONTEXT_MARKER}\n{escaped_external_json}\n-->\n"
+    )
+    escaped_external_result = validate_pr_provenance_body(escaped_external_body)
+    assert escaped_external_result["ok"], escaped_external_result
+    assert escaped_external_result["digest"] == fixture["expected"]["core_digest"]
+    assert escaped_external_result["contextStatus"] == "invalid"
+    assert any("sensitive local data" in error for error in escaped_external_result["contextErrors"])
+
+    later_payload = copy.deepcopy(payload)
+    later_payload["current"]["head_sha"] = "d" * 40
+    later_payload["current"]["recorded_at"] = "2027-01-02T00:00:00Z"
+    later_payload["revisions"] = [
+        {
+            "head_sha": payload["current"]["head_sha"],
+            "recorded_at": payload["current"]["recorded_at"],
+        }
+    ]
+    for prior_body in (raw_external_body, escaped_external_body):
+        later_context = _build_provenance_context(later_payload, prior_body=prior_body)
+        assert later_context["revisions"] == []
+        assert external_session_id not in json.dumps(later_context)
+
+    duplicate_context = body + "\n<!-- pr-provenance-context:v1\n{}\n-->\n"
+    duplicate_result = validate_pr_provenance_body(duplicate_context)
+    assert duplicate_result["ok"], duplicate_result
+    assert duplicate_result["digest"] == fixture["expected"]["core_digest"]
+    assert duplicate_result["contextStatus"] == "invalid"
+    assert any("multiple" in error for error in duplicate_result["contextErrors"])
+
+    oversized = copy.deepcopy(context)
+    oversized["current"]["toolkit"]["version"] = "v" + ("1" * 16384)
+    oversized_result = validate_pr_provenance_body(render_pr_provenance_markdown(payload, context_payload=oversized))
+    assert oversized_result["ok"], oversized_result
+    assert oversized_result["contextStatus"] == "invalid"
+    assert any("exceeds 16384 bytes" in error for error in oversized_result["contextErrors"])
 
 
 def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
@@ -298,20 +656,23 @@ def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
 
     # 1. Manual-only PR passes with zero AI models.
     manual = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)
-    md_manual = render_pr_provenance_markdown(manual["payload"])
+    md_manual = render_pr_provenance_markdown(manual["payload"], context_payload=manual["context"])
     val_manual = validate_pr_provenance_body(
         md_manual, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
     )
     assert val_manual["ok"], val_manual
+    assert val_manual["contextStatus"] == "present"
+    assert val_manual["contextDigest"] == manual["context_digest"]
     assert "manual only" in render_plain_disclosure(manual["payload"]).lower()
 
     # 2. Missing telemetry explicitly declares reason and unknown models without fabricating.
     missing = collect_pr_provenance(repo=repo, base_ref="main", missing_telemetry="external_client")
-    md_missing = render_pr_provenance_markdown(missing["payload"])
+    md_missing = render_pr_provenance_markdown(missing["payload"], context_payload=missing["context"])
     val_missing = validate_pr_provenance_body(
         md_missing, expected_head_sha=head1, expected_base_ref="main", expected_merge_base_sha=merge_base
     )
     assert val_missing["ok"], val_missing
+    assert val_missing["contextStatus"] == "present"
     assert missing["payload"]["current"]["development"][0]["succeeded"] == [
         {"provider": "unknown", "model": "unknown", "effort": "unknown"}
     ]
@@ -339,10 +700,105 @@ def test_manual_only_missing_telemetry_and_revision_history(tmp_path: Path):
     assert rev2["payload"]["current"]["change_kind"] == "fix_round"
     assert len(rev2["payload"]["revisions"]) == 1
     assert rev2["payload"]["revisions"][0]["head_sha"] == head1
-    md_rev2 = render_pr_provenance_markdown(rev2["payload"])
-    assert validate_pr_provenance_body(
+    assert len(rev2["context"]["revisions"]) == 1
+    assert rev2["context"]["revisions"][0]["head_sha"] == head1
+    md_rev2 = render_pr_provenance_markdown(rev2["payload"], context_payload=rev2["context"])
+    valid_rev2 = validate_pr_provenance_body(
         md_rev2, expected_head_sha=head2, expected_base_ref="main", expected_merge_base_sha=merge_base
-    )["ok"]
+    )
+    assert valid_rev2["ok"], valid_rev2
+    assert valid_rev2["contextStatus"] == "present"
+
+
+def test_collector_keeps_history_at_exact_context_byte_limit(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+
+    prior = collect_pr_provenance(repo=repo, base_ref="main", manual_only=True)
+    prior_current = copy.deepcopy(prior["context"]["current"])
+    entries_by_field: dict[str, list[dict[str, str]]] = {}
+    for field, prefix, count in (
+        ("specialists", "specialist", 64),
+        ("skills", "skill", 100),
+        ("policies", "policy", 16),
+    ):
+        entries = [{"id": f"{prefix}-{index:03d}", "version": "v"} for index in range(count)]
+        prior_current[field] = entries
+        entries_by_field[field] = entries
+
+    next_current = {
+        "head_sha": "d" * 40,
+        "recorded_at": "2027-01-02T00:00:00Z",
+        "toolkit": {"version": "1.3.0", "commit_sha": None},
+        "runtimes": None,
+        "specialists": None,
+        "skills": None,
+        "policies": None,
+    }
+    candidate = {
+        "schema_version": 1,
+        "trust": "author_claimed",
+        "current": next_current,
+        "revisions": [prior_current],
+    }
+    target = provenance_module.PROVENANCE_CONTEXT_MAX_BYTES - 1
+    remaining = target - len(json.dumps(candidate, indent=2, ensure_ascii=False).encode("utf-8"))
+    assert remaining > 0
+    for entries in entries_by_field.values():
+        for item in entries:
+            extension = min(79, remaining)
+            item["version"] = "v" * (1 + extension)
+            remaining -= extension
+            if remaining == 0:
+                break
+        if remaining == 0:
+            break
+    assert remaining == 0
+    assert len(json.dumps(candidate, indent=2, ensure_ascii=False).encode("utf-8")) == target
+
+    prior_context = {
+        "schema_version": 1,
+        "trust": "author_claimed",
+        "current": prior_current,
+        "revisions": [],
+    }
+    prior_body = render_pr_provenance_markdown(prior["payload"], context_payload=prior_context)
+    prior_validation = validate_pr_provenance_body(prior_body)
+    assert prior_validation["ok"], prior_validation
+    assert prior_validation["contextStatus"] == "present"
+
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    (repo / "app.py").write_text("print('exact context boundary')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "boundary fix"], check=True, env=env)
+    current = collect_pr_provenance(
+        repo=repo,
+        base_ref="main",
+        manual_only=True,
+        prior_body=prior_body,
+    )
+
+    serialized_context = json.dumps(current["context"], indent=2, ensure_ascii=False).encode("utf-8")
+    assert len(serialized_context) == target
+    assert len(serialized_context) + 1 == provenance_module.PROVENANCE_CONTEXT_MAX_BYTES
+    assert len(current["context"]["revisions"]) == 1
+    rendered = render_pr_provenance_markdown(current["payload"], context_payload=current["context"])
+    validated = validate_pr_provenance_body(rendered)
+    assert validated["ok"], validated
+    assert validated["contextStatus"] == "present"
+    assert validated["contextDigest"] == current["context_digest"]
+    context_close = rendered.rfind("\n-->")
+    over_limit_rendered = rendered[:context_close] + " " + rendered[context_close:]
+    over_limit_validation = validate_pr_provenance_body(over_limit_rendered)
+    assert over_limit_validation["ok"], over_limit_validation
+    assert over_limit_validation["contextStatus"] == "invalid"
+    assert any("exceeds 16384 bytes" in error for error in over_limit_validation["contextErrors"])
 
 
 def test_private_local_ledger_0600_and_symlink_refusal(tmp_path: Path):
@@ -453,6 +909,8 @@ def test_validator_adversarial_vectors_and_cli_roundtrip(tmp_path: Path):
     val_out = json.loads(val_proc.stdout)
     assert val_out["ok"] is True
     assert len(val_out["digest"]) == 12
+    assert val_out["contextStatus"] == "present"
+    assert len(val_out["contextDigest"]) == 12
 
     # Tampering a single token in the JSON block to a non-1k value must fail CLI validation with exit code 1.
     bad_body = body_file.read_text(encoding="utf-8").replace('"input": 20000', '"input": 20001', 1)
@@ -487,7 +945,7 @@ def test_validator_adversarial_vectors_and_cli_roundtrip(tmp_path: Path):
     assert not validate_pr_provenance_body(dup)["ok"]
 
     # Check canonical digest invariance across reordered keys.
-    parsed = json.loads(proc.stdout.split("<!-- pr-provenance:v1\n", 1)[1].rsplit("\n-->", 1)[0])
+    parsed = json.loads(proc.stdout.split("<!-- pr-provenance:v1\n", 1)[1].split("\n-->", 1)[0])
     reordered = {k: parsed[k] for k in reversed(list(parsed.keys()))}
     assert compute_digest12(reordered) == compute_digest12(parsed)
 

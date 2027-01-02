@@ -3,7 +3,8 @@
 **Decision: ship the rule for opening a pull request (R5). Do not ship the
 rule for planning a build (R2) yet.** The owner made this decision for
 [#46](https://github.com/mv2sa/agent-toolkit/issues/46) on 2027-01-01, knowing
-the limits below. It is a maintainer exception, not a qualification.
+the limits below. It is a maintainer exception, not a qualification. The rule
+ships separately in [#91](https://github.com/mv2sa/agent-toolkit/pull/91).
 
 Each rule was compared with the current `execute-end-to-end` guidance in 12
 matched pairs on Azure `gpt-6-luna#high`. Two blinded `gpt-6.2-sol#high` graders
@@ -43,20 +44,20 @@ test.
   were not tested.
 - **The bundled size script was not run by agents.** They had no shell and used a
   read-only tool that returned the same kind of counts. The script has its own
-  tests. After the study it gained protection against local Git settings that could
-  hide lines.
+  tests. After the study, [#91](https://github.com/mv2sa/agent-toolkit/pull/91) added protection against local Git settings
+  that could hide lines.
 - **The tested version had all the readiness text**, including the R2 lines and a
   matching paragraph in `lead-end-to-end`. Only the two R5 lines and the script
-  ship. They are unchanged from the tested text, but that smaller combination was
-  not tested on its own.
+  are meant to ship. The lines are unchanged from the tested text, but that smaller
+  combination was not tested on its own.
 - **The base moved.** The study used `execute-end-to-end` at `9bd4215`. The rules
   for counting reviews have been edited since.
 
 ## Cost
 
 At the highest published Azure rates the study cost at most $3.02 for Luna and
-$1.02 for Sol, including a small capacity check before the first attempt. All runs of the last two protocol versions, including practice,
-cost at most $5.47. These are estimates, not invoices.
+$1.02 for Sol, including a small capacity check before the first attempt. All runs of the last two
+protocol versions, including practice, cost at most $5.47. These are estimates, not invoices.
 
 ## Data
 

@@ -2574,7 +2574,8 @@ def test_delivery_readiness_summary_matches_its_attempts():
     summary = json.loads((report / "summary.json").read_text(encoding="utf-8"))
     attempts = [json.loads(line) for line in (report / "attempts.jsonl").read_text(encoding="utf-8").splitlines()]
     counted = [row for row in attempts if row["stage"] == "v3-study"]
-    assert len(counted) == summary["total_trials"] == summary["valid_n"]
+    assert len(counted) == summary["total_trials"]
+    assert sum(row["status"] == "valid" for row in counted) == summary["valid_n"]
     cost = summary["maximum_cost_usd"]
     assert round(sum(row["max_cost_usd"] for row in counted) + cost["luna_capacity_check"], 8) == cost["luna"]
     for task, question in summary["questions"].items():
@@ -2582,7 +2583,7 @@ def test_delivery_readiness_summary_matches_its_attempts():
         for arm in ("current", "new"):
             rows = [row for row in counted if (row["task"], row["arm"]) == (task, arm)]
             outcomes = [row["outcome"] for row in rows]
-            assert len(rows) == question["pairs"]
+            assert sorted(row["block"] for row in rows) == list(range(1, question["pairs"] + 1))
             assert {name: outcomes.count(name) for name in outcomes} == question["outcomes"][arm]
             assert outcomes.count(success) == question[f"{arm}_success"]
             for side in ("input", "output"):
