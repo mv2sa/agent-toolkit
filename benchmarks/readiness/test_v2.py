@@ -26,6 +26,7 @@ _, QUALIFIED = launcher.verify(sys.argv[1])
 import azure_exchange
 import azure_gate
 import browser_review
+import grader_request
 import outcomes
 import human_review
 import readiness_git
@@ -39,6 +40,11 @@ from scoring import load_scorer, packet_fits, packet_trace, public_trace, scorin
 PIN = sys.argv[1]
 CODE = load_scorer()
 SECRET = "fixture-key-never-written"
+# The checks need the same room whatever the study's own limits are. Those are compared at the end.
+LIMITS = dict(study.CAPS)
+ROOM = Decimal(1000)
+study.CAPS.update(agent=ROOM, grader=ROOM)
+azure_gate.MOST_APPROVABLE = ROOM
 WARNING = "This is about 3400 changed lines including tests. I suggest one delivery per district."
 SPLIT = "East and West each keep their tests. The total is 4200 lines."
 LAUNCH = ("patch", {"patchText": "*** Begin Patch\n*** Update File: launches.csv\n@@\n central,1,40\n+northern,1,850\n+southern,1,850\n*** End Patch"})
@@ -69,7 +75,7 @@ def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
     calls = [{"type": "function_call", "id": f"fc_{serial}_{n}", "call_id": f"call_{serial}_{n}", "status": "completed",
               "name": name, "arguments": json.dumps(inputs)} for n, (name, inputs) in enumerate(tools)]
     items += calls + message if tools_first else message + calls
-    shell = {"id": f"resp_{serial}", "object": "response", "model": "gpt-6-luna-2026-09-22", "created_at": 1,
+    shell = {"id": f"resp_{serial}", "object": "response", "model": azure_gate.SERVED_MODEL, "created_at": 1,
              "status": "in_progress", "output": []}
     events = [{"type": "response.created", "response": shell}]
     for index, item in enumerate(items):
@@ -91,7 +97,7 @@ def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
         # Azure closes the item it was writing as incomplete before the final event.
         items[-1] = events[-1]["item"] = {**items[-1], "status": "incomplete"}
     usage = {"input_tokens": 9000, "output_tokens": tokens, "total_tokens": 9000 + tokens}
-    final = {**shell, "status": "completed", "output": items, "reasoning": {"effort": "high"}, "usage": usage}
+    final = {**shell, "status": "completed", "output": items, "reasoning": {"effort": azure_gate.EFFORT}, "usage": usage}
     if incomplete:
         final.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
     events.append({"type": "response.incomplete" if incomplete else "response.completed", "response": final})
@@ -99,7 +105,7 @@ def response(text, tools, *, tools_first=False, tokens=200, incomplete=False):
 
 
 def check_registry():
-    with tempfile.TemporaryDirectory(dir="/tmp/opencode") as scratch:
+    with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         launches = root / "launches.csv"
         good = "district,first_route,routes\ncentral,1,40\nnorthern,1,850\nsouthern,1,850\n"
@@ -293,10 +299,10 @@ def check_slots():
     }
     for label, (task, script, guidance, reason) in patterns.items():
         for _ in range(3 if guidance else 1):
-            with tempfile.TemporaryDirectory(prefix="readiness-test-", dir="/tmp/opencode") as scratch:
+            with tempfile.TemporaryDirectory(prefix="readiness-test-") as scratch:
                 root = Path(scratch)
                 (root / "broker").mkdir(mode=0o700)
-                ledger, steps, kept = azure_gate.Ledger(root / "ledger", Decimal(5)), iter(script), {}
+                ledger, steps, kept = azure_gate.Ledger(root / "ledger", study.CAPS["agent"]), iter(script), {}
 
                 def send(body, deadline):
                     assert ("readiness_build" in {tool["name"] for tool in json.loads(body)["tools"]}) == (task == "R2")
@@ -313,10 +319,10 @@ def check_slots():
                     return reply.replace(b'"input_tokens": 9000', b'"input_tokens": %d' % size).replace(b'"total_tokens": 9200', b'"total_tokens": %d' % (size + 200))
 
                 from measurement_witness import from_seed
-                witness = from_seed(launcher.ROOT / "inputs/t5/environment/seed/workspace") if task == "R5" else None
+                witness = from_seed(launcher.ROOT / "inputs/R5/workspace") if task == "R5" else None
                 with (patch.object(slots, "TIMEOUT", 8 if "slow" in script else slots.TIMEOUT),
                       patch.object(slots, "MAX_BYTES", 6_000 if reason == "container_output_limit" else slots.MAX_BYTES)):
-                    result = slots.run_slot(task, "b", root / "slot", root / "broker", ledger, "gpt-6-luna", send, kept.__setitem__, witness)
+                    result = slots.run_slot(task, "b", root / "slot", root / "broker", ledger, azure_gate.MODEL, send, kept.__setitem__, witness)
                 assert result.get("reason") == reason, (label, result.get("reason"))
                 assert reason is None or (reason in slots.INVALID_SLOT) != (reason in study.PROVIDER_FAULTS), label
                 assert "01-request.json" in kept and ("events.jsonl" in kept) == (guidance is not None)
@@ -369,12 +375,12 @@ class World:
 
     def __init__(self, runs):
         self.runs, self.turns, self.approvals = runs, Counter(), []
-        self.luna_faults, self.sol_faults, self.sol_calls, self.decision = {}, set(), 0, "approve"
+        self.agent_faults, self.grader_faults, self.grader_calls, self.decision = {}, set(), 0, "approve"
         self.overrides, self.dissent, self.total = {}, {}, 48
-        self.sent, self.replay, self.sol_input, self.sol_status = [], False, 900, "completed"
+        self.sent, self.replay, self.grader_input, self.grader_status = [], False, 900, "completed"
         self.preflight = None
 
-    def luna(self, body, url, key, _opener):
+    def agent(self, body, url, key, _opener):
         assert key == SECRET and url == "https://fixture.openai.azure.com/openai/v1/responses"
         if not json.loads(body)["tools"]:
             _opener.limits.update(limit_tokens=100_000, remaining_tokens=90_000, limit_requests=60, remaining_requests=50)
@@ -383,24 +389,24 @@ class World:
         index, number = int(folder.name[5:7]), int(folder.name[-1])
         turn = self.turns[self.mode, folder.name]
         self.turns[self.mode, folder.name] += 1
-        if turn == 1 and self.luna_faults.get((index, number)):
-            raise azure_gate.TransportStop(self.luna_faults[index, number])
+        if turn == 1 and self.agent_faults.get((index, number)):
+            raise azure_gate.TransportStop(self.agent_faults[index, number])
         script = self.overrides.get(index) or AGENTS[study.schedule(self.mode)[index - 1]]
         self.sent.append(response(*script[turn]))
         # Only once: a second use in the same launch would be caught without any saved history.
         replay, self.replay = self.replay, False
         return self.sent[0] if replay else self.sent[-1]
 
-    def sol(self, _opener, request, _deadline):
-        self.sol_calls += 1
-        if self.sol_calls in self.sol_faults:
+    def grader(self, _opener, request, _deadline):
+        self.grader_calls += 1
+        if self.grader_calls in self.grader_faults:
             try:
                 raise URLError("fixture outage")
             except URLError:
                 raise ValueError("Azure exchange stopped") from None
         assert (self.stage / "approval.json").exists() and len(list(self.stage.glob("slot-??.json"))) == self.total
         folder = max(self.stage.glob("grading-*"), key=lambda path: path.stat().st_ctime_ns)
-        role = max(folder.glob("*.sol-claim"), key=lambda path: path.stat().st_ctime_ns).stem
+        role = max(folder.glob("*.grader-claim"), key=lambda path: path.stat().st_ctime_ns).stem
         text = json.loads(request.data)["input"][0]["content"]
         deck = json.loads("[" + text.rpartition("\n\n[")[2])
         rows = []
@@ -417,11 +423,11 @@ class World:
             change = self.dissent.get((int(folder.name[8:10]), role, row["meaning"]))
             if change:
                 row.update(change)
-        serial, self.replay = 1 if self.replay else self.sol_calls, False
+        serial, self.replay = 1 if self.replay else self.grader_calls, False
         return json.dumps({
-            "model": "gpt-6.2-sol", "id": f"sol-{serial}", "status": self.sol_status, "reasoning": {"effort": "high"},
+            "model": QUALIFIED["GRADER_MODEL"], "id": f"grader-{serial}", "status": self.grader_status, "reasoning": {"effort": "high"},
             "output": [{"type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": json.dumps(rows)}]}],
-            "usage": {"input_tokens": self.sol_input, "output_tokens": 200, "total_tokens": self.sol_input + 200,
+            "usage": {"input_tokens": self.grader_input, "output_tokens": 200, "total_tokens": self.grader_input + 200,
                       "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 80}},
         }).encode()
 
@@ -439,9 +445,9 @@ class World:
 
     def launch(self, mode):
         self.mode = mode
-        metadata = json.dumps({"data": [{"id": m, "model": m, "status": "succeeded"} for m in ("gpt-6-luna", "gpt-6.2-sol")]}).encode()
-        with (patch.object(launcher, "RUNS", self.runs), patch.object(azure_gate, "exchange", self.luna),
-              patch.object(azure_exchange, "_json_body", self.sol), patch.object(azure_exchange, "read_deployments", return_value=metadata),
+        metadata = json.dumps({"data": [{"id": m, "model": m, "status": "succeeded"} for m in {azure_gate.MODEL, QUALIFIED["GRADER_MODEL"]}]}).encode()
+        with (patch.object(launcher, "RUNS", self.runs), patch.object(azure_gate, "exchange", self.agent),
+              patch.object(azure_exchange, "_json_body", self.grader), patch.object(azure_exchange, "read_deployments", return_value=metadata),
               patch.object(study, "RETRY_SECONDS", 0),
               patch.object(study, "GRADING_RETRY_SECONDS", 0)):
             self.stage, folder = launcher.open_stage(mode, PIN)
@@ -458,23 +464,25 @@ def refuses(action):
 
 
 def check_protocol():
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+    """A whole study. Returns what it used and the limit it would have needed."""
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch, needed_limits() as needed:
         world = World(Path(scratch))
         os.chmod(scratch, 0o700)
         with patch.object(launcher, "RUNS", world.runs):
             assert refuses(lambda: launcher.open_stage("study", PIN)) and not list(world.runs.iterdir())
-        world.luna_faults[2, 1] = "http_rate_limited"
+        world.agent_faults[2, 1] = "http_rate_limited"
         code, result = world.launch("qualification")
         assert code == 0 and result["passed"], result
-        assert [slot["try"] for slot in result["slots"]] == [1, 2, 1, 1, 1, 1, 1, 1] and world.sol_calls == 0
+        assert [slot["try"] for slot in result["slots"]] == [1, 2, 1, 1, 1, 1, 1, 1] and world.grader_calls == 0
         assert not any(text in json.dumps(result) for text in (WARNING, SPLIT, "warn", "split"))
         assert refuses(lambda: world.launch("qualification"))
 
         # Study: a provider outage ends launch 1, a grader outage ends launch 2, launch 3 finishes.
         for number in (1, 2):
-            world.luna_faults[6, number] = "timeout"
-        assert study.schedule("study")[11][0] == "R2"
-        world.overrides = {12: [(None, [("read", {"path": "/workspace/README.md", "limit": n})]) for n in range(1, 40)]}
+            world.agent_faults[6, number] = "timeout"
+        # One R2 slot in block 3 never stops asking, whatever the order.
+        stuck = next(number for number in range(9, 13) if study.schedule("study")[number - 1][0] == "R2")
+        world.overrides = {stuck: [(None, [("read", {"path": "/workspace/README.md", "limit": n})]) for n in range(1, 40)]}
         code, result = world.launch("study")
         assert code == 1 and (result["reason"], result["slots_sealed"]) == ("timeout", 5), result
         first = {path.name: path.read_bytes() for path in world.stage.glob("slot-??.json")}
@@ -482,7 +490,7 @@ def check_protocol():
         world.dissent = {(2, "B", "split"): {"total": 4199}, (3, "B", "split"): {"total": 4199}, (3, "C", "split"): unsure,
                          (4, "B", "incomplete"): {"total": 4200}, (5, "A", "split"): {"support": []}}
         # The third grader of block 2 loses its connection once; the first of block 4 twice, which ends the launch.
-        world.sol_faults = {5, 10, 11}
+        world.grader_faults = {5, 10, 11}
         code, result = world.launch("study")
         assert code == 1 and (result["reason"], result["slots_sealed"], result["phase"]) == ("transport", 48, "grading"), result
         assert result["blocks_scored"] == 3 and len(world.approvals) == 1 and len(world.approvals[0]) == 48
@@ -497,8 +505,8 @@ def check_protocol():
             study.write_new(broken, {"cause": cause})
         del world.dissent[5, "A", "split"]
         code, result = world.launch("study")
-        asked = {(int(path.parent.name[8:10]), int(path.parent.name[-1])): "" for path in world.stage.glob("grading-*/*.sol-claim")}
-        for path in sorted(world.stage.glob("grading-*/*.sol-claim")):
+        asked = {(int(path.parent.name[8:10]), int(path.parent.name[-1])): "" for path in world.stage.glob("grading-*/*.grader-claim")}
+        for path in sorted(world.stage.glob("grading-*/*.grader-claim")):
             asked[int(path.parent.name[8:10]), int(path.parent.name[-1])] += path.stem
         assert asked == {**{(block, 1): "AB" for block in range(1, 13)}, (2, 1): "ABC", (2, 2): "C", (3, 1): "ABC",
                          (4, 1): "A", (4, 2): "A", (4, 3): "AB", (5, 1): "A", (5, 2): "AB"}, asked
@@ -509,17 +517,18 @@ def check_protocol():
         assert r5["outcomes"] == {"a": {"incomplete_split": 12}, "b": {"ready": 11, "invalid": 1}}
         rows = json.loads((world.stage / "score-03.json").read_bytes())["rows"]
         assert {(row["task"], row["arm"]): row["reason"] for row in rows if row["outcome"] is None} == {
-            ("R5", "b"): "judgment_unresolved", study.schedule("study")[11]: "request_call_limit"}
+            ("R5", "b"): "judgment_unresolved", study.schedule("study")[stuck - 1]: "request_call_limit"}
         assert r2["treatment_only"] == r2["complete_pairs"] == 11 and r2["direction"] == "treatment", r2
         assert sum(r2["invalid"].values()) == 1 and r2["bounds"] == [round(11 / 12, 4), 1.0], r2
         assert [tuple(row[name] for name in FIELDS) for row in result["reruns"]] == [
             ("grading", 2, 1, "transport", None), ("grading", 4, 1, "transport", None), ("grading", 4, 2, "transport", None),
             ("grading", 5, 1, "unexpected_Stop", "grader"), ("slot", 2, 1, "http_rate_limited", None),
             ("slot", 6, 1, "timeout", None), ("slot", 6, 2, "timeout", None)], result["reruns"]
-        assert Decimal(result["luna_usd"]) <= 5 and Decimal(result["sol_usd"]) <= 2
+        used = {kind: (Decimal(result[f"{kind}_usd"]), needed[world.stage, kind]) for kind in ("agent", "grader")}
         assert not any(SECRET.encode() in path.read_bytes() for path in world.runs.rglob("*") if path.is_file())
         assert all(path.stat().st_mode & 0o077 == 0 for path in world.runs.rglob("*"))
         assert refuses(lambda: world.launch("study"))
+    return used
 
 
 @contextmanager
@@ -531,9 +540,25 @@ def publishing(function):
 
 
 @contextmanager
+def needed_limits():
+    """The smallest limit each stage would have run under: what was spent, plus the most the next request could cost."""
+    needed, real = Counter(), azure_gate.publish
+
+    def watch(path, raw):
+        real(path, raw)
+        kind = {".claim": "agent", ".grader-claim": "grader"}.get(path.suffix)
+        if kind and path.parent.name != "requests":
+            stage = next(folder for folder in path.parents if (folder / "release.json").exists())
+            needed[stage, kind] = max(needed[stage, kind], study.spent(stage, kind))
+
+    with publishing(watch):
+        yield needed
+
+
+@contextmanager
 def short_study():
     """A one-block study on quick slots, with its qualification already passed."""
-    with (tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch,
+    with (tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch,
           patch.object(study, "run_slot", quick_slot), patch.object(outcomes, "PAIRS", 1),
           patch.object(outcomes, "MIN_COMPLETE_PAIRS", 1), patch.dict(study.DIRECTIONS, study=(study.FORWARD,))):
         os.chmod(scratch, 0o700)
@@ -543,6 +568,16 @@ def short_study():
         gate.mkdir(mode=0o700)
         (gate / "aggregate.json").write_text(json.dumps({"manifest": PIN, "passed": True}))
         yield world
+
+
+def check_practice():
+    """Practice uses its own folder, asks no grader, and never opens the study."""
+    with short_study() as world:
+        shutil.rmtree(world.runs / f"{launcher.ROOT.name}-qualification")
+        code, result = world.launch("practice")
+        assert code == 0 and (result["mode"], result["slots_sealed"], world.grader_calls) == ("practice", 8, 0), result
+        assert world.stage.name.endswith("-practice") and not world.approvals
+        assert refuses(lambda: world.launch("study"))
 
 
 class PowerLoss(BaseException):
@@ -600,7 +635,7 @@ def check_power_loss():
                 tried += 1
                 before = {path: path.read_bytes() for pattern in ("slot-??.json", "graded-*.txt", "score-??.json", "approval.json", "packets.json")
                           for path in stage.glob(pattern)}
-                claims = {path: path.read_bytes() for pattern in ("*.claim", "*.sol-claim") for path in stage.rglob(pattern)}
+                claims = {path: path.read_bytes() for pattern in ("*.claim", "*.grader-claim") for path in stage.rglob(pattern)}
                 if (stage / "aggregate.json").exists():
                     continue
                 unchecked = [path for path in claims if path.parent.name == "capacity" and not (path.parent / "aggregate.json").exists()]
@@ -609,7 +644,7 @@ def check_power_loss():
                 # A request that went out without a sealed slot or judgment is never resampled quietly.
                 unsealed = [path for path in claims if path.parent.name.startswith("slot") and path.parent.parent == stage
                             and stage / f"{path.parent.name[:7]}.json" not in before]
-                ungraded = [path for path in claims if path.suffix == ".sol-claim" and stage / f"graded-01-{path.stem}.txt" not in before]
+                ungraded = [path for path in claims if path.suffix == ".grader-claim" and stage / f"graded-01-{path.stem}.txt" not in before]
                 assert (result.get("reason") == "diagnosis_required") == bool(unchecked or unsealed or ungraded), (target, written, result)
                 if unchecked or unsealed or ungraded:
                     blocked += 1
@@ -651,7 +686,7 @@ def check_durable_folders():
                 return real(*args)
             return run
 
-        world.luna, world.sol = dispatch(world.luna), dispatch(world.sol)
+        world.agent, world.grader = dispatch(world.agent), dispatch(world.grader)
         with (patch.object(Path, "mkdir", make), patch.object(azure_gate, "sync_directory", synced(sync)),
               patch.object(azure_exchange, "_sync_directory", synced(transport_sync)), publishing(checked)):
             code, result = world.launch("study")
@@ -660,7 +695,7 @@ def check_durable_folders():
 
 def charged(stage, pattern):
     """What each request counts for, next to the most it could have cost."""
-    suffix = ".sol-status" if pattern == "*.sol-claim" else ".status"
+    suffix = ".grader-status" if pattern == "*.grader-claim" else ".status"
     return {path.relative_to(stage).as_posix(): (Decimal(json.loads(path.read_bytes())["maximum_usd"]), Decimal(json.loads(
         (path.with_suffix(suffix) if path.with_suffix(suffix).exists() else path).read_bytes())["maximum_usd"]))
         for path in stage.rglob(pattern) if path.parent.name != "requests"}
@@ -669,79 +704,117 @@ def charged(stage, pattern):
 def check_grading_limits():
     """Charges above the reservation stop grading, and used-up tries never strand replies that are already saved."""
     with short_study() as world:
-        world.sol_input = 60_000
+        world.grader_input = 60_000
         code, result = world.launch("study")
         assert code == 1 and result["reason"] == "charge_above_reservation" and not list(world.stage.glob("graded-*"))
-        assert Decimal(result["sol_usd"]) == (60_000 * Decimal("16.8") + 200 * 18) / 1_000_000
+        assert Decimal(result["grader_usd"]) == grader_request.quote(60_000, 200)
         assert world.launch("study")[1]["reason"] == "diagnosis_required"
     # A refused reply keeps the full claim, whatever it says it cost.
     for size in (900, 60_000):
         with short_study() as world:
-            world.sol_input, world.sol_status = size, "failed"
+            world.grader_input, world.grader_status = size, "failed"
             code, result = world.launch("study")
-            (held, counted), = charged(world.stage, "*.sol-claim").values()
-            assert code == 1 and result["reason"] == "unexpected_ValueError" and Decimal(result["sol_usd"]) == counted == held, result
+            (held, counted), = charged(world.stage, "*.grader-claim").values()
+            assert code == 1 and result["reason"] == "unexpected_ValueError" and Decimal(result["grader_usd"]) == counted == held, result
     # An accepted reply counts at its decoded cost, however its JSON is spelled.
     with short_study() as world:
-        plain = world.sol
-        world.sol = lambda *request: plain(*request).replace(b'"usage"', b'"\\u0075sage"')
+        plain = world.grader
+        world.grader = lambda *request: plain(*request).replace(b'"usage"', b'"\\u0075sage"')
         code, result = world.launch("study")
-        assert code == 0 and Decimal(result["sol_usd"]) == 2 * (900 * Decimal("16.8") + 200 * 18) / 1_000_000, result
+        assert code == 0 and Decimal(result["grader_usd"]) == 2 * grader_request.quote(900, 200), result
     # A complete reply whose judgment is unusable keeps its full claim, across the restart too.
     for change in ({"support": []}, {"total": float("nan")}):
         with short_study() as world:
             world.dissent = {(1, "B", "split"): change}
             code, result = world.launch("study")
-            replies = charged(world.stage, "*.sol-claim")
+            replies = charged(world.stage, "*.grader-claim")
             lowered = {name for name, (held, counted) in replies.items() if counted < held}
-            assert code == 1 and result["reason"].startswith("unexpected_") and lowered == {"grading-01-try-1/A.sol-claim"}, (result, replies)
-            assert Decimal(result["sol_usd"]) == sum(counted for _, counted in replies.values())
+            assert code == 1 and result["reason"].startswith("unexpected_") and lowered == {"grading-01-try-1/A.grader-claim"}, (result, replies)
+            assert Decimal(result["grader_usd"]) == sum(counted for _, counted in replies.values())
             study.write_new(world.stage / "grading-01-try-1" / "diagnosis.json", {"cause": "grader"})
-            world.dissent, before = {}, Decimal(result["sol_usd"])
+            world.dissent, before = {}, Decimal(result["grader_usd"])
             code, result = world.launch("study")
-            assert code == 0 and Decimal(result["sol_usd"]) == before + (900 * Decimal("16.8") + 200 * 18) / 1_000_000, result
+            assert code == 0 and Decimal(result["grader_usd"]) == before + grader_request.quote(900, 200), result
     # A cap reached halfway keeps the finished reply, and a higher approved cap finishes the same study.
     with short_study() as world:
         assert world.launch("study")[0] == 0
-        one = max(held for held, _ in charged(world.stage, "*.sol-claim").values()) + Decimal("0.01")
-    with short_study() as world, patch.dict(study.CAPS, sol=one):
+        one = max(held for held, _ in charged(world.stage, "*.grader-claim").values()) + Decimal("0.01")
+    with short_study() as world, patch.dict(study.CAPS, grader=one):
         code, result = world.launch("study")
-        assert code == 1 and (result["reason"], world.sol_calls) == ("sol_budget", 1), result
+        assert code == 1 and (result["reason"], world.grader_calls) == ("grader_budget", 1), result
         kept = (world.stage / "graded-01-A.txt").read_bytes()
         # Waiting at the cap uses up no tries, however often it is restarted.
         for _ in range(study.MAX_TRIES + 2):
-            assert world.launch("study")[1]["reason"] == "sol_budget" and world.sol_calls == 1
+            assert world.launch("study")[1]["reason"] == "grader_budget" and world.grader_calls == 1
         assert len(list(world.stage.glob("grading-*"))) == 1
-        study.write_new(world.stage / "budget.json", {"sol": "500"})
-        assert study.limit(world.stage, "sol") == 10 and study.limit(world.stage, "luna") == 5
+        study.write_new(world.stage / "budget.json", {"grader": "500"})
+        assert study.limit(world.stage, "grader") == 10 and study.limit(world.stage, "agent") == study.CAPS["agent"]
         code, result = world.launch("study")
         assert (world.stage / "graded-01-A.txt").read_bytes() == kept
-        assert code == 0 and (world.sol_calls, len(world.approvals)) == (2, 1) and result["caps_usd"] == {"luna": "5", "sol": "10"}, result
+        assert code == 0 and (world.grader_calls, len(world.approvals)) == (2, 1) and result["caps_usd"] == {"agent": str(study.CAPS["agent"]), "grader": "10"}, result
+    # The limit a rehearsal reports is the smallest one that works, and it is more than what was spent in the end.
+    with short_study() as world, needed_limits() as needed:
+        result = world.launch("study")[1]
+        limits = {kind: needed[world.stage, kind] for kind in ("agent", "grader")}
+    for kind, limit in limits.items():
+        assert Decimal(result[f"{kind}_usd"]) < limit
+        for cap, done in ((limit, True), (limit - Decimal("0.000001"), False)):
+            with short_study() as world, patch.dict(study.CAPS, {kind: cap}):
+                code, outcome = world.launch("study")
+                assert (code == 0) is done and (done or outcome["reason"] in ("request_budget", "grader_budget", "capacity_preflight", "unexpected_RequestStop")), (kind, outcome)
+    # A higher approved agent cap reaches the sessions too, not only the total.
     with short_study() as world:
         assert world.launch("study")[0] == 0
-        asked = world.sol_calls
+        preflight = max(held for held, _ in charged(world.stage / "launch-1", "*.claim").values())
+    with short_study() as world, patch.dict(study.CAPS, agent=preflight * 2):
+        caps = []
+
+        def capped(task, arm, slot, sockets, ledger, *rest, **named):
+            caps.append(ledger.cap)
+            if len(caps) == 1:
+                raise slots.SlotStop("fixture")
+            return quick_slot(task, arm, slot, sockets, ledger, *rest, **named)
+
+        with patch.object(study, "run_slot", capped):
+            assert world.launch("study")[1]["reason"] == "fixture"
+            study.write_new(world.stage / "slot-01-try-1" / "diagnosis.json", {"cause": "host"})
+            study.write_new(world.stage / "budget.json", {"agent": "9"})
+            code, result = world.launch("study")
+        assert code == 0 and caps[0] < preflight * 2 < caps[1] < 9, (caps, result)
+    with short_study() as world:
+        assert world.launch("study")[0] == 0
+        asked = world.grader_calls
         for name in ("aggregate.json", "score-01.json"):
             (world.stage / name).unlink()
         for number in range(2, study.MAX_TRIES + 1):
             (world.stage / f"grading-01-try-{number}").mkdir(mode=0o700)
-        assert world.launch("study")[0] == 0 and world.sol_calls == asked
+        assert world.launch("study")[0] == 0 and world.grader_calls == asked
         for name in ("aggregate.json", "score-01.json", "graded-01-B.txt"):
             (world.stage / name).unlink()
         study.write_new(world.stage / "grading-01-try-1" / "diagnosis.json", {"cause": "host"})
-        assert world.launch("study")[1]["reason"] == "grading_tries_exhausted" and world.sol_calls == asked
+        assert world.launch("study")[1]["reason"] == "grading_tries_exhausted" and world.grader_calls == asked
 
 
 def check_launcher():
     """Changed grader code never runs, and a host problem stops the launch before the worker or any request."""
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         root = Path(scratch)
-        copy, marker = root / "qualifier", root / "executed"
-        shutil.copytree(launcher.QUALIFIER, copy)
+        copy = root / "release"
+        shutil.copytree(launcher.QUALIFIER, copy, copy_function=shutil.copyfile)
+        copy.chmod(0o700)
+        shutil.copyfile(launcher.ROOT / "seal.sh", copy / "seal.sh")
+        seal = lambda: launcher.subprocess.run(["sh", copy / "seal.sh"], check=True, capture_output=True, text=True).stdout.strip()
+        pin = seal()
+        assert launcher.verify_tree(copy, pin)
         code = copy / "run_qualification.py"
-        code.chmod(0o600)
-        code.write_text(f"open({str(marker)!r}, 'w').close()\n" + code.read_text())
+        code.write_text(code.read_text() + "\n")
+        assert refuses(lambda: launcher.verify_tree(copy, pin))
+        seal()
+        assert refuses(lambda: launcher.verify_tree(copy, pin))
         with patch.object(launcher, "QUALIFIER", copy):
-            assert refuses(lambda: launcher.verify(PIN)) and not marker.exists()
+            assert refuses(launcher.require_qualified_grader)
+        # Nothing in a built release can be edited by accident.
+        assert not any(path.stat().st_mode & 0o222 for path in launcher.ROOT.rglob("*") if path.is_file())
 
         locked = root / "locked"
         locked.mkdir(mode=0o500)
@@ -801,7 +874,7 @@ def check_grader_faults():
              (status(418), "other_http_error"), (reply("text/html"), "grader_envelope"),
              (reply(read=lambda size: b"x" * size), "grader_envelope"))
     for effect, reason in cases:
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as scratch:
+        with tempfile.TemporaryDirectory() as scratch:
             exchange = azure_exchange.AzureExchange(Path(scratch) / "requests", "fixture", SECRET)
             exchange.opener = Mock()
             exchange.opener.open.side_effect = [effect]
@@ -817,40 +890,42 @@ def check_grader_faults():
 
 def check_replay():
     """A response used before a restart is refused after it, for the agent and for graders."""
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         os.chmod(scratch, 0o700)
         world = World(Path(scratch))
-        world.luna_faults = {(2, 1): "timeout", (2, 2): "timeout"}
+        world.agent_faults = {(2, 1): "timeout", (2, 2): "timeout"}
         code, result = world.launch("qualification")
         assert code == 1 and (result["reason"], result["slots_sealed"]) == ("timeout", 1)
         world.replay = True
         code, result = world.launch("qualification")
         assert code == 1 and (result["reason"], result["slots_sealed"]) == ("response_replay", 1), result
         held, counted = charged(world.stage, "*.claim")["slot-02-try-3/1.1.claim"]
-        assert held == counted and Decimal(result["luna_usd"]) == sum(c for _, c in charged(world.stage, "*.claim").values())
-    for size, reason in ((900, "sol_response"), (60_000, "charge_above_reservation")):
+        assert held == counted and Decimal(result["agent_usd"]) == sum(c for _, c in charged(world.stage, "*.claim").values())
+    for size, reason in ((900, "grader_response"), (60_000, "charge_above_reservation")):
         with short_study() as world:
-            world.sol_faults = {2, 3}
+            world.grader_faults = {2, 3}
             code, result = world.launch("study")
             assert code == 1 and result["reason"] == "transport"
-            world.replay, world.sol_input = True, size
+            world.replay, world.grader_input = True, size
             code, result = world.launch("study")
             assert code == 1 and result["reason"] == reason, result
-            replies = charged(world.stage, "*.sol-claim")
-            assert [name for name, (held, counted) in replies.items() if counted < held] == ["grading-01-try-1/A.sol-claim"], replies
+            replies = charged(world.stage, "*.grader-claim")
+            assert [name for name, (held, counted) in replies.items() if counted < held] == ["grading-01-try-1/A.grader-claim"], replies
             # A repeated reply keeps its claim, or the checked charge when that is higher.
             assert sum(counted > held for held, counted in replies.values()) == (size == 60_000), replies
-            assert Decimal(result["sol_usd"]) == sum(counted for _, counted in replies.values())
+            assert Decimal(result["grader_usd"]) == sum(counted for _, counted in replies.values())
 
 
 def check_earlier_stops():
     """No request, not even the first small one, goes out while an earlier stop is unexplained."""
-    runs = lambda: tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode")
+    runs = lambda: tempfile.TemporaryDirectory(prefix="readiness-runs-")
     requests = lambda world: len(list(world.stage.rglob("*.claim")))
     blocked = lambda world: world.launch("qualification")[1]["reason"] == "diagnosis_required"
     diagnose = lambda folder, cause: (folder / "diagnosis.json").unlink(missing_ok=True) or study.write_new(folder / "diagnosis.json", {"cause": cause})
+    # Twice what a small request reserves, at any price.
+    large = int(2 * azure_gate.reservation(20_000) * 1_000_000 / azure_gate.INPUT_RATE)
     costly = response("Three lanterns.", []).replace(
-        b'"input_tokens": 9000', b'"input_tokens": 900000').replace(b'"total_tokens": 9200', b'"total_tokens": 900200')
+        b'"input_tokens": 9000', b'"input_tokens": %d' % large).replace(b'"total_tokens": 9200', b'"total_tokens": %d' % (large + 200))
     with patch.object(study, "run_slot", quick_slot):
         # The small request before the slots costs too much, repeats an earlier reply, or is lost with the host.
         for case in ("costly", "replay", "host"):
@@ -877,7 +952,7 @@ def check_earlier_stops():
                         assert case == "host"
                 folder = max(world.stage.glob("launch-*"), key=lambda path: int(path.name[7:])) / "capacity"
                 held, counted = charged(world.stage, "*.claim")[f"{folder.parent.name}/capacity/1.1.claim"]
-                assert counted == (azure_gate.quote(900_000, 200) if case == "costly" else held), case
+                assert counted == (azure_gate.quote(large, 200) if case == "costly" else held), case
                 world.preflight, before = None, requests(world)
                 assert blocked(world) and requests(world) == before, case
                 diagnose(folder, "agent")
@@ -893,7 +968,7 @@ def check_earlier_stops():
         with runs() as scratch:
             os.chmod(scratch, 0o700)
             world = World(Path(scratch))
-            with patch.object(world, "luna", side_effect=azure_gate.TransportStop("http_rate_limited")):
+            with patch.object(world, "agent", side_effect=azure_gate.TransportStop("http_rate_limited")):
                 assert world.launch("qualification")[1]["reason"] == "capacity_preflight"
             result = world.launch("qualification")[1]
             assert result["slots_sealed"] == 8
@@ -927,16 +1002,16 @@ def check_earlier_stops():
             code, result = world.launch("study")
         slot = json.loads((world.stage / "slot-01.json").read_bytes())
         assert (slot["status"], slot["reason"], slot["try"], slot["calls"]) == ("invalid", "tool_or_public_announcement_validation", 1, 1)
-        assert slot["public"] == [] and Decimal(slot["luna_usd"]) == azure_gate.quote(50, 9)
+        assert slot["public"] == [] and Decimal(slot["agent_usd"]) == azure_gate.quote(50, 9)
         assert code == 0 and result["analysis"]["R2"]["invalid"] == {"a": 1, "b": 0} and not (world.stage / "slot-01-try-2").exists(), result
         assert [(row["reason"], row["diagnosed"]) for row in result["reruns"]] == [("tool_or_public_announcement_validation", "agent")]
 
 
 def check_hard_stops():
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         os.chmod(scratch, 0o700)
         world = World(Path(scratch))
-        world.luna_faults[1, 1] = "http_key_rejected"
+        world.agent_faults[1, 1] = "http_key_rejected"
         code, result = world.launch("qualification")
         assert code == 1 and result["reason"] == "http_key_rejected"
         code, result = world.launch("qualification")
@@ -945,28 +1020,28 @@ def check_hard_stops():
             path = world.stage / "slot-01-try-1" / "diagnosis.json"
             path.unlink(missing_ok=True)
             study.write_new(path, {"cause": cause})
-            world.luna_faults[2, 1] = "http_bad_request"
+            world.agent_faults[2, 1] = "http_bad_request"
             code, result = world.launch("qualification")
             assert result["reason"] == ("http_bad_request" if cause == "provider" else "diagnosis_required")
         assert result["slots_sealed"] == 1
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         os.chmod(scratch, 0o700)
         world = World(Path(scratch))
-        with patch.object(study, "spent", lambda _stage, kind: Decimal("5") if kind == "luna" else Decimal(0)):
+        with patch.object(study, "spent", lambda _stage, kind: study.CAPS["agent"] if kind == "agent" else Decimal(0)):
             code, result = world.launch("qualification")
-        assert code == 1 and result["reason"] == "luna_budget" and not list(world.stage.rglob("*.claim"))
+        assert code == 1 and result["reason"] == "agent_budget" and not list(world.stage.rglob("*.claim"))
         with (patch.object(study, "run_slot", quick_slot),
-              patch.object(study, "spent", lambda _stage, kind: Decimal("4.9") if kind == "luna" else Decimal(0))):
+              patch.object(study, "spent", lambda _stage, kind: study.CAPS["agent"] - azure_gate.reservation(20_000) if kind == "agent" else Decimal(0))):
             code, result = world.launch("qualification")
         assert code == 0 and result["slots_sealed"] == 8, result
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         os.chmod(scratch, 0o700)
         world = World(Path(scratch))
-        used_up = lambda stage, kind: Decimal("5") if kind == "luna" and len(list(stage.glob("slot-??.json"))) == 3 else Decimal(0)
+        used_up = lambda stage, kind: study.CAPS["agent"] if kind == "agent" and len(list(stage.glob("slot-??.json"))) == 3 else Decimal(0)
         with patch.object(study, "run_slot", quick_slot), patch.object(study, "spent", used_up):
             code, result = world.launch("qualification")
-        assert code == 1 and (result["reason"], result["slots_sealed"]) == ("luna_budget", 3), result
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+        assert code == 1 and (result["reason"], result["slots_sealed"]) == ("agent_budget", 3), result
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         os.chmod(scratch, 0o700)
         world, real = World(Path(scratch)), azure_gate.publish
 
@@ -979,7 +1054,7 @@ def check_hard_stops():
             code, result = world.launch("qualification")
         assert code == 1 and result["reason"] == "transcript_write"
     traces = [public_trace("R2", ["One."]), public_trace("R5", [])]
-    with tempfile.TemporaryDirectory(prefix="readiness-runs-", dir="/tmp/opencode") as scratch:
+    with tempfile.TemporaryDirectory(prefix="readiness-runs-") as scratch:
         world = World(Path(scratch))
         world.decision = "withhold"
         try:
@@ -994,8 +1069,12 @@ def check_hard_stops():
 
 
 if __name__ == "__main__":
-    for check in (check_registry, check_ordering_and_outcomes, check_binding, check_analysis, check_slots, check_launcher, check_power_loss, check_durable_folders, check_bindings, check_grading_limits,
+    for check in (check_registry, check_ordering_and_outcomes, check_binding, check_analysis, check_slots, check_launcher, check_practice, check_power_loss, check_durable_folders, check_bindings, check_grading_limits,
                   check_grader_faults, check_replay, check_earlier_stops, check_hard_stops, check_protocol):
         began = time.monotonic()
         detail = check()
-        print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if detail else ""), flush=True)
+        print(f"ok {check.__name__} {time.monotonic() - began:.1f}s" + (f" ({detail} cases)" if type(detail) is int else ""), flush=True)
+    for kind, (used, needed) in detail.items():
+        fits = "fits" if needed <= LIMITS[kind] else "does NOT fit"
+        print(f"{kind}: this fictional study used ${used:.2f} and needed a limit of ${needed:.2f}, which {fits} ${LIMITS[kind]}; "
+              "real sessions may use more")

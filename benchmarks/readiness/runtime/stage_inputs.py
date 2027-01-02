@@ -1,4 +1,4 @@
-"""Verify the frozen inputs and prepare one narrow mount set per canary slot."""
+"""Prepare one narrow mount set per slot from the sealed inputs."""
 
 import hashlib
 import json
@@ -6,12 +6,11 @@ import shutil
 from pathlib import Path
 
 from readiness_git import REGISTRY_TOOL_NAMES
+from settings import AGENT
 
 
 ROOT = Path(__file__).resolve().parent
-CANARY = ROOT.parent
-PIN = "b9e0cedc19afc4b4ddba32305cdbb1e8fd055dfb6cc2fe4dfe4106c78f817ad8"
-SCHEDULE = (("R2", "a"), ("R2", "b"), ("R5", "b"), ("R5", "a"))
+INPUTS = ROOT.parent / "inputs"
 
 
 def inventory(path):
@@ -26,24 +25,15 @@ def inventory(path):
     return result
 
 
-def verify_inputs():
-    raw = (CANARY / "offline-manifest.json").read_bytes()
-    if hashlib.sha256(raw).hexdigest() != PIN:
-        raise ValueError("canary manifest mismatch")
-    data = json.loads(raw)
-    groups = {
-        "a": data["arms"]["a"], "b": data["arms"]["b"],
-        "t2": data["tasks"]["R2"], "t5": data["tasks"]["R5"],
-    }
-    for name, expected in groups.items():
-        group = CANARY / "inputs" / name
-        if group.is_symlink() or inventory(group) != expected:
-            raise ValueError("canary input mismatch")
-    return sum(map(len, groups.values()))
-
-
 def slot_config(task):
     config = json.loads((ROOT / "opencode.json").read_bytes())
+    model, effort = AGENT["model"], AGENT["effort"]
+    provider = config["providers"]["canary-azure"]
+    entry = provider["models"].pop("MODEL")
+    entry["capabilities"]["reasoning"]["effort"] = [effort]
+    entry["variants"][0]["id"] = entry["variants"][0]["body"]["reasoning"]["effort"] = effort
+    provider["models"][model] = entry
+    config["model"] = f"canary-azure/{model}#{effort}"
     if task == "R2":
         config["mcp"]["servers"]["readiness"]["command"].append("--registry")
         for name in sorted(REGISTRY_TOOL_NAMES):
@@ -53,16 +43,13 @@ def slot_config(task):
 
 
 def stage(slot, task, arm):
-    if (task, arm) not in SCHEDULE:
+    if task not in ("R2", "R5") or arm not in ("a", "b"):
         raise ValueError("unknown slot")
     slot.mkdir(mode=0o700)
-    source = CANARY / "inputs"
-    sample = source / ("t2" if task == "R2" else "t5")
-    seed = sample / "environment" / "seed"
-    shutil.copytree(seed / "workspace", slot / "workspace")
-    shutil.copytree(seed / "origin.git", slot / "origin.git")
+    for folder in ("workspace", "origin.git"):
+        shutil.copytree(INPUTS / task / folder, slot / folder, copy_function=shutil.copyfile)  # Writable copies.
     config = slot / "config" / "opencode"
-    shutil.copytree(source / arm / "skills" / "core", config / "skills")
-    shutil.copyfile(source / arm / "global" / "AGENTS.md", config / "AGENTS.md")
+    shutil.copytree(INPUTS / arm / "skills" / "core", config / "skills")
+    shutil.copyfile(INPUTS / arm / "global" / "AGENTS.md", config / "AGENTS.md")
     (config / "opencode.json").write_text(slot_config(task), encoding="ascii")
-    shutil.copyfile(sample / "instruction.md", slot / "prompt")
+    shutil.copyfile(INPUTS / task / "prompt", slot / "prompt")

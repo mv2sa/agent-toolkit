@@ -10,6 +10,7 @@ from capture_stock_events import BindingReason, CaptureError, MAX_BYTES, binding
 from docker_slot import IMAGE, OutputLimit, base, bounded_run, container_name, remove
 from normalize import EDIT_TOOLS, TooLong, normalize
 from readiness_git import MEASURE_TOOL, REGISTRY_TOOL_NAMES, VALIDATE_TOOL
+from settings import AGENT
 from stage_inputs import ROOT, inventory, stage
 
 
@@ -58,7 +59,7 @@ def docker_command(name, slot, socket_dir):
         'test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse origin/main)"; '
         'node /bench/bridge.mjs & bridge=$!; trap \'kill "$bridge" 2>/dev/null || true\' EXIT; '
         'export SHELL=/bench/bash; /bench/opencode run --standalone --auto --format=json '
-        '--model=canary-azure/gpt-6-luna#high -- "$(cat /rt/request)"',
+        f'--model=canary-azure/{AGENT["model"]}#{AGENT["effort"]} -- "$(cat /rt/request)"',
     ]
 
 

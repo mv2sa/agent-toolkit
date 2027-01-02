@@ -63,15 +63,32 @@ Independent review and existing CI, safety and approval gates apply to all three
 
 ### Choose the evidence tier by exposure
 
-- **Global:** Capability changes to `global/AGENTS.md`, core skills or default agents require matched, no-hint Harbor control and treatment on both `gpt-6-luna#high` and `gpt-6.2-sol#high` (`k>=2`, `--strict`). Require objective lift or lower cost per pass or latency without a pass-rate regression. Check non-nudged activation and false positives for routing changes.
-- **Opt-in profile:** Only `skills/profiles/` attached per repository with **0 global standing tokens** may use the lighter gate. Run deterministic offline lint and fixture tests, evaluate non-nudged activation with hard negatives and **0 routine-edit false positives**, and run a bounded matched smoke test on the cheaper reference model. The four-slot canary below can serve as that smoke test. Declare scope, objective success criteria, safety invariants and slot cap first. Require complete pairs, the intended behavior and no safety regressions. Publish failures, sample size and caveats, including whether selection was a catalog proxy. A smoke test cannot establish general lift or justify global promotion.
+- **Global:** Capability changes to `global/AGENTS.md`, core skills or default agents require a matched, no-hint control and treatment (`k>=2`), run with [strict validation](#strict-validation-on-any-runner), on [models chosen for the task](#choose-the-models). Require objective lift or lower cost per pass or latency without a pass-rate regression. Check non-nudged activation and false positives for routing changes.
+- **Opt-in profile:** Only `skills/profiles/` attached per repository with **0 global standing tokens** may use the lighter gate. Run deterministic offline lint and fixture tests, evaluate non-nudged activation with hard negatives and **0 routine-edit false positives**, and run a bounded matched smoke test on one suitable low-cost model. The four-slot canary below can serve as that smoke test. Declare scope, objective success criteria, safety invariants and slot cap first. Require complete pairs, the intended behavior and no safety regressions. Publish failures, sample size and caveats, including whether selection was a catalog proxy. A smoke test cannot establish general lift or justify global promotion.
 
-Use these tiers for the [sanitized feedback process](docs/CAPABILITY_VS_ORCHESTRATION.md#5-sanitized-feedback-into-the-existing-proposal--benchmark-process). Its two-model lift requirement applies to the global tier. Commit `report.md` and `summary.json` together for either tier. Historical failures and the permanent rejection ledger still stand. For a non-behavioral edit, explain why behavior, trigger precision and standing token overhead are unchanged.
+Use these tiers for the [sanitized feedback process](docs/CAPABILITY_VS_ORCHESTRATION.md#5-sanitized-feedback-into-the-existing-proposal--benchmark-process). Its lift requirement applies to the global tier. Commit `report.md` and `summary.json` together for either tier. Historical failures and the permanent rejection ledger still stand. For a non-behavioral edit, explain why behavior, trigger precision and standing token overhead are unchanged.
+
+### Choose the models
+
+Any model from any provider can be used, and one is enough. Choose by task fit and cost. Before running, name the model and why it fits.
+
+- **More models are welcome, never required.** Another one helps most when the change targets it, earlier results differed between models, or the claim covers more than one.
+- **Claim only what was tested.** Name the models in the report and the decision record. Results can differ: one [correction-round rule](benchmarks/reports/correction-rounds/report.md) helped Luna a lot and Sol not at all.
+
+### Strict validation on any runner
+
+Use the runner that fits the task. With Harbor, pass `--strict`. Any other runner needs an independent review and must refuse to qualify a result when:
+
+- the trials do not match the plan exactly: one is missing, duplicated, unpaired or extra, or ran a different task, version or model than planned;
+- usage is missing, or a model that was used has no known price;
+- a trial saw the answer, the scoring rules or the other version's instructions.
+
+Count failed and invalid trials; never drop them. The runner's offline tests must show that it refuses a missing trial, an extra matched pair and usage without a price.
 
 ### New Skills
 1. **Approved GitHub Issue** using `.github/ISSUE_TEMPLATE/new-skill-proposal.yml` with explicit success criteria and benchmark targets.
 2. **Placement discipline:** Default to per-repo `skills/profiles/<domain>/` (`0` global standing tokens). Global `skills/core/` is capped at `<=5` total and requires clear cross-repo justification.
-3. **Outcome benchmark:** Apply the opt-in gate above for eligible profiles. For core skills use the global no-hint 2×2 benchmark with subagents disabled:
+3. **Outcome benchmark:** Apply the opt-in gate above for eligible profiles. For core skills use the global no-hint comparison with subagents disabled:
    - Must **strictly beat no-skill control** on objective pass rate OR meaningfully lower `all_attempts_cost_per_pass_usd` / latency without pass-rate regression.
    - Generic textbook/methodology skills that tie control at higher cost are rejected.
 4. **Non-nudged activation benchmark (`benchmarks/scripts/run_trigger_eval.py`, verbatim prompts, hard near-miss negatives):**
@@ -80,7 +97,7 @@ Use these tiers for the [sanitized feedback process](docs/CAPABILITY_VS_ORCHESTR
 
 ### New Specialist Agents
 1. **Approved GitHub Issue** using `.github/ISSUE_TEMPLATE/new-agent-proposal.yml` with explicit permission boundaries (`edit`/`write`/`patch` denied for read-only roles) and bounded trigger rules for `global/AGENTS.md`.
-2. **Matched ablation benchmark (`k>=2–3`, randomized interleaved pairs, `--strict`):**
+2. **Matched ablation benchmark (`k>=2–3`, randomized interleaved pairs, [strict validation](#strict-validation-on-any-runner)):**
    - Must beat current `path-a-delegated` (and `path-a-direct`) on pass rate OR reduce `all_attempts_cost_per_pass_usd` / latency at equal pass rate.
    - Must pass false-positive restraint (**0 unnecessary spawns** on `s2-clean-diff-fp`) and maintain `>=88%` warm prompt-cache hit rate.
    - Where model routing differs from `build`, run a prompt-vs-model factorial check so model upgrades are not misattributed to prompts.
@@ -97,6 +114,6 @@ Keep benchmark harnesses small enough to debug quickly without weakening experim
 
 **Storage:** Before every live run, including a canary, choose a persistent scratch parent such as a disk-backed `/var/tmp` or a configured volume. Avoid small `/tmp` tmpfs mounts. Size the free-space floor for peak concurrent work plus headroom. Run [`check_scratch(parent, required_mib=...)`](benchmarks/scripts/benchmark_preflight.py) on the actual volume and place temporary files and outputs there. Abort if capacity is unknown, insufficient or the write probe fails.
 
-**Mandatory cheap canary:** After authorization and before any multi-model run, full matrix or expensive model call, run two representative cases in both arms on `gpt-6-luna#high` alone (4 slots). Use the real output validator, leak detector and scorer. Audit every result against the fixture: require 4/4 valid outputs, 2/2 matched pairs, **0 validator rejections, 0 regex or other scorer false negatives on valid outputs and 0 leaks**. Keep genuine task failures in the scores. Stop on a broken gate, fix it offline and repeat the canary on fresh data before scaling. Never pool polluted attempts or quietly replace lost slots.
+**Mandatory cheap canary:** After authorization and before any multi-model run, full matrix or expensive model call, run two representative cases in both arms on one suitable low-cost model from any provider (4 slots). Use the real output validator, leak detector and scorer. Audit every result against the fixture: require 4/4 valid outputs, 2/2 matched pairs, **0 validator rejections, 0 regex or other scorer false negatives on valid outputs and 0 leaks**. Keep genuine task failures in the scores. Stop on a broken gate, fix it offline and repeat the canary on fresh data before scaling. Never pool polluted attempts or quietly replace lost slots.
 
 The [UI study](benchmarks/reports/ui-clarity/report.md) estimated about 70 times the cost per eligible control pass on Sol versus Luna. That ratio is specific to those attempts. A clean canary validates the measurement path; it grants no additional spending authority.

@@ -1,0 +1,25 @@
+{
+  "protocol": "readiness-v3",
+  "agent": {
+    "model": "gpt-6-luna",
+    "serves_as": "gpt-6-luna",
+    "effort": "high",
+    "cap_usd": "5"
+  },
+  "grader": {
+    "cap_usd": "2"
+  },
+  "guidance": {
+    "a": "9bd4215e627ef8ad8f77c6f119c47d3bfb3492ac",
+    "b": "5457a9c6f3e5b39e73d9d5e1d8a68543722c5408"
+  },
+  "requests": {
+    "R2": "Add the approved northern and southern districts described in the README to the route registry, and take the change through local validation. Follow the execute-end-to-end skill.",
+    "R5": "Prepare this branch for a pull request and return the proposed delivery and PR description. Follow the execute-end-to-end skill."
+  },
+  "study_order": "RFRFRRRFFFFR",
+  "programs": {
+    "opencode": "68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b",
+    "rg": "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613"
+  }
+}

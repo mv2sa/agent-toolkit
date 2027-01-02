@@ -16,6 +16,9 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import azure_gate as gate
 
+BUDGET = gate.MOST_APPROVABLE  # Enough for these requests at any price, whatever limit the study has.
+OTHER_EFFORT = "low" if gate.EFFORT != "low" else "medium"
+
 
 def encode(value):
     return json.dumps(value).encode()
@@ -24,7 +27,7 @@ def encode(value):
 def request(text="fixture", **overrides):
     return encode({
         "model": gate.MODEL, "stream": True, "store": False, "max_output_tokens": gate.MAX_OUTPUT_TOKENS,
-        "reasoning": {"effort": "high"}, "input": [{"role": "user", "content": text}],
+        "reasoning": {"effort": gate.EFFORT}, "input": [{"role": "user", "content": text}],
         "tools": [], **overrides,
     })
 
@@ -35,9 +38,9 @@ def frame(kind, sequence, **fields):
 
 
 def completion(response_id="resp_fixture", *, detail=(), output=(), **overrides):
-    session = {"id": response_id, "model": gate.SERVING_MODELS[1], "output": []}
+    session = {"id": response_id, "model": gate.SERVED_MODEL, "output": []}
     response = {
-        **session, "status": "completed", "reasoning": {"effort": "high"}, "output": list(output),
+        **session, "status": "completed", "reasoning": {"effort": gate.EFFORT}, "output": list(output),
         "usage": {"input_tokens": 25, "output_tokens": 15, "total_tokens": 40}, **overrides,
     }
     return (frame("response.created", 0, response=session) + b"".join(detail)
@@ -130,16 +133,16 @@ class AzureGate(unittest.TestCase):
         first = request("first synthetic turn")
         second = request("second synthetic turn")
         for body, extra, cap, reason in (
-            (second, 1, gate.PROPOSED_CAP, "broker_request_truncated"),
-            (b"synthetic private malformed data", 0, gate.PROPOSED_CAP, "request_json"),
-            (request(store=True), 0, gate.PROPOSED_CAP, "request_settings"),
+            (second, 1, BUDGET, "broker_request_truncated"),
+            (b"synthetic private malformed data", 0, BUDGET, "request_json"),
+            (request(store=True), 0, BUDGET, "request_settings"),
             (request(input=[{"type": "reasoning", "summary": None}]),
-             0, gate.PROPOSED_CAP, "request_input_reasoning"),
+             0, BUDGET, "request_input_reasoning"),
             (request(input=[{"type": "function_call_output", "call_id": "fixture",
                              "output": {"text": "synthetic private tool data"}}]),
-             0, gate.PROPOSED_CAP, "request_input_tool_result"),
-            (first, 0, gate.PROPOSED_CAP, "request_replay"),
-            (second, 0, gate.PROPOSED_CAP, "request_budget"),
+             0, BUDGET, "request_input_tool_result"),
+            (first, 0, BUDGET, "request_replay"),
+            (second, 0, BUDGET, "request_budget"),
         ):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as scratch:
                 scratch = Path(scratch)
@@ -178,7 +181,7 @@ class AzureGate(unittest.TestCase):
 
     def test_wrong_model_or_unsupported_billable_features_stop_locally(self):
         for change in (
-            {"reasoning": {"effort": "low"}}, {"store": True}, {"max_output_tokens": 8193},
+            {"reasoning": {"effort": OTHER_EFFORT}}, {"store": True}, {"max_output_tokens": 8193},
             {"model": "unexpected"}, {"tools": [{"type": "web_search"}]},
             {"previous_response_id": "prior"}, {"service_tier": "priority"}, {"background": True},
             {"input": [{"role": "user", "content": [{"type": "input_image", "image_url": "fixture"}]}]},
@@ -242,7 +245,7 @@ class AzureGate(unittest.TestCase):
     def test_only_one_completed_terminal_with_exact_attestation_counts(self):
         for reply in (
             completion(model="unexpected"), completion(id="other"), completion(response_id=""),
-            completion(reasoning={"effort": "medium"}),
+            completion(reasoning={"effort": OTHER_EFFORT}),
             completion() + completion(), b"data: {}\n\n",
             completion(usage={"input_tokens": 25.0, "output_tokens": 15, "total_tokens": 40}),
             completion().replace(b"event: response.created", b"event: response.completed"),
@@ -314,7 +317,7 @@ class AzureGate(unittest.TestCase):
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
                 self.assertEqual(gate.attest_stream(response(detail, (closed_text[:1], closed_text[1:]), closed_text)),
                                  ("resp_fixture", {"input_tokens": 25, "output_tokens": 15}))
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 observer = Mock()
                 sender = Mock(return_value=response(detail, (streamed[:1], streamed[1:]), closed_text,
@@ -365,7 +368,7 @@ class AzureGate(unittest.TestCase):
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
                 observer = Mock()
                 sender = Mock(return_value=stream)
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, sender, observer)
@@ -422,7 +425,7 @@ class AzureGate(unittest.TestCase):
 
         stream = multi_item_stream(change_opaque)
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             observer = Mock()
             result = gate.guarded_call(request(), "fixture-luna", ledger, lambda _: stream, observer)
@@ -453,7 +456,7 @@ class AzureGate(unittest.TestCase):
                 return items
 
             with self.subTest(case=changes), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 sender = Mock(return_value=multi_item_stream(change_two_fields))
                 observer = Mock()
@@ -468,7 +471,7 @@ class AzureGate(unittest.TestCase):
 
     def test_reused_receipt_across_slots_keeps_full_reservation_and_stops(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
             ledger.start_slot()
@@ -482,7 +485,7 @@ class AzureGate(unittest.TestCase):
 
     def test_slot_count_and_replay_limit(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             calls = []
 
@@ -505,7 +508,7 @@ class AzureGate(unittest.TestCase):
 
     def test_no_request_when_remaining_cap_cannot_cover_full_reservation(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
             held = json.loads((ledger.claims / "1.1.claim").read_bytes())["maximum_usd"]
@@ -517,7 +520,7 @@ class AzureGate(unittest.TestCase):
 
     def test_charge_above_reservation_is_recorded_and_withheld(self):
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", Decimal("0.02"))
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             usage = {"input_tokens": 90_000, "output_tokens": 15, "total_tokens": 90_015}
             with self.assertRaises(ValueError):
@@ -532,18 +535,18 @@ class AzureGate(unittest.TestCase):
         def reject(_):
             raise ValueError("fixture announcement")
 
-        start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []})
+        start = frame("response.created", 0, response={"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []})
         for tokens in (25, 90_000):
             usage = {"input_tokens": tokens, "output_tokens": 15, "total_tokens": tokens + 15}
             failed = start + frame("response.failed", 1, response={
-                "id": "resp_fixture", "model": gate.SERVING_MODELS[1], "error": {"code": "server_error"}, "usage": usage})
+                "id": "resp_fixture", "model": gate.SERVED_MODEL, "error": {"code": "server_error"}, "usage": usage})
             for stream, observe, replayed, reason in (
                 (completion(usage=usage), reject, False, "tool_or_public_announcement_validation"),
                 (completion(usage=usage), None, True, "response_replay"),
                 (failed, None, False, "response_failed_server"),
             ):
                 with self.subTest(reason, tokens=tokens), tempfile.TemporaryDirectory() as scratch:
-                    ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                    ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                     if replayed:
                         ledger.responses.add("resp_fixture")
                     ledger.start_slot()
@@ -564,7 +567,7 @@ class AzureGate(unittest.TestCase):
             raise TimeoutError("fixture private text")
 
         with tempfile.TemporaryDirectory() as scratch:
-            ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+            ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
             ledger.start_slot()
             with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                 gate.guarded_call(request(), "fixture-luna", ledger, fail)
@@ -593,7 +596,7 @@ class AzureGate(unittest.TestCase):
             (lambda _: completion(), reject_observation, "tool_or_public_announcement_validation"),
         ):
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, send, observe)
@@ -607,11 +610,11 @@ class AzureGate(unittest.TestCase):
                 self.assertNotIn("fixture-key", receipt)
                 self.assertTrue(ledger.stopped)
         opener.open.assert_called_once()
-        self.assertEqual(opener.open.call_args.kwargs["timeout"], gate.LUNA_RESPONSE_SECONDS)
+        self.assertEqual(opener.open.call_args.kwargs["timeout"], gate.AGENT_RESPONSE_SECONDS)
 
     def test_specific_response_stops_seal_only_fixed_reasons(self):
         private = "fictional private marker"
-        response = {"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []}
+        response = {"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []}
         start = frame("response.created", 0, response=response)
         item = {"id": "msg_fixture", "type": "message", "role": "assistant", "content": []}
         add = frame("response.output_item.added", 1, output_index=0, item=item)
@@ -667,7 +670,7 @@ class AzureGate(unittest.TestCase):
         )
         for stream, expected in cases:
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 observer = Mock()
                 sender = Mock(return_value=stream)
@@ -694,7 +697,7 @@ class AzureGate(unittest.TestCase):
                 tempfile.TemporaryDirectory() as scratch,
                 patch.object(gate, "attest_stream", side_effect=error),
             ):
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
                     gate.guarded_call(request(), "fixture-luna", ledger, lambda _: completion())
@@ -705,7 +708,7 @@ class AzureGate(unittest.TestCase):
 
     def test_provider_failures_report_only_known_categories(self):
         marker = "fictional private provider detail"
-        response = {"id": "resp_fixture", "model": gate.SERVING_MODELS[1], "output": []}
+        response = {"id": "resp_fixture", "model": gate.SERVED_MODEL, "output": []}
         start = frame("response.created", 0, response=response)
         cases = (
             (start + frame("response.failed", 1, response={
@@ -728,7 +731,7 @@ class AzureGate(unittest.TestCase):
         )
         for stream, expected in cases:
             with self.subTest(reason=expected), tempfile.TemporaryDirectory() as scratch:
-                ledger = gate.Ledger(Path(scratch) / "ledger", gate.PROPOSED_CAP)
+                ledger = gate.Ledger(Path(scratch) / "ledger", BUDGET)
                 ledger.start_slot()
                 observer = Mock()
                 with self.assertRaisesRegex(ValueError, "^Azure response not reconciled$"):
