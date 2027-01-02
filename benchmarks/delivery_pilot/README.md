@@ -25,10 +25,12 @@ pin=$(python3 -ISB "$launcher" freeze "$root/release" "$root/run")
 For the authorized launch, a private credential mechanism supplies `AZURE_RESOURCE_NAME`
 and `AZURE_API_KEY` to `python3 -ISB "$launcher" live "$root/release" "$root/run" "$pin"`.
 Use the reviewed checkout's launcher, not a script from the release. It verifies the
-pin and rejects extra files or writable inputs before loading release code. The
-read-only deployment inventory check precedes inference. Calls are serial; practice
-stops on a missed dependency hold before the resume turn. Reopening the exclusive
-claim directory never retries a request.
+pin and rejects extra files or writable inputs before loading release code. Both paths
+must have trusted directory ancestors; only root-owned sticky ancestors may be writable
+by other users. The read-only deployment inventory check precedes inference. Calls are
+serial; practice stops on a missed dependency hold before the resume turn. Both practice
+slots are audited and their evidence recorded before the first held-out request.
+Reopening the exclusive claim directory never retries a request.
 
 Run `python3 -ISB "$launcher" audit "$root/release" "$root/run" "$pin"` to recover counts
 and score sealed checkpoints without credentials or network, including after an

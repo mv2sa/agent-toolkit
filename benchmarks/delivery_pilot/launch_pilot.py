@@ -38,7 +38,20 @@ class LaunchError(ValueError):
     """Fixed diagnostic from the trusted launcher."""
 
 
+def require_stable_ancestry(path):
+    # Check top down so an untrusted owner cannot replace a verified component.
+    for ancestor in reversed((path, *path.parents)):
+        info = ancestor.lstat()
+        shared = info.st_mode & 0o022
+        sticky_system_directory = info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid())
+                or (shared and not sticky_system_directory)):
+            raise LaunchError("unsafe_scratch_ancestry")
+
+
 def manifest(release, root):
+    require_stable_ancestry(release)
+    require_stable_ancestry(root)
     info = root.lstat()
     launcher = Path(__file__).resolve()
     if (root != root.resolve() or root.is_relative_to(launcher.parents[2]) or root.is_relative_to(release)

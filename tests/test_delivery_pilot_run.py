@@ -38,7 +38,7 @@ class Response(io.BytesIO):
     status = 200
 
     def __init__(self, value, *, headers=True):
-        super().__init__(json.dumps(value).encode())
+        super().__init__(value if type(value) is bytes else json.dumps(value).encode())
         self.headers = Message()
         self.headers["Content-Type"] = "application/json"
         if headers:
@@ -50,6 +50,12 @@ class Response(io.BytesIO):
 class TruncatedResponse(Response):
     def read(self, *_args):
         raise IncompleteRead(b"")
+
+
+class ShortJsonResponse(Response):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.headers["Content-Length"] = str(len(self.getbuffer()) + 8)
 
 
 @pytest.fixture
@@ -77,11 +83,16 @@ def rehearsal(pilot, monkeypatch):
                     assert not queries and request.full_url.endswith("/deployments?api-version=2023-03-15-preview")
                     if fault == "inventory-framing":
                         return TruncatedResponse({})
-                    return Response({"data": [{"id": "fixture-deployment", "model": pilot.MODEL, "status": "succeeded",
-                                               "scale_settings": {"scale_type": "manual" if fault == "rate" else "standard"}}]})
+                    if fault == "inventory-duplicates":
+                        return Response(b'{"data":[],"data":[]}')
+                    response_type = ShortJsonResponse if fault == "inventory-short" else Response
+                    return response_type({"data": [{"id": "fixture-deployment", "model": pilot.MODEL, "status": "succeeded",
+                                                    "scale_settings": {"scale_type": "manual" if fault == "rate" else "standard"}}]})
                 assert request.full_url == "https://example.openai.azure.com/openai/v1/responses"
                 body = json.loads(request.data)
                 queries.append(body)
+                if len(queries) == 7:
+                    assert (root / "claims" / "practice.json").exists()
                 assert body.keys() == {"model", "input", "reasoning", "max_output_tokens", "tools", "stream", "store", "service_tier"}
                 assert body["model"] == "fixture-deployment" and body["tools"] == []
                 assert body["stream"] is body["store"] is False and body["service_tier"] == "default"
@@ -101,6 +112,13 @@ def rehearsal(pilot, monkeypatch):
                 usage = {"input_tokens": 60, "output_tokens": 40, "total_tokens": 100,
                          "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 5}}
                 identifier = f"mock-{len(queries)}"
+                if fault == "terminal-practice" and len(queries) == 6:
+                    raise URLError("private transport text")
+                if fault == "practice-custody" and len(queries) == 6:
+                    checkpoint = root / "claims" / "1.1.reply"
+                    fields = pilot.read(checkpoint)
+                    fields["request_sha256"] = "0" * 64
+                    checkpoint.write_bytes(pilot.suite.encode(fields))
                 if len(queries) == 2:
                     if fault == "transport":
                         raise URLError("private transport text")
@@ -116,14 +134,26 @@ def rehearsal(pilot, monkeypatch):
                         raw = '{"edits":{"demo.json":{"on":"PLANTEDORACLE"}}}'
                     if fault == "unicode":
                         raw = r'{"edits":{"demo.json":{"on":"\ud800"}}}'
-                return Response({"id": identifier, "model": pilot.MODEL, "status": "completed",
-                                 "reasoning": {"effort": pilot.EFFORT}, "usage": usage,
-                                 "output": [{"type": "message", "role": "assistant", "status": "completed",
-                                             "content": [{"type": "output_text", "text": raw}]}]},
-                                headers=not (fault == "headers" and len(queries) == 2))
+                    if fault in {"overrun", "overrun-meter"}:
+                        usage.update(input_tokens=80_000, total_tokens=80_040)
+                response_type = ShortJsonResponse if fault == "short" and len(queries) == 2 else Response
+                return response_type({"id": identifier, "model": pilot.MODEL, "status": "completed",
+                                      "reasoning": {"effort": pilot.EFFORT}, "usage": usage,
+                                      "output": [{"type": "message", "role": "assistant", "status": "completed",
+                                                  "content": [{"type": "output_text", "text": raw}]}]},
+                                     headers=not (fault == "headers" and len(queries) == 2))
 
         monkeypatch.setattr(pilot, "_opener", lambda: FakeAzure())
-        monkeypatch.setattr(sys.modules["azure_exchange"], "_opener", lambda: FakeAzure())
+        if fault in {"practice-record", "overrun-meter"}:
+            record = pilot.Ledger.record
+            blocked_name = "practice.json" if fault == "practice-record" else "1.2.meter"
+
+            def refuse_record(ledger, name, fields):
+                if name == blocked_name:
+                    raise OSError("fixture write failed")
+                return record(ledger, name, fields)
+
+            monkeypatch.setattr(pilot.Ledger, "record", refuse_record)
         route = lambda: pilot.live_route("example", "fixture-credential")
         pilot.run(root, "test-pin", route)
         return queries, route
@@ -149,6 +179,7 @@ def test_serial_live_shape_rescores_and_refuses_replay(pilot, rehearsal, tmp_pat
 @pytest.mark.parametrize("fault,stop,priced,status", [
     ("transport", "provider_transport", 1, "invalid"),
     ("framing", "provider_transport", 1, "invalid"),
+    ("short", "provider_transport", 1, "invalid"),
     ("usage", "provider_receipt", 1, "invalid"),
     ("duplicate", "provider_receipt", 1, "invalid"),
     ("format", "output_json", 2, "invalid"),
@@ -190,9 +221,10 @@ def test_unknown_pricing_stops_before_inference(pilot, rehearsal, tmp_path):
     assert report["stop_reason"] == "standard_pricing_unverified"
 
 
-def test_truncated_inventory_is_a_terminal_preflight_stop(pilot, rehearsal, tmp_path):
+@pytest.mark.parametrize("fault", ["inventory-framing", "inventory-short", "inventory-duplicates"])
+def test_invalid_inventory_is_a_terminal_preflight_stop(pilot, rehearsal, tmp_path, fault):
     root = tmp_path / "private"
-    queries, _ = rehearsal(root, "inventory-framing")
+    queries, _ = rehearsal(root, fault)
     report = pilot.audit(root, "test-pin")
     assert not queries and report["requests_claimed"] == 0
     assert report["stop_reason"] == "route_preflight"
@@ -209,6 +241,67 @@ def test_charge_validation_without_a_reply(pilot, rehearsal, tmp_path, fault):
     fields["maximum_usd"] = "0"
     receipt.write_bytes(pilot.suite.encode(fields))
     with pytest.raises(pilot.suite.Invalid, match="^charge_binding$"):
+        pilot.audit(root, "test-pin")
+
+
+@pytest.mark.parametrize("lose_terminal_pair", [False, True])
+def test_six_request_practice_preserves_terminal_reservation(pilot, rehearsal, tmp_path, lose_terminal_pair):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, "terminal-practice")
+    folder = root / "claims"
+    assert len(queries) == 6 and not list(folder.glob("3.*"))
+    report = pilot.audit(root, "test-pin")
+    assert report["requests_claimed"] == 6 and report["requests_priced"] == 5
+    held = pilot.read(folder / "2.3.claim")["maximum_usd"]
+    assert report["slots"][1]["attempts"][2]["charge_or_reservation_usd"] == held
+    (folder / "2.3.status").unlink()
+    if lose_terminal_pair:
+        (folder / "2.3.claim").unlink()
+        with pytest.raises(pilot.suite.Invalid, match="^terminal_attempt_mismatch$"):
+            pilot.audit(root, "test-pin")
+    else:
+        (folder / "end.json").unlink()
+        interrupted = pilot.audit(root, "test-pin")
+        assert interrupted["stop_reason"] == "interrupted" and interrupted["requests_claimed"] == 6
+        assert interrupted["charge_or_reservation_usd"] == report["charge_or_reservation_usd"]
+
+
+@pytest.mark.parametrize("fault", ["transport", "overrun"])
+def test_positive_altered_terminal_amount_is_refused(pilot, rehearsal, tmp_path, fault):
+    root = tmp_path / "private"
+    rehearsal(root, fault)
+    folder = root / "claims"
+    reserved = Decimal(pilot.read(folder / "1.2.claim")["maximum_usd"])
+    receipt = folder / "1.2.status"
+    fields = pilot.read(receipt)
+    if fault == "overrun":
+        assert Decimal(fields["maximum_usd"]) > reserved
+        assert pilot.audit(root, "test-pin")["slots"][0]["attempts"][1]["charge_or_reservation_usd"] == fields["maximum_usd"]
+    fields["maximum_usd"] = str(reserved + (Decimal("0.001") if fault == "transport" else Decimal(0)))
+    receipt.write_bytes(pilot.suite.encode(fields))
+    with pytest.raises(pilot.suite.Invalid, match="^charge_binding$"):
+        pilot.audit(root, "test-pin")
+
+
+@pytest.mark.parametrize("fault", ["practice-custody", "practice-record"])
+def test_failed_practice_audit_blocks_heldout_egress(pilot, rehearsal, tmp_path, fault):
+    root = tmp_path / "private"
+    queries, _ = rehearsal(root, fault)
+    assert len(queries) == 6
+    assert pilot.read(root / "claims" / "end.json")["stop"] == "practice_audit"
+    assert not list((root / "claims").glob("3.*"))
+
+
+@pytest.mark.parametrize("meter_write_failed", [False, True])
+def test_closed_overrun_requires_its_terminal_meter_and_receipt(pilot, rehearsal, tmp_path, meter_write_failed):
+    root = tmp_path / "private"
+    rehearsal(root, "overrun-meter" if meter_write_failed else "overrun")
+    folder = root / "claims"
+    if not meter_write_failed:
+        for suffix in ("meter", "status"):
+            (folder / f"1.2.{suffix}").unlink()
+    assert pilot.read(folder / "end.json")["stop"] == "provider_usage_above_bound"
+    with pytest.raises(pilot.suite.Invalid, match="^terminal_attempt_mismatch$"):
         pilot.audit(root, "test-pin")
 
 
@@ -278,10 +371,15 @@ def test_offline_audit_rejects_modified_reply(pilot, rehearsal, tmp_path):
     ("dependency", "freeze_mismatch"),
     ("bytecode", "unexpected_release_files"),
     ("writable", "release_not_read_only"),
+    ("ancestor", "unsafe_scratch_ancestry"),
 ])
 def test_trusted_cli_refuses_changed_release_before_live(tmp_path, change, stop):
     launcher = [sys.executable, "-ISB", str(RUNNER.with_name("launch_pilot.py"))]
-    release, root = tmp_path / "release", tmp_path / "private"
+    outer = tmp_path / "outer"
+    outer.mkdir(mode=0o700)
+    parent = outer / "owner"
+    parent.mkdir(mode=0o700)
+    release, root = parent / "release", parent / "run"
     release.mkdir(mode=0o700)
     root.mkdir(mode=0o700)
     for name in subprocess.check_output([*launcher, "sources"], text=True).splitlines():
@@ -308,6 +406,8 @@ def test_trusted_cli_refuses_changed_release_before_live(tmp_path, change, stop)
             cache.chmod(0o500)
             files.append(cache)
             module.parent.chmod(0o500)
+        elif change == "ancestor":
+            outer.chmod(0o770)
         else:
             module.chmod(0o600)
         env = dict(os.environ, AZURE_RESOURCE_NAME="invalid!fixture", AZURE_API_KEY="dummy-credential")
@@ -316,6 +416,7 @@ def test_trusted_cli_refuses_changed_release_before_live(tmp_path, change, stop)
         assert result.returncode == 2 and result.stderr.strip() == stop and not result.stdout
         assert not (root / "claims").exists()
     finally:
+        outer.chmod(0o700)
         for path in files:
             if path.is_dir():
                 path.chmod(path.stat().st_mode | 0o200)
