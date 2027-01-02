@@ -140,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
             "--session",
             action="append",
             default=[],
-            help="Root OpenCode session ID (repeatable; defaults to $OPENCODE_SESSION_ID)",
+            help="Explicit OpenCode session ID (repeatable; automatic mode requires host revision evidence)",
         )
         sp.add_argument(
             "--external-session",

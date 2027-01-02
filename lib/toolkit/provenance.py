@@ -38,6 +38,7 @@ from .provenance_adapters import (
     merge_collected_telemetry,
     parse_external_session_spec,
 )
+from .provenance_runtime import collect_opencode_receipt
 from .telemetry import default_opencode_db
 
 PROVENANCE_SCHEMA_VERSION = 1
@@ -1431,7 +1432,15 @@ def _load_configured_models(paths: ToolkitPaths | None) -> tuple[dict[str, str] 
 
 
 def _git_output(repo: Path, args: list[str]) -> str | None:
-    res = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    # The selected checkout, not an inherited Git directory/index, defines the PR target.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(repo), *args], env=env, capture_output=True, text=True, check=False, timeout=5
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
     if res.returncode != 0:
         return None
     out = res.stdout.strip()
@@ -1780,6 +1789,41 @@ def _collapse_consecutive_attempts(
     return collapsed, False
 
 
+def _is_archived_ai_review(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("independence") != "independent_human"
+
+
+def _prior_revision_has_ai(revision: dict[str, Any]) -> bool:
+    return bool(revision.get("dev_succeeded")) or _prior_revision_ai_review_exists([revision])
+
+
+def _drop_oldest_revision(revisions: list[dict[str, Any]]) -> bool:
+    """Evict the oldest summary without losing the last record of earlier AI use."""
+    if not revisions:
+        return False
+    keep_oldest = _prior_revision_has_ai(revisions[0]) and not any(
+        _prior_revision_has_ai(revision) for revision in revisions[1:]
+    )
+    if keep_oldest and len(revisions) == 1:
+        return False
+    revisions.pop(1 if keep_oldest else 0)
+    return True
+
+
+def _compact_prior_ai_summary(revisions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep the smallest real AI-use reference when a whole summary will not fit."""
+    candidates = []
+    for revision in reversed(revisions):
+        compact = {**revision, "dev_succeeded": [], "internal_review_succeeded": [], "coarse_tokens": None}
+        candidates.extend({**compact, "dev_succeeded": [ref]} for ref in revision["dev_succeeded"])
+        candidates.extend(
+            {**compact, "internal_review_succeeded": [ref]}
+            for ref in revision["internal_review_succeeded"]
+            if _is_archived_ai_review(ref)
+        )
+    return min(candidates, key=lambda summary: len(canonical_json(summary).encode("utf-8")))
+
+
 def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: str) -> list[dict[str, Any]]:
     if not isinstance(prior_payload, dict):
         return []
@@ -1843,6 +1887,11 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                             "coverage": str(p.get("coverage") or "unconfirmed"),
                         }
                     )
+            archived_reviews = ir_succeeded[:10]
+            if len(ir_succeeded) > 10 and not any(_is_archived_ai_review(ref) for ref in archived_reviews):
+                later_ai = next((ref for ref in ir_succeeded[10:] if _is_archived_ai_review(ref)), None)
+                if later_ai is not None:
+                    archived_reviews[-1] = later_ai
             revs.append(
                 {
                     "head_sha": ph,
@@ -1851,11 +1900,13 @@ def _archive_prior_revision(prior_payload: dict[str, Any] | None, new_head_sha: 
                     "recorded_at": str(prior_cur.get("recorded_at") or "1970-01-01T00:00:00Z"),
                     "dev_succeeded": dev_succeeded[:10],
                     "internal_review_mode": ir_mode if ir_succeeded or ir_mode == "none" else "unknown",
-                    "internal_review_succeeded": ir_succeeded[:10],
+                    "internal_review_succeeded": archived_reviews,
                     "coarse_tokens": prior_cur.get("coarse_tokens"),
                 }
             )
-    return revs[-50:]
+    while len(revs) > 50:
+        _drop_oldest_revision(revs)
+    return revs
 
 
 def _load_validated_prior_payload(prior_body: str | None) -> dict[str, Any] | None:
@@ -1961,6 +2012,60 @@ def _infer_review_mode_and_strategy(
     return final_mode, final_strategy, passes
 
 
+def _render_core_json(payload: dict[str, Any]) -> str:
+    pretty = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+    if len(pretty.encode("utf-8")) + 1 <= PROV_MAX_BYTES:
+        return pretty
+    return canonical_json(payload).replace("-->", "--\\u003e")
+
+
+def _fit_collected_core(
+    payload: dict[str, Any],
+    *,
+    auto_development: int,
+    auto_reviews: int,
+    review_mode: str | None,
+    review_strategy: str | None,
+    self_reviewed: bool,
+) -> None:
+    """Fit the v1 wire cap while keeping explicitly declared current evidence."""
+    current = payload["current"]
+    review = current["internal_review"]
+    passes = review["passes"]
+    revisions = payload["revisions"]
+    prior_summaries = revisions.copy()
+    # Automatic passes precede explicit entries. Keep a pass that witnesses an
+    # explicit mode or --self-reviewed even when the pass was collected.
+    keep_mode = passes[-1] if passes and review_mode not in (None, "unknown") else None
+    keep_self = next((p for p in reversed(passes) if p["independence"] == "self_same_session"), None) if self_reviewed else None
+    removable_reviews = [p for p in passes[:auto_reviews] if p is not keep_mode and p is not keep_self]
+
+    while len(_render_core_json(payload).encode("utf-8")) + 1 > PROV_MAX_BYTES:
+        if payload["telemetry_status"] == "auto_collected":
+            payload["telemetry_status"] = "partial"
+            payload["missing_reason"] = "telemetry_unavailable"
+        if _drop_oldest_revision(revisions):
+            continue
+        if revisions and prior_summaries:
+            # The only remaining summary proves earlier AI use. Compress it
+            # before removing any evidence from the current revision.
+            revisions[0] = _compact_prior_ai_summary(prior_summaries)
+            prior_summaries.clear()
+            continue
+        if auto_development and len(current["development"]) > 1:
+            current["development"].pop(0)
+            auto_development -= 1
+            continue
+        if not removable_reviews:
+            raise ValueError("Provenance exceeds the v1 byte budget even after trimming optional evidence")
+        passes.remove(removable_reviews.pop(0))
+        for number, review_pass in enumerate(passes, 1):
+            review_pass["pass"] = number
+        review["mode"], review["strategy"], _ = _infer_review_mode_and_strategy(
+            passes, override_mode=review_mode, override_strategy=review_strategy, default_when_empty=("unknown", "unknown")
+        )
+
+
 def collect_pr_provenance(
     *,
     repo: Path = Path("."),
@@ -1994,10 +2099,16 @@ def collect_pr_provenance(
     now_ms = int(now_dt.timestamp() * 1000)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _finish(result: dict[str, Any]) -> dict[str, Any]:
+    def _finish(result: dict[str, Any], *, auto_development: int = 0, auto_reviews: int = 0) -> dict[str, Any]:
+        payload = result["payload"]
+        _fit_collected_core(
+            payload, auto_development=auto_development, auto_reviews=auto_reviews,
+            review_mode=review_mode, review_strategy=review_strategy, self_reviewed=self_reviewed,
+        )
+        result["digest"] = compute_digest12(payload)
         telemetry_sources = result.get("local_metrics", {}).get("telemetry_sources")
         context = _build_provenance_context(
-            result["payload"],
+            payload,
             telemetry_sources=telemetry_sources if isinstance(telemetry_sources, list) else None,
             prior_body=prior_body,
         )
@@ -2035,6 +2146,8 @@ def collect_pr_provenance(
     explicit_external = [
         parse_external_session_spec(s, adapters=external_adapters) for s in (external_sessions or [])
     ]
+    auto_env = not explicit_sessions and not explicit_external
+    revision_bound = auto_env and bool(os.environ.get("OPENCODE_SESSION_ID"))
 
     if manual_only and explicit_external:
         raise ValueError("--manual-only cannot be combined with --external-session")
@@ -2096,7 +2209,7 @@ def collect_pr_provenance(
     used_coarse_prior_cutoff = False
     if since_iso is not None:
         since_ms = _parse_iso_utc_ms(since_iso)
-    elif prior_payload is not None:
+    elif prior_payload is not None and not revision_bound:
         prior_cur = prior_payload["current"]
         boundary_rev = prior_cur if prior_cur["head_sha"] != shas["head_sha"] else (revisions[-1] if revisions else None)
         if boundary_rev is not None:
@@ -2194,7 +2307,6 @@ def collect_pr_provenance(
         }
         return _finish({
             "payload": payload,
-            "digest": compute_digest12(payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         })
 
@@ -2279,7 +2391,6 @@ def collect_pr_provenance(
         }
         return _finish({
             "payload": decl_payload,
-            "digest": compute_digest12(decl_payload),
             "local_metrics": {"exact_tokens": None, "exact_cost_usd": None},
         })
 
@@ -2295,45 +2406,39 @@ def collect_pr_provenance(
     if declared_dev_entries and not explicit_sessions and not explicit_external:
         return _build_declared_result(status="manual_declared", reason=None)
 
-    def _has_terminal_row(part: dict[str, Any] | None) -> bool:
-        if not part or not part.get("found"):
-            return False
-        for row in part.get("messages") or []:
-            if _hash_msg_id(str(row.get("id") or "")) in excluded_msg_hashes:
-                continue
-            if (
-                row.get("error_type") is not None
-                or row.get("finish") is not None
-                or row.get("time_completed") is not None
-            ):
-                return True
-        return False
-
-    # Auto-collect strictly read-only from OpenCode V2 SQLite and pluggable external-client adapters.
-    auto_env = not explicit_sessions and not explicit_external
-    roots = list(explicit_sessions)
-    if auto_env and os.environ.get("OPENCODE_SESSION_ID"):
-        roots = [os.environ["OPENCODE_SESSION_ID"].strip()]
-
+    # Automatic OpenCode attribution requires a revision receipt; the SQLite reader is explicit-only.
     parts: list[dict[str, Any]] = []
-    oc_part: dict[str, Any] | None = None
-    if roots:
-        target_db = db_path or default_opencode_db()
-        oc_part = _collect_sessions_readonly(target_db, roots, since_ms=since_ms)
-    opencode_has_rows = _has_terminal_row(oc_part)
-    ext_parts = collect_external_telemetry(
-        explicit_external,
-        parse_ref=parse_model_ref,
-        env=os.environ if auto_env else None,
-        stores=external_stores,
-        since_ms=since_ms,
-        inclusive_since=bool(excluded_msg_hashes),
-        adapters=external_adapters,
-    )
-    ext_has_rows = any(_has_terminal_row(p) for p in ext_parts)
-    if oc_part is not None and not (auto_env and not opencode_has_rows and ext_has_rows):
-        parts.append(oc_part)
-    parts.extend(ext_parts)
+    if revision_bound:
+        registry = EXTERNAL_TELEMETRY_ADAPTERS if external_adapters is None else external_adapters
+        if any(adapter.env_roots(os.environ) for adapter in registry.values()):
+            return _build_missing_result("telemetry_unavailable")
+        checkout = _git_output(repo.resolve(), ["rev-parse", "--show-toplevel", "HEAD"])
+        if not checkout or len(checkout.splitlines()) != 2:
+            return _build_missing_result("telemetry_unavailable")
+        worktree, current_head = checkout.splitlines()
+        if current_head != shas["head_sha"] or explicit_review_head not in (None, current_head):
+            return _build_missing_result("telemetry_unavailable")
+        parts.append(collect_opencode_receipt(
+            os.environ,
+            worktree=Path(worktree),
+            head_sha=current_head,
+            since_ms=since_ms,
+            parse_ref=parse_model_ref,
+        ))
+        if _git_output(repo.resolve(), ["rev-parse", "--show-toplevel", "HEAD"]) != checkout:
+            return _build_missing_result("telemetry_unavailable")
+    else:
+        if explicit_sessions:
+            parts.append(_collect_sessions_readonly(db_path or default_opencode_db(), explicit_sessions, since_ms=since_ms))
+        parts.extend(collect_external_telemetry(
+            explicit_external,
+            parse_ref=parse_model_ref,
+            env=os.environ if auto_env else None,
+            stores=external_stores,
+            since_ms=since_ms,
+            inclusive_since=bool(excluded_msg_hashes),
+            adapters=external_adapters,
+        ))
     collected = merge_collected_telemetry(parts) if parts else {"found": False, "reason": "telemetry_unavailable"}
     if not collected.get("found") or not collected.get("messages"):
         reason = collected.get("reason") or "telemetry_unavailable"
@@ -2341,7 +2446,7 @@ def collect_pr_provenance(
             reason = "telemetry_unavailable"
         return _build_missing_result(reason)
 
-    default_cfg_model, agent_cfg_models = _load_configured_models(paths)
+    default_cfg_model, agent_cfg_models = (None, {}) if revision_bound else _load_configured_models(paths)
     sessions_map: dict[str, dict[str, Any]] = collected["sessions"]
     dev_sessions: set[str] = collected.get("dev_sessions") or set()
     root_of: dict[str, str] = collected["root_of"]
@@ -2355,12 +2460,13 @@ def collect_pr_provenance(
     dev_agent_by_role: dict[str, str] = {}
     dev_has_external_by_role: dict[str, bool] = defaultdict(bool)
     dev_has_opencode_by_role: dict[str, bool] = defaultdict(bool)
+    requested_by_role: dict[str, list[dict[str, str] | None]] = defaultdict(list)
     contributing_sources: set[str] = set()
     all_rows_have_tokens = not bool(collected.get("incomplete_tokens"))
     dev_message_times_ms: list[int] = []
     # Segment reviewer sessions by user-turn boundaries so continued subagent passes stay distinct.
-    review_pass_buckets: dict[tuple[str, int], dict[str, Any]] = {}
-    review_bucket_order: list[tuple[str, int]] = []
+    review_pass_buckets: dict[tuple[str, int | str], dict[str, Any]] = {}
+    review_bucket_order: list[tuple[str, int | str]] = []
     roots_with_terminal_rows: set[str] = set()
     terminal_row_count = 0
     max_included_done_ms = 0
@@ -2373,9 +2479,12 @@ def collect_pr_provenance(
         err_type = row["error_type"]
         err_status = row["error_status"]
         finish = row["finish"]
-        if err_type == "aborted" or finish == "aborted":
+        if row.get("receipt_outcome") == "unknown":
+            outcome = "unknown"
+            fcat: str | None = None
+        elif err_type == "aborted" or finish == "aborted":
             outcome = "aborted"
-            fcat: str | None = "aborted"
+            fcat = "aborted"
         elif err_type is not None or finish == "error":
             outcome = "failed"
             fcat = row.get("failure_category") or _classify_error_category(err_type, err_status)
@@ -2437,13 +2546,15 @@ def collect_pr_provenance(
         msg_time_ms = int(row["time_created"] or 0)
 
         if agent in _REVIEW_AGENT_TO_ROLE:
-            # Classify strictly from structural session lineage (independent of which sessions were passed):
-            # dev-history session => self_same_session; any child session (parent_id set) => independent_subagent;
-            # standalone top-level reviewer session (parent_id is None) => independent_fresh_session.
+            # A revision receipt omits older activity, so neither a root nor a child
+            # with reviewer-only rows proves they did not also develop the change.
             parent_sid = sess.get("parent_id")
             if sid in dev_sessions:
                 independence = "self_same_session"
                 rev_role = "self_review"
+            elif revision_bound:
+                independence = "unknown"
+                rev_role = _REVIEW_AGENT_TO_ROLE[agent]
             elif parent_sid:
                 independence = "independent_subagent"
                 rev_role = _REVIEW_AGENT_TO_ROLE[agent]
@@ -2459,7 +2570,7 @@ def collect_pr_provenance(
                     seg_idx += 1
                     seg_user_ms = t_ms
             pass_start_candidate = min(seg_user_ms, msg_time_ms) if seg_user_ms is not None else msg_time_ms
-            bkey = (sid, seg_idx)
+            bkey = (sid, row["turn_key"] if revision_bound else seg_idx)
             if bkey not in review_pass_buckets:
                 review_pass_buckets[bkey] = {
                     "agent": agent,
@@ -2467,11 +2578,13 @@ def collect_pr_provenance(
                     "role": rev_role,
                     "independence": independence,
                     "attempts": [],
+                    "requested": [],
                     "first_ms": pass_start_candidate,
                     "last_ms": max(msg_time_ms, done_ms),
                 }
                 review_bucket_order.append(bkey)
             review_pass_buckets[bkey]["attempts"].append(attempt_obj)
+            review_pass_buckets[bkey]["requested"].append(row.get("requested"))
             if pass_start_candidate < review_pass_buckets[bkey]["first_ms"]:
                 review_pass_buckets[bkey]["first_ms"] = pass_start_candidate
             if max(msg_time_ms, done_ms) > review_pass_buckets[bkey]["last_ms"]:
@@ -2479,11 +2592,12 @@ def collect_pr_provenance(
         else:
             dev_message_times_ms.append(msg_time_ms)
             role = sess.get("dev_role") or _AGENT_TO_DEV_ROLE.get(
-                agent, "primary_author" if (sid in root_ids_set and not sess.get("parent_id")) else "other"
+                agent, "primary_author" if (not revision_bound and sid in root_ids_set and not sess.get("parent_id")) else "other"
             )
             if resolved_change_kind == "fix_round" and role == "primary_author":
                 role = "fix_round"
             dev_attempts_by_role[role].append(attempt_obj)
+            requested_by_role[role].append(row.get("requested"))
             if is_external:
                 dev_has_external_by_role[role] = True
             else:
@@ -2515,11 +2629,13 @@ def collect_pr_provenance(
             succeeded_refs = succeeded_refs[-10:]
             truncated_telemetry = True
         agent_key = dev_agent_by_role.get(role, "")
-        cfg_ref = (
-            None
-            if (dev_has_external_by_role.get(role) or not dev_has_opencode_by_role.get(role))
-            else (agent_cfg_models.get(agent_key) or (default_cfg_model if agent_key in ("build", "plan") else None))
-        )
+        if revision_bound:
+            requested = requested_by_role[role]
+            cfg_ref = requested[0] if all(ref == requested[0] for ref in requested) else None
+        elif dev_has_external_by_role.get(role) or not dev_has_opencode_by_role.get(role):
+            cfg_ref = None
+        else:
+            cfg_ref = agent_cfg_models.get(agent_key) or (default_cfg_model if agent_key in ("build", "plan") else None)
         development_entries.append(
             {
                 "role": role,
@@ -2542,13 +2658,13 @@ def collect_pr_provenance(
             {
                 "role": "primary_author",
                 "actor_type": "ai",
-                "configured": None if (contributing_sources - {"opencode"}) else default_cfg_model,
+                "configured": None if revision_bound or (contributing_sources - {"opencode"}) else default_cfg_model,
                 "attempts": [],
                 "succeeded": [{"provider": "unknown", "model": "unknown", "effort": "unknown"}],
             }
         )
 
-    pr_commits = _resolve_pr_commits(repo.resolve(), shas["merge_base_sha"], shas["head_sha"])
+    pr_commits = [] if revision_bound else _resolve_pr_commits(repo.resolve(), shas["merge_base_sha"], shas["head_sha"])
     # Reserve slots for explicit --review-pass and --self-reviewed declarations and retain newest auto passes on overflow.
     has_declared_self_review = any(dp["independence"] == "self_same_session" for dp in declared_review_passes)
     reserved_pass_slots = len(declared_review_passes) + (1 if (self_reviewed and not has_declared_self_review) else 0)
@@ -2574,29 +2690,37 @@ def collect_pr_provenance(
             truncated_telemetry = True
             if succ is not None and not _matches_succeeded_attempt(succ, collapsed) and succ_att is not None:
                 collapsed = [succ_att, *collapsed[-(20 - 1) :]]
-        cfg_ref = None if rs.get("external") else (agent_cfg_models.get(rs["agent"]) or default_cfg_model)
-        pass_head_sha = _infer_pass_head_sha(
-            explicit_review_head=explicit_review_head,
-            head_sha=shas["head_sha"],
-            pass_start_ms=rs["first_ms"],
-            pass_end_ms=rs["last_ms"],
-            pr_commits=pr_commits,
-        )
+        if revision_bound:
+            requested = rs["requested"]
+            cfg_ref = requested[0] if all(ref == requested[0] for ref in requested) else None
+            pass_head_sha = shas["head_sha"]
+        else:
+            cfg_ref = None if rs.get("external") else (agent_cfg_models.get(rs["agent"]) or default_cfg_model)
+            pass_head_sha = _infer_pass_head_sha(
+                explicit_review_head=explicit_review_head,
+                head_sha=shas["head_sha"],
+                pass_start_ms=rs["first_ms"],
+                pass_end_ms=rs["last_ms"],
+                pr_commits=pr_commits,
+            )
         review_passes.append(
             {
                 "pass": len(review_passes) + 1,
                 "role": rs["role"],
                 "independence": rs["independence"],
-                "scope": "trust_boundary" if rs["role"] == "security_reviewer" and review_scope == "full_diff" else review_scope,
+                "scope": "unknown" if revision_bound else (
+                    "trust_boundary" if rs["role"] == "security_reviewer" and review_scope == "full_diff" else review_scope
+                ),
                 "head_sha": pass_head_sha,
                 "configured": cfg_ref,
                 "attempts": collapsed,
                 "succeeded": succ,
-                "coverage": review_coverage,
-                "blocking_findings": blocking_findings,
+                "coverage": "unconfirmed" if revision_bound else review_coverage,
+                "blocking_findings": None if revision_bound else blocking_findings,
             }
         )
 
+    auto_review_count = len(review_passes)
     for dp in declared_review_passes:
         review_passes.append({**dp, "pass": len(review_passes) + 1})
 
@@ -2615,7 +2739,7 @@ def collect_pr_provenance(
         review_passes,
         override_mode=review_mode,
         override_strategy=review_strategy,
-        default_when_empty=("none", "none"),
+        default_when_empty=("unknown", "unknown") if revision_bound else ("none", "none"),
     )
 
     coarse_boundary_ambiguous = used_coarse_prior_cutoff and bool(collected.get("ambiguous_boundary"))
@@ -2656,7 +2780,6 @@ def collect_pr_provenance(
         },
         "revisions": revisions,
     }
-
     recorded_msg_hashes = (
         list(dict.fromkeys([*included_msg_hashes, *sorted(excluded_msg_hashes)]))
         if (since_ms is not None and max_included_done_ms == since_ms and excluded_msg_hashes)
@@ -2665,15 +2788,14 @@ def collect_pr_provenance(
 
     return _finish({
         "payload": payload,
-        "digest": compute_digest12(payload),
         "local_metrics": {
             "exact_tokens": exact_tokens if all_rows_have_tokens else None,
-            "exact_cost_usd": None if (contributing_sources - {"opencode"}) else round(exact_cost_usd, 6),
+            "exact_cost_usd": None if revision_bound or (contributing_sources - {"opencode"}) else round(exact_cost_usd, 6),
             "watermark_done_ms": max_included_done_ms,
             "included_msg_hashes": recorded_msg_hashes,
             "telemetry_sources": sorted(contributing_sources),
         },
-    })
+    }, auto_development=len(development_entries) - len(declared_dev_entries), auto_reviews=auto_review_count)
 
 
 def _latest_prior_independent_review(revisions: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]] | None:
@@ -2706,9 +2828,8 @@ def _prior_revision_ai_review_exists(revisions: list[dict[str, Any]]) -> bool:
     for rev in revisions:
         if not isinstance(rev, dict):
             continue
-        for entry in rev.get("internal_review_succeeded") or []:
-            if isinstance(entry, dict) and entry.get("independence") != "independent_human":
-                return True
+        if any(_is_archived_ai_review(ref) for ref in rev.get("internal_review_succeeded") or []):
+            return True
     return False
 
 
@@ -2808,7 +2929,7 @@ def render_pr_provenance_markdown(
                 prior_suffix = f"; latest independent review @`{indep_sha[:7]}`: " + "; ".join(indep_parts)
         lines.append(f"- **Prior revisions:** {len(revs)} ({rev_heads}{prior_suffix})")
 
-    json_text = json.dumps(payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
+    json_text = _render_core_json(payload)
     lines.extend(["", "<!-- pr-provenance:v1", json_text, "-->"])
     if context_payload is not None:
         context_text = json.dumps(context_payload, indent=2, ensure_ascii=False).replace("-->", "--\\u003e")
@@ -2928,7 +3049,7 @@ def render_upstream_models_markdown(payload: dict[str, Any]) -> str:
             if not isinstance(rev, dict):
                 continue
             for entry in rev.get("internal_review_succeeded") or []:
-                if isinstance(entry, dict) and entry.get("independence") != "independent_human":
+                if _is_archived_ai_review(entry):
                     label = _UPSTREAM_REVIEW_LABELS.get(entry.get("role", "other"), str(entry.get("role", "other")))
                     tok = f"`{format_model_ref(entry)}` ({label})"
                     if tok not in seen_prior_ai:
@@ -2954,11 +3075,7 @@ def render_plain_disclosure(payload: dict[str, Any]) -> str:
     head_short = cur["head_sha"][:7]
     if payload["authorship_mode"] == "manual_only":
         revs = payload.get("revisions") or []
-        prior_ai = any(
-            bool(r.get("dev_succeeded"))
-            for r in revs
-            if isinstance(r, dict)
-        ) or _prior_revision_ai_review_exists(revs)
+        prior_ai = any(_prior_revision_has_ai(revision) for revision in revs if isinstance(revision, dict))
         if prior_ai:
             return f"Authorship: manual only at HEAD {head_short}; earlier revisions used AI models (see Provenance revisions)."
         return f"Authorship: manual only (no AI models used; HEAD {head_short})."

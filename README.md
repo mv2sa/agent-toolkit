@@ -44,7 +44,7 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 # ./bin/toolkit doctor --repo /path/to/ui-repo
 
 # 6. Collect, validate, or locally record PR model & review provenance
-#    (read-only opencode.db + Codex CLI / Antigravity session stores; private 0600 ledger)
+#    (OpenCode automatic attribution requires exact runtime evidence; private 0600 ledger)
 #    Owned repos (Profile A — ## Provenance + strict v1 core and optional version context):
 ./bin/toolkit provenance collect --format markdown
 ./bin/toolkit provenance collect --format markdown --external-session codex:<session-uuid>
@@ -76,6 +76,9 @@ ln -sf "$PWD/bin/toolkit" ~/.local/bin/toolkit
 ./bin/toolkit rollback
 ./bin/toolkit uninstall --detach-all
 ```
+
+See [client provenance](docs/CLIENT_PROVENANCE.md) for the metadata required
+for automatic revision attribution.
 
 Installation-wide profiles are off by default. Enabling one exposes its skill
 descriptions in all projects on this installation, so OpenCode can load the
